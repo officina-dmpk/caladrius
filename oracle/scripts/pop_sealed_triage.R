@@ -77,15 +77,24 @@ say("OFV cross-check: %d cases, max relative error of the total %.2e (median %.2
 # ============================================================ worker pool
 cl <- makeCluster(WORKERS)
 
-clusterExport(cl, c("ROOT", "SCRIPTS", "RE", "STARTS", "TRUTH"), envir = environment())
+clusterExport(cl, c("ROOT", "SCRIPTS", "RE", "STARTS", "TRUTH", "CACHE"), envir = environment())
 invisible(clusterEvalQ(cl, { source(file.path(SCRIPTS, "pop_sealed_triage_lib.R")); NULL }))
-fit_one <- function(k, which) {
+# one file per replicate and start, so that a stopped run resumes at the replicate, not at the stage
+rep_cached <- function(name, expr_fun) {
+  if (!nzchar(CACHE)) return(expr_fun())
+  dd <- file.path(CACHE, "per_replicate"); dir.create(dd, recursive = TRUE, showWarnings = FALSE)
+  p <- file.path(dd, paste0(name, ".rds"))
+  if (file.exists(p)) return(readRDS(p))
+  v <- expr_fun(); saveRDS(v, p); v
+}
+fit_one <- function(k, which) rep_cached(sprintf("focei_%s_%03d", which, k), function() {
   d <- read_sealed_rep(ROOT, "accurate", k)
   dat <- sealed_dat(d, "pk1.oral_1", RE)
   r <- tryCatch(fit_focei(dat, STARTS[[which]], "combined"), error = function(e) list(error = conditionMessage(e)))
   r$replicate <- k
   r
-}
+})
+clusterExport(cl, "rep_cached", envir = environment())
 clusterExport(cl, "fit_one", envir = environment())
 
 # ============================================================ step 1: the FOCEI fits (start at the truth, and another start)
@@ -117,7 +126,8 @@ say("FOCEI truth start: max free gradient %.2e, max Newton decrement %.2e, min H
     max(d1$grad_free_max), max(d1$newton_decrement, na.rm = TRUE), min(d1$hess_min_eig), sum(d1$n_on_bound > 0), nrow(d1), min(d1$kkt_multiplier_min, na.rm = TRUE))
 
 # ============================================================ step 2: saemix
-sx_one <- function(k) {
+sx_one <- function(k) rep_cached(sprintf("saemix_%03d", k), function() sx_one_run(k))
+sx_one_run <- function(k) {
   suppressMessages(library(saemix))
   wd <- file.path(tempdir(), paste0("sx", k)); dir.create(wd, showWarnings = FALSE); old <- setwd(wd); on.exit(setwd(old))
   d <- read_sealed_rep(ROOT, "accurate", k)
@@ -140,7 +150,7 @@ sx_one <- function(k) {
   data.frame(replicate = k, converged = TRUE, cl = th[1], v = th[2], ka = th[3], omega_cl = om[1], omega_v = om[2], omega_ka = om[3],
              a = rp[1], b = rp[2], seconds = proc.time()[[3]] - t0)
 }
-clusterExport(cl, c("sx_one"), envir = environment())
+clusterExport(cl, c("sx_one", "sx_one_run"), envir = environment())
 sx <- cached("saemix", function() {
   say("saemix on %d replicates", length(REPS))
   tm <- timed(function() parLapplyLB(cl, REPS, sx_one))
@@ -189,6 +199,12 @@ names2 <- setdiff(names(d1), "replicate")
 focei_out <- merge(d1, setNames(d2, c("replicate", paste0("other_", names2))), by = "replicate", all.x = TRUE)
 if (have_engine) {
   focei_out$engine_ofv_r <- vapply(eng_ofv, function(x) x[["ofv"]], 0)[match(focei_out$replicate, eng$replicate)]
+  focei_out$engine_point_inner_gradmax <- vapply(eng_ofv, function(x) x[["gradmax"]], 0)[match(focei_out$replicate, eng$replicate)]
+  focei_out$engine_status <- eng$status[match(focei_out$replicate, eng$replicate)]
+  focei_out$engine_estimate_cl <- eng$estimate.cl[match(focei_out$replicate, eng$replicate)]
+  focei_out$engine_estimate_v <- eng$estimate.v[match(focei_out$replicate, eng$replicate)]
+  focei_out$engine_estimate_ka <- eng$estimate.ka[match(focei_out$replicate, eng$replicate)]
+  focei_out$engine_ofv_reported <- eng$ofv[match(focei_out$replicate, eng$replicate)]
 }
 if (!DEV) {
   write_lf(fmt17(focei_out), file.path(OUTDIR, "sealed_accurate_focei_r.csv"))
@@ -256,6 +272,7 @@ if (have_engine) {
       n_above_1e_2 = cnt(gap, 1e-2), n_negative_below_minus_R_tolerance = sum(gap < -tol_ofv), min = min(gap), max = max(gap))),
     engine_reported_ofv_minus_R_ofv_at_engine_point = smry(eng_rep_minus_r_at),
     engine_reported_ofv_minus_R_ofv_at_R_point = smry(eng_minus_r_fit),
+    r_inner_gradmax_at_engine_point = max(vapply(eng_ofv, function(x) x[["gradmax"]], 0)),
     r_tolerances = list(ofv = tol_ofv, theta_rel = tol_theta_rel),
     by_status = lapply(setNames(unique(eng$status), unique(eng$status)), function(s) { i <- eng$status == s
       list(n = sum(i), theta_cl_engine_minus_R_median = median(dth$cl[i]), theta_cl_engine_minus_R_max_abs = max(abs(dth$cl[i])), ofv_gap_max = max(gap[i]), ofv_gap_median = median(gap[i])) }))
