@@ -143,5 +143,10 @@ so the gap is not noise.
 - What this does not show: that the FOCEI of another tool (OP-02: the other forms of the objective, POP-OBJ-04) has this bias too,
   nor which term of the approximation causes it; one replicate set is one draw (the sealed one). It says the sealed check on
   the bias of cl asks of FOCEI what the estimator does not do on this design, which is a decision for the orchestrator and Abdou (never a retune of the constants or of the sealed data, POP-ORA-04).
-- What is open: (1) the sealed bias check of `accurate` cannot pass with an exact minimiser of POP-OBJ-02 (other forms of FOCEI, OP-02, were not tried); (2) 7 R fits are weaker than the rest
+- What is open: (1) the sealed bias check of `accurate` fails on the sealed set for an exact minimiser of POP-OBJ-02 (one 200-replicate draw, z = 4.4; other forms of FOCEI, OP-02, were not tried); (2) 7 R fits are weaker than the rest
   (listed above), which changes no figure (193 others: cl 5.0767).
+
+## Review and provenance (orchestrator, 2026-11-14)
+
+- Reviewed by `reviewer` (Sonnet): approve with notes. The R objective is POP-OBJ-02 `full` (complex-step G, no engine code); saemix 3.5's error model is sqrt(a² + b²f²), the same as POP-ERR-01; a rerun of saemix on 6 replicates from starts 40% off, other seeds and 600 + 300 iterations moves cl by at most 0.019. Notes, not fixed here: the inner solver of `pop_sealed_triage_lib.R:78-128` can stall without a flag (`indometh_proportional` ends at an inner gradient of 1.7e-4, a 2× margin under 1e-8; the sealed fits are not affected); the weak fits 10, 48, 110 and 111 are disclosed above and change no figure.
+- The engine CSV is not versioned (it is data outside the repository): `t154_engine_accurate_aedeaca.csv`, written by `pop::measure::measure_the_sealed_design` on `iter3/pop` at aedeaca (`T154_REPLICATES=200`, release, Windows), SHA-256 `7c381a4cc287a76aaec32defdcd20084cb6dc382a59184db03e23cb011810ca4`.
