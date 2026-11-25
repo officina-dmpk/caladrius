@@ -1,7 +1,7 @@
 ---
 sources: []
-ticket: 192
-commit: cda8257
+ticket: 198
+commit: ba9592a
 ---
 
 # Log
@@ -26,3 +26,8 @@ Append only.
 - [2026-11-25] specs.md: title of `models.md` section 13, the areas ERR and DAT of `population.md`, the card range of `sources.md`.
 - [2026-11-25] method-before-kit.md: `contributor-dsh` is an external contributor.
 - [2026-11-25] open-questions.md: Q-024 records no decision taken meanwhile.
+
+## [2026-11-25] update | T-191 closed by tickets 193 to 196 (ticket 198)
+
+- [2026-11-25] open-work.md: the findings of T-191 closed, one line each with ticket and commit; T-191 stays `todo` on the board; new open item on dose-row durations in a population fit.
+- [2026-11-25] state.md: what `main` holds after the four tickets, the findings closed, work as kit tickets from 192.

@@ -11,8 +11,10 @@ sources:
   - crates/caladrius-fit/src/pop/mod.rs@cda8257
   - crates/caladrius-engine/src/commands/pop.rs@cda8257
   - crates/caladrius-fit/tests/oracle_pop_review.rs@cda8257
-ticket: 192
-commit: cda8257
+  - crates/caladrius-ui/src/pop.rs@ba9592a
+  - crates/caladrius-fit/src/pop/mod.rs@ba9592a
+ticket: 198
+commit: ba9592a
 ---
 
 # Where Caladrius stands
@@ -37,9 +39,15 @@ State on 2026-11-25, at the merge `cda8257`. That merge brought `demo/egui-pop` 
 
 Given by the member's session, not checked with tools: `main` holds bricks 1 and 2 of iteration 3 and the egui demo with its population fit.
 
+Since the merge `cda8257`, four kit tickets landed on `main` (commits from ticket 198's text; the tickets are not in the checkout): 193 `fe03a90` (an infusion can be fitted from the Population page; a held duration wins over the dose rows), 194 `6e39c45` (the second look in R shows only for the data of its reference case), 195 `b5fa6dd` (diagnostics per subject, as POP-API-01 says), 196 `ba9592a` (a fit whose final re-evaluation fails keeps its diagnostics and says why). They close the five open findings of the ultrareview (T-191); see `wiki/open-work.md`. The card T-191 stays `todo` on the board.
+
 What the tree at `cda8257` shows:
 - The `pk3.*` models and the ML fit are there (`caladrius-models`, `caladrius-fit`).
 - The egui interface has a population page (`crates/caladrius-ui/src/lib.rs` lists `pop`, `poppage`, `popplots`).
+
+## How work is done now
+
+Work on Caladrius is done as kit tickets, numbered from 192, which take the board's numbers on. Landed so far: 192 (the first wiki), 193 to 196 (above) and 197 (fixes to the wiki). The descriptions of 192 and 197 come from the entries of `wiki/log.md`. Ticket 198 wrote this update.
 
 ## What is not merged
 
@@ -62,7 +70,7 @@ The member's session says `iter3/pop` is not merged. The tree at `cda8257` holds
 
 `board/tasks/T-191.md` explains how: the demo branch merged `iter3/pop` at 3568c18. So the branch `iter3/pop` may not be merged as a branch, while its content up to that point is on `main`.
 
-Not verified: whether later commits of `iter3/pop` are in `main`. Treat the branch table of `board/RESUME.md` as stale until a ticket checks it. T-156 is not a card in `board/INDEX.md`. The nine demo commits have no card; T-191 holds their open findings.
+Not verified: whether later commits of `iter3/pop` are in `main`. Treat the branch table of `board/RESUME.md` as stale until a ticket checks it. T-156 is not a card in `board/INDEX.md`. The nine demo commits have no card; T-191 listed their review findings, all closed by tickets 193 to 196 (see above).
 
 ## Waiting for Abdou on 2026-11-16 (`board/RESUME.md`)
 

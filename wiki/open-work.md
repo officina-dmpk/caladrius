@@ -8,10 +8,12 @@ sources:
   - board/tasks/T-188.md@cda8257
   - board/tasks/T-191.md@cda8257
   - board/RESUME.md@cda8257
-  - crates/caladrius-ui/src/pop.rs@cda8257
-  - crates/caladrius-engine/src/run.rs@cda8257
-ticket: 192
-commit: cda8257
+  - crates/caladrius-ui/src/pop.rs@ba9592a
+  - crates/caladrius-engine/src/run.rs@ba9592a
+  - crates/caladrius-fit/src/pop/tests.rs@ba9592a
+  - crates/caladrius-fit/src/pop/mod.rs@ba9592a
+ticket: 198
+commit: ba9592a
 ---
 
 # Open work
@@ -37,7 +39,7 @@ Every card of `board/INDEX.md` whose state is not `done`. Format: id, title, rol
 ## Todo: engine, interface, oracle, reader, orchestrator
 
 - T-176, The published `fit.run` schema says what the ML fit takes and returns (objective, error_model, error_init, information, exact_fit), engine, `todo`.
-- T-191, The open findings of the ultrareview of `demo/egui-pop`, orchestrator, interface, engine, `todo`. Findings below.
+- T-191, The open findings of the ultrareview of `demo/egui-pop`, orchestrator, interface, engine, `todo` on the board. Its findings are closed by tickets 193 to 196 (below).
 - T-077, Engine: a full output schema for analysis.compare (RT-A8), interface, `todo`.
 - T-079, NCA: show the area_past_tlast flag in answers and decide O-18 (RT-D7), reader and apothicaire, `todo`.
 - T-080, CI: test on the demo platform, test before release, pin the Rust toolchain (RT-E9), interface, `todo`.
@@ -68,18 +70,21 @@ Every card of `board/INDEX.md` whose state is not `done`. Format: id, title, rol
 - T-075, OptChat: make long messages fully readable through the memory tools (RT-C2), `todo`.
 - T-076, OptChat: the summary cleanup must not cut a leading number (RT-C10), `todo`.
 
-## Open findings of the ultrareview of `demo/egui-pop`
+## Findings of the ultrareview of `demo/egui-pop` (card T-191): closed
 
-Source: card T-191, written 2026-11-16. The review was made at f0540dd against 3568c18 on 2026-11-15. The card's line numbers are those of that commit; files have moved since (for example `second_look` is now at `crates/caladrius-ui/src/pop.rs:876`). Four findings (1, 3, 5, 9) are marked fixed in b5635d8 by the card. Not checked here against the code.
+Source: card T-191, written 2026-11-16 (review at f0540dd against 3568c18, 2026-11-15). Kit tickets 193 to 196 closed its five open findings; the commits are those the ticket 198 text names.
 
-Five are open, as four tickets' worth:
+- Findings 2 and 6, closed by ticket 193, `fe03a90`: an infusion can be fitted from the Population page, which has a duration field (`PopPage::duration_value` in `crates/caladrius-ui/src/pop.rs`), and a held duration wins over the dose rows.
+- Finding 4, closed by ticket 194, `6e39c45`: "Second look in R" shows only when the fingerprint of the data is that of the reference case (`second_look` takes `data`, `crates/caladrius-ui/src/pop.rs`).
+- Finding 7, closed by ticket 195, `b5fa6dd`: the diagnostics come per subject as arrays (POP-API-01): `SubjectAnswer` holds `time`, `y`, `pred`, `ipred`, `iwres`, and `#[serde(from = "SubjectAnswerFile")]` reads the rows written before T-195 (`crates/caladrius-fit/src/pop/mod.rs`: `SubjectAnswer`, `SubjectAnswerFile` and its `From` impl).
+- Finding 8, closed by ticket 196, `ba9592a`: a fit whose final re-evaluation fails keeps its diagnostics and says why, in `diagnostics_note` (`final_note`, set in `pop/mod.rs`; tests in `crates/caladrius-fit/src/pop/tests.rs`).
 
-- **Finding 2 (normal) with finding 6 (nit).** Files: `crates/caladrius-ui/src/pop.rs` (the card cites line 76) and `crates/caladrius-engine/src/run.rs` (`pop_request`, line 612 today).
-  - The Population page cannot fit an IV infusion. It leaves `dur` out, assuming the dose rows give it. An ordinary CSV does not, so every fit fails, the message does not name the duration, and the page has no field for one.
-  - `pop_request` always attaches the dose-row duration, even when `fixed` or `initial` holds `dur`. The request is then refused, while `fit.run` handles this case. This blocks the fix of finding 2.
-  - Both are fixed together, each with a regression test that fails at b5635d8.
-- **Finding 4 (normal).** File: `crates/caladrius-ui/src/pop.rs`, function `second_look`. "Second look in R" matches the reference case on model, error model, random effects and counts, never on the data. Any sheet of 12 subjects and 120 observations shows the theophylline R results as a cross-check. The card's recommendation: also match on a hash of the worksheet. Abdou decides first.
-- **Finding 7 (nit).** File: `crates/caladrius-fit/src/pop/mod.rs` (the card cites line 291). The diagnostics come out per observation. `specs/population.md` POP-API-01 and the oracle expect per-subject arrays (`subjects[i].pred`). The per-observation shape is already in the schema and in saved projects. The card's recommendation: follow the spec now. Abdou decides first. Touches `caladrius-fit`, so it needs an independent review.
-- **Finding 8 (nit).** Files: `crates/caladrius-fit/src/pop/` (the card gives no line). If the final re-evaluation fails, the fallback evaluation has no linearisation. Every subject's diagnostics go missing and the answer does not say why. Touches `caladrius-fit`, so it needs an independent review.
+The card T-191 itself stays `todo` on the board, since the board is no longer written.
 
-Completion criterion of T-191: each open finding has a test that fails at b5635d8 and passes after its fix; `cargo test -p caladrius-ui -p caladrius-engine -p caladrius-fit` is green; the `caladrius-fit` part is approved by the reviewer. The nine demo commits also need cards before any merge; they are on `main` now (see `wiki/state.md`).
+Checked in the code at this checkout: the duration field and the `data` argument of `second_look`; the per-subject arrays and the reader of older rows; `diagnostics_note` and `final_note`; and that a held `dur` wins over the dose row (`crates/caladrius-engine/src/run.rs`, around line 648, a comment in the population command).
+
+Not verified: the tickets 193 to 196 are not in the checkout the librarian had (`tickets/` is empty), so their texts and the commit ids rest on ticket 198's text.
+
+## Open item: a population fit cannot use the dose rows' durations
+
+Found while writing ticket 193, stated in its "Out of scope" as ticket 198 reports it. `check_theta` (`crates/caladrius-fit/src/pop/mod.rs`) predicts with the typical values alone, which hold no `dur`, so the Population page asks for the duration of every infusion. A duration read from the dose rows is not used yet.
