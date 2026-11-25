@@ -151,6 +151,15 @@ fn the_population_fit_of_theoph_is_the_population_fit_called_directly_to_the_bit
         started.elapsed().as_secs_f64()
     );
     assert_valid("pop.fit", &answer);
+    // The note of a final re-evaluation that failed: absent here, and allowed by the schema.
+    assert!(answer.get("diagnostics_note").is_none());
+    assert_valid(
+        "pop.fit",
+        &with(
+            answer.clone(),
+            json!({ "diagnostics_note": "the final re-evaluation at the estimate failed: the inner problem of subject S2 did not converge from its own mode; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again" }),
+        ),
+    );
     assert_eq!(answer["status"], "converged", "{}", answer["status"]);
     assert_eq!(answer["method"], "foce_i");
     assert_eq!(answer["n_subjects"], 12);

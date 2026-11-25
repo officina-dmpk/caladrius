@@ -302,9 +302,9 @@ fn a_fixed_error_parameter_the_model_does_not_have_is_refused() {
     }
 }
 
-#[test]
-fn an_error_parameter_under_another_key_does_not_reach_the_typical_values() {
-    let mut request = PopRequest {
+/// `pk1.iv_bolus` with a random effect on cl and an additive error, evaluation only.
+fn bolus_request() -> PopRequest {
+    PopRequest {
         model: Some("pk1.iv_bolus".to_string()),
         initial: [("cl".to_string(), 2.0), ("v".to_string(), 10.0)]
             .into_iter()
@@ -322,7 +322,12 @@ fn an_error_parameter_under_another_key_does_not_reach_the_typical_values() {
             subject("S2", &[1.0, 4.0], &[0.09, 0.05]),
         ]),
         ..PopRequest::default()
-    };
+    }
+}
+
+#[test]
+fn an_error_parameter_under_another_key_does_not_reach_the_typical_values() {
+    let mut request = bolus_request();
     assert!(run(&request).is_ok());
     request.fixed.insert("error_a".to_string(), 0.5);
     let error = run(&request).unwrap_err();
@@ -509,4 +514,160 @@ fn a_subject_written_with_one_row_per_observation_reads_into_the_arrays() {
         let back: SubjectAnswer = serde_json::from_value(json).unwrap();
         assert_eq!(&back, s);
     }
+}
+
+const FIXED_NOTE: &str = "; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again";
+
+#[test]
+fn a_final_re_evaluation_that_fails_keeps_the_diagnostics_and_says_why() {
+    // The linear model: PRED = θ1 + θ2·t, IPRED = PRED + η̂1 + η̂2·t (z_powers 0 and 1),
+    // IWRES = (y − IPRED)/â with the additive error. Concentrations and times are unitless.
+    let mut request = linear_request();
+    request.options.evaluate_only = false;
+    let normal = run(&request).unwrap();
+    assert_eq!(normal.diagnostics_note, None);
+    let json = serde_json::to_value(&normal).unwrap();
+    assert!(!json.as_object().unwrap().contains_key("diagnostics_note"));
+
+    let answer = fit_failing_final(&request, &|id| id == "S2").unwrap();
+    assert_eq!(
+        answer.diagnostics_note.as_deref(),
+        Some(
+            format!(
+                "the final re-evaluation at the estimate failed: the inner problem of subject S2 did not converge from its own mode{FIXED_NOTE}"
+            )
+            .as_str()
+        )
+    );
+    // The hook acts after the outer fit, which is the same run.
+    assert_eq!(answer.status, normal.status);
+    assert_eq!(answer.estimate, normal.estimate);
+    let estimate = answer.estimate.as_ref().unwrap();
+    let (theta1, theta2) = (estimate.theta["theta1"], estimate.theta["theta2"]);
+    let a = estimate.xi["a"];
+    let mut iwres = Vec::new();
+    for (s, out) in request
+        .subjects
+        .as_ref()
+        .unwrap()
+        .iter()
+        .zip(&answer.subjects)
+    {
+        // Copies of the request, so exact.
+        let ys: Vec<f64> = s.y.iter().map(|y| y.unwrap()).collect();
+        assert_eq!(out.time, s.time);
+        assert_eq!(out.y, ys);
+        assert_eq!(out.pred.len(), 3);
+        let ipreds = out.ipred.as_ref().unwrap();
+        let iwress = out.iwres.as_ref().unwrap();
+        assert_eq!(ipreds.len(), 3);
+        assert_eq!(iwress.len(), 3);
+        let eta = out.eta_hat.as_ref().unwrap();
+        for (j, (&t, &y)) in s.time.iter().zip(&ys).enumerate() {
+            let pred = theta1 + theta2 * t;
+            let ipred = pred + eta[0] + eta[1] * t;
+            assert!((out.pred[j] - pred).abs() < 1e-12, "{out:?}");
+            let got = ipreds[j];
+            assert!((got - ipred).abs() < 1e-9, "{out:?}");
+            let w = iwress[j].unwrap();
+            assert!((w - (y - got) / a).abs() < 1e-12, "{out:?}");
+            iwres.push(w);
+        }
+    }
+    // The ε-shrinkage is 1 − SD(IWRES) over the same rows (POP-DIA-03, divisor N − 1).
+    assert_eq!(iwres.len(), 9);
+    let n = iwres.len() as f64;
+    let mean = iwres.iter().sum::<f64>() / n;
+    let ss: f64 = iwres.iter().map(|w| (w - mean) * (w - mean)).sum();
+    let sd = (ss / (n - 1.0)).sqrt();
+    assert_eq!(answer.eps_shrinkage, Some(1.0 - sd));
+}
+
+fn bare_and_kept(setup: &Setup) -> (Evaluation, Evaluation) {
+    let at = |keep| {
+        setup
+            .evaluate_params(
+                &setup.start,
+                &[],
+                Settings {
+                    eps: inner::EPS_IN,
+                    keep,
+                    fail_inner: &|_| false,
+                },
+            )
+            .unwrap()
+    };
+    (at(false), at(true))
+}
+
+#[test]
+fn the_linearisations_at_the_modes_are_those_of_a_kept_evaluation() {
+    for method in [None, Some("foce"), Some("fo")] {
+        let mut request = linear_request();
+        request.options.method = method.map(str::to_string);
+        let setup = Setup::new(&request).unwrap();
+        let (bare, kept) = bare_and_kept(&setup);
+        assert!(bare.subjects.iter().all(|s| s.linearisation.is_none()));
+        let (again, missing) = setup.linearise_at_modes(&setup.start, &bare);
+        assert!(missing.is_empty(), "{method:?}: {missing:?}");
+        // The same operations on the same modes, so exact.
+        assert_eq!(again, kept, "{method:?}");
+    }
+}
+
+#[test]
+fn a_subject_whose_mode_gives_no_finite_prediction_is_listed() {
+    // cl·exp(NaN) is NaN, so ŷ(η) is not finite; PRED = 0.1·e^(−0.2·t) stays finite.
+    let setup = Setup::new(&bolus_request()).unwrap();
+    let (mut bare, _) = bare_and_kept(&setup);
+    bare.subjects[1].eta = Some(vec![f64::NAN]);
+    let (again, missing) = setup.linearise_at_modes(&setup.start, &bare);
+    assert_eq!(missing, vec!["S2".to_string()]);
+    assert!(again.subjects[0].linearisation.is_some());
+    assert!(again.subjects[1].linearisation.is_none());
+    let answer = setup.answer("evaluated", &setup.start, &again, 0);
+    let s1 = &answer.subjects[0];
+    assert_eq!(s1.time.len(), 2);
+    assert_eq!(s1.y.len(), 2);
+    assert_eq!(s1.pred.len(), 2);
+    assert_eq!(s1.ipred.as_ref().map(Vec::len), Some(2));
+    assert_eq!(s1.iwres.as_ref().map(Vec::len), Some(2));
+    let s2 = &answer.subjects[1];
+    assert_eq!(s2.n_observations, 2);
+    assert!(s2.time.is_empty() && s2.y.is_empty() && s2.pred.is_empty());
+    assert_eq!(s2.ipred, Some(vec![]));
+    assert_eq!(s2.iwres, Some(vec![]));
+}
+
+#[test]
+fn the_note_of_a_failed_final_re_evaluation_names_its_cause() {
+    let id = "S2".to_string();
+    for (failure, cause) in [
+        (
+            Failure::Inner(id.clone()),
+            "the inner problem of subject S2 did not converge from its own mode",
+        ),
+        (
+            Failure::FoDerivatives(id.clone()),
+            "the derivatives of the prediction of subject S2 with respect to its random effects are not finite at the typical values",
+        ),
+        (
+            Failure::Covariance(id.clone()),
+            "subject S2 has a prediction or an objective that is not finite, or a linearised covariance that is not positive definite",
+        ),
+        (
+            Failure::Invalid(invalid("subjects", "x")),
+            "option `subjects`: x",
+        ),
+    ] {
+        assert_eq!(
+            final_note(&failure, &[]),
+            format!("the final re-evaluation at the estimate failed: {cause}{FIXED_NOTE}")
+        );
+    }
+    let missing = ["S2".to_string(), "S4".to_string()];
+    assert_eq!(
+        final_note(&Failure::Covariance(id), &missing),
+        "the final re-evaluation at the estimate failed: subject S2 has a prediction or an objective that is not finite, or a linearised covariance that is not positive definite; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again; no PRED, IPRED or IWRES for these subjects, whose prediction or linearisation is not finite at the estimate: S2, S4"
+    );
 }

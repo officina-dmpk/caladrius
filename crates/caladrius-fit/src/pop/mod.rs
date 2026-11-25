@@ -39,7 +39,7 @@ use crate::{Bounds, ErrorModel};
 
 use checks::LagDomain;
 use data::Subject;
-use evaluation::{Evaluation, Settings};
+use evaluation::{Evaluation, Failure, Settings};
 use phi::{Holds, Layout, Params};
 use structure::{Structure, SubjectModel};
 
@@ -205,6 +205,10 @@ pub struct PopAnswer {
     /// A fit only: where the start came from (POP-EST-05).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<StartRecord>,
+    /// A fit only, when the final re-evaluation at the estimate failed: why, and which subjects
+    /// have empty diagnostics (POP-DIA-01). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_note: Option<String>,
 }
 
 /// The estimates of a fit, in the user's units.
@@ -295,7 +299,8 @@ pub struct SubjectAnswer {
     pub newton_decrement: Option<f64>,
     /// The diagnostics of POP-DIA-01 at the point of the answer (the estimate of a fit, the given
     /// parameters of an evaluation), one element per observation used, in the subject's order. All
-    /// five have the same length; empty for a subject with no observation used.
+    /// five have the same length; empty for a subject with no observation used, and for a subject
+    /// that the `diagnostics_note` of the answer lists as having no PRED, IPRED or IWRES.
     ///
     /// The time since the dose (not in POP-API-01's list: the plots need it).
     pub time: Vec<f64>,
@@ -486,6 +491,34 @@ fn covariance_failed(id: &str, method: Method) -> PopError {
     }
 }
 
+/// The `diagnostics_note` of a fit whose final re-evaluation at the estimate failed with `failure`,
+/// `missing` the subjects left without PRED, IPRED or IWRES. Not [`Failure::error`]: that speaks of
+/// the starting values.
+fn final_note(failure: &Failure, missing: &[String]) -> String {
+    let cause = match failure {
+        Failure::Inner(id) => {
+            format!("the inner problem of subject {id} did not converge from its own mode")
+        }
+        Failure::FoDerivatives(id) => format!(
+            "the derivatives of the prediction of subject {id} with respect to its random effects are not finite at the typical values"
+        ),
+        Failure::Covariance(id) => format!(
+            "subject {id} has a prediction or an objective that is not finite, or a linearised covariance that is not positive definite"
+        ),
+        Failure::Invalid(e) => e.message.clone(),
+    };
+    let mut note = format!(
+        "the final re-evaluation at the estimate failed: {cause}; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again"
+    );
+    if !missing.is_empty() {
+        note.push_str(&format!(
+            "; no PRED, IPRED or IWRES for these subjects, whose prediction or linearisation is not finite at the estimate: {}",
+            missing.join(", ")
+        ));
+    }
+    note
+}
+
 // ---------------------------------------------------------------- the run
 
 /// Evaluates the population objective at the parameters of the request (`options.evaluate_only`),
@@ -504,8 +537,19 @@ pub(crate) fn run_with(
     if request.options.evaluate_only {
         setup.evaluate(fail_inner)
     } else {
-        setup.fit(fail_inner)
+        setup.fit(fail_inner, &|_| false)
     }
+}
+
+/// [`run`] of a fit (`options.evaluate_only` false), with a hook that makes the inner problem
+/// of the named subjects fail in the final evaluation at the estimate only (the unit test of
+/// its fallback; never an option of the request).
+#[cfg(test)]
+pub(crate) fn fit_failing_final(
+    request: &PopRequest,
+    fail_final: &dyn Fn(&str) -> bool,
+) -> Result<PopAnswer, PopError> {
+    Setup::new(request)?.fit(&|_| false, fail_final)
 }
 
 /// Everything the evaluation and the fit need, checked.
@@ -1434,6 +1478,7 @@ impl Setup {
             iterations: None,
             trace: None,
             start: None,
+            diagnostics_note: None,
         }
     }
 
@@ -1452,7 +1497,11 @@ impl Setup {
     }
 
     /// The outer fit (POP-EST-03), the covariance (POP-COV-01) and the answer (POP-EST-04).
-    fn fit(&self, fail_inner: &dyn Fn(&str) -> bool) -> Result<PopAnswer, PopError> {
+    fn fit(
+        &self,
+        fail_inner: &dyn Fn(&str) -> bool,
+        fail_final: &dyn Fn(&str) -> bool,
+    ) -> Result<PopAnswer, PopError> {
         let layout = self.layout();
         let phi0 = layout.phi(&self.start);
         let first = self
@@ -1473,19 +1522,27 @@ impl Setup {
         let outcome = problem.minimise(phi0, first);
         let p = layout.params(&outcome.phi);
         // The final point again, keeping the linearisations for the diagnostics, from its own modes.
+        // When that fails, the answer is the outer fit's evaluation at the estimate, with the
+        // linearisations recomputed at its modes, and the note says why and who has none.
         let q = self.random_effects.len();
-        let kept = self
-            .evaluate_params(
-                &p,
-                &outcome.evaluation.warm(q),
-                Settings {
-                    eps: inner::EPS_IN,
-                    keep: true,
-                    fail_inner: &|_| false,
-                },
-            )
-            .unwrap_or_else(|_| outcome.evaluation.clone());
-        let mut answer = self.answer(outcome.status.id(), &p, &kept, layout.len());
+        let kept = self.evaluate_params(
+            &p,
+            &outcome.evaluation.warm(q),
+            Settings {
+                eps: inner::EPS_IN,
+                keep: true,
+                fail_inner: fail_final,
+            },
+        );
+        let mut answer = match kept {
+            Ok(e) => self.answer(outcome.status.id(), &p, &e, layout.len()),
+            Err(f) => {
+                let (e, missing) = self.linearise_at_modes(&p, &outcome.evaluation);
+                let mut answer = self.answer(outcome.status.id(), &p, &e, layout.len());
+                answer.diagnostics_note = Some(final_note(&f, &missing));
+                answer
+            }
+        };
         let omega = p.omega();
         let start_omega = self.start.omega();
         let sd = |m: &Mat| -> Vec<f64> { (0..q).map(|k| m.at(k, k).sqrt()).collect() };

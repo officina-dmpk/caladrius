@@ -664,7 +664,7 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                     "iwres",
                 ],
             ),
-            "One subject of the answer. time, y, pred, ipred and iwres are its diagnostics at the point of the answer, one element per observation used, in the order of the subject: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat) and IWRES = (y - IPRED)/sd(IPRED). ipred and iwres are null when eta_hat is null (after fo, or for a subject with no observation used); an element of iwres is null where it is not a finite number.",
+            "One subject of the answer. time, y, pred, ipred and iwres are its diagnostics at the point of the answer, one element per observation used, in the order of the subject: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat) and IWRES = (y - IPRED)/sd(IPRED). ipred and iwres are null when eta_hat is null (after fo, or for a subject with no observation used); an element of iwres is null where it is not a finite number. For a subject that diagnostics_note lists as having no PRED, IPRED or IWRES, every one of these arrays that is not null is empty.",
         ),
         "UnitWarning" => object(
             vec![("code", string()), ("message", string())],
@@ -805,6 +805,13 @@ pub(crate) fn pop_fit_result(extra: Vec<(&str, Value)>, extra_required: &[&str])
                     ("note", string()),
                 ],
                 &["kind", "sources", "left_out"],
+            ),
+        ),
+        (
+            "diagnostics_note",
+            described(
+                string(),
+                "Present only when the final re-evaluation of a fit at its estimate failed: why, and which subjects have empty diagnostics. The other values are those the fit computed at the estimate.",
             ),
         ),
         (

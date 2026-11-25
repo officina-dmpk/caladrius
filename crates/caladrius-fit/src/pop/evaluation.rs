@@ -245,6 +245,73 @@ impl Setup {
         })
     }
 
+    /// `evaluation`, which kept no linearisation, with the linearisation of each subject recomputed
+    /// at `p` and at the subject's own mode in `evaluation` (η = 0 for `fo`), without solving its
+    /// inner problem again. Also the ids, in dataset order, of the subjects with observations for
+    /// which that failed; their `linearisation` stays `None`.
+    pub(crate) fn linearise_at_modes(
+        &self,
+        p: &Params,
+        evaluation: &Evaluation,
+    ) -> (Evaluation, Vec<String>) {
+        let omega = p.omega();
+        let zero = vec![0.0; self.random_effects.len()];
+        let mut again = evaluation.clone();
+        let mut missing = Vec::new();
+        for (s, value) in self.subjects.iter().zip(again.subjects.iter_mut()) {
+            if s.y.is_empty() {
+                continue;
+            }
+            value.linearisation = self.linearise_subject(p, s, value, &zero, &omega);
+            if value.linearisation.is_none() {
+                missing.push(s.id.clone());
+            }
+        }
+        (again, missing)
+    }
+
+    /// The steps of `evaluate_params` after the inner solve, for one subject at its mode in
+    /// `value`; `None` at the first one that fails.
+    fn linearise_subject(
+        &self,
+        p: &Params,
+        s: &super::data::Subject,
+        value: &SubjectValue,
+        zero: &[f64],
+        omega: &Mat,
+    ) -> Option<Linearisation> {
+        let theta_i = super::subject_theta(&p.theta, s).ok()?;
+        let model = SubjectModel {
+            structure: &self.structure,
+            theta: &theta_i,
+            random_effects: &self.random_effects,
+            dose: s.dose,
+            times: &s.times,
+        };
+        let pred = model.predict(zero)?;
+        let eta: &[f64] = match self.method {
+            Method::Fo => zero,
+            Method::FoceI | Method::Foce => value.eta.as_deref()?,
+        };
+        let ev = model.evaluate(eta)?;
+        // POP-OBJ-02: σ̂ at IPRED; POP-OBJ-06 and POP-OBJ-03: σ⁰ at PRED.
+        let at = if self.method == Method::FoceI {
+            &ev.pred
+        } else {
+            &pred
+        };
+        let sigma: Vec<f64> = at
+            .iter()
+            .map(|&f| self.error_model.sigma(&p.xi, f))
+            .collect();
+        let lin = linearise(&s.y, &ev.pred, &ev.g, eta, &sigma, omega)?;
+        Some(Linearisation {
+            pred,
+            ipred: ev.pred,
+            ..lin
+        })
+    }
+
     /// The objective at an arbitrary φ of `layout`, with a warm start per subject by label (the API
     /// the review of T-153 asked for; a label that is not a subject of the run is ignored).
     #[allow(dead_code)] // the entry point of T-155 and of the hosts; the fit itself calls `evaluate_params`
