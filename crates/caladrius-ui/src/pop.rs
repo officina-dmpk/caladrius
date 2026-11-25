@@ -797,36 +797,40 @@ pub fn summary(answer: &Value, order: &[&str]) -> Summary {
     }
 }
 
-/// The subjects of an answer with their observations (time, y, PRED, IPRED, IWRES), in the order
-/// of the answer. An observation without a finite time, y or PRED is left out of the drawing.
+/// The i-th element of the array at `key` of `subject`; `None` when the key is absent or null, the
+/// array is shorter, or the element is not a number.
+fn element(subject: &Value, key: &str, i: usize) -> Option<f64> {
+    number(subject.get(key).and_then(Value::as_array)?.get(i))
+}
+
+/// The subjects of an answer with their observations, one per index of the subject's `time` array
+/// (with `y`, `pred`, `ipred` and `iwres` at the same index), in the order of the answer. An index
+/// without a finite time, y or PRED is left out of the drawing.
 pub fn subjects(answer: &Value) -> Vec<Subject> {
     let Some(list) = answer.get("subjects").and_then(Value::as_array) else {
         return Vec::new();
     };
     list.iter()
-        .map(|s| Subject {
-            id: s
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            observations: s
-                .get("observations")
-                .and_then(Value::as_array)
-                .map(|obs| {
-                    obs.iter()
-                        .filter_map(|o| {
-                            Some(Observation {
-                                time: number(o.get("time"))?,
-                                y: number(o.get("y"))?,
-                                pred: number(o.get("pred"))?,
-                                ipred: number(o.get("ipred")),
-                                iwres: number(o.get("iwres")),
-                            })
+        .map(|s| {
+            let n = s.get("time").and_then(Value::as_array).map_or(0, Vec::len);
+            Subject {
+                id: s
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                observations: (0..n)
+                    .filter_map(|i| {
+                        Some(Observation {
+                            time: element(s, "time", i)?,
+                            y: element(s, "y", i)?,
+                            pred: element(s, "pred", i)?,
+                            ipred: element(s, "ipred", i),
+                            iwres: element(s, "iwres", i),
                         })
-                        .collect()
-                })
-                .unwrap_or_default(),
+                    })
+                    .collect(),
+            }
         })
         .collect()
 }
@@ -975,8 +979,8 @@ fn saemix_reference(file: &Value, case: &Value, error_model: &str) -> Reference 
 
 /// The text that the fingerprint of a fit's data hashes: the canonical JSON of one object per
 /// subject of the answer (`dose`, `id`, `time`, `y`), in the order of the answer. `None` when the
-/// answer lacks what it needs, or its observations do not add up to `n_observations` (the
-/// diagnostics are missing).
+/// answer lacks what it needs, `time` and `y` of a subject differ in length, or the observations
+/// do not add up to `n_observations` (the diagnostics are missing).
 fn data_text(answer: &Value, doses: &BTreeMap<String, f64>) -> Option<String> {
     let list = answer.get("subjects")?.as_array()?;
     let mut total: u64 = 0;
@@ -984,15 +988,20 @@ fn data_text(answer: &Value, doses: &BTreeMap<String, f64>) -> Option<String> {
     for s in list {
         let id = s.get("id")?.as_str()?;
         let dose = *doses.get(id)?;
+        let array = |key: &str| {
+            s.get(key)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let (times, ys) = (array("time"), array("y"));
+        if times.len() != ys.len() {
+            return None;
+        }
         let mut time = Vec::new();
         let mut y = Vec::new();
-        for o in s
-            .get("observations")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-        {
-            time.push(json!(o.get("time")?.as_f64()?));
-            y.push(json!(o.get("y")?.as_f64()?));
+        for (t, v) in times.iter().zip(ys) {
+            time.push(json!(t.as_f64()?));
+            y.push(json!(v.as_f64()?));
             total += 1;
         }
         out.push(json!({ "dose": dose, "id": id, "time": time, "y": y }));
@@ -1185,15 +1194,11 @@ mod tests {
         for s in file["subjects"].as_array().unwrap() {
             let id = s["id"].as_str().unwrap().to_owned();
             doses.insert(id.clone(), number(&s["dose"]));
-            let time = s["time"].as_array().unwrap();
-            let y = s["y"].as_array().unwrap();
-            let observations: Vec<Value> = time
-                .iter()
-                .zip(y)
-                .map(|(t, y)| json!({ "time": number(t), "y": number(y) }))
-                .collect();
-            total += observations.len();
-            subjects.push(json!({ "id": id, "observations": observations }));
+            let time: Vec<f64> = s["time"].as_array().unwrap().iter().map(number).collect();
+            let y: Vec<f64> = s["y"].as_array().unwrap().iter().map(number).collect();
+            assert_eq!(time.len(), y.len(), "{id}");
+            total += time.len();
+            subjects.push(json!({ "id": id, "time": time, "y": y }));
         }
         let answer = json!({
             "n_observations": total, "random_effects": ["cl", "v", "ka"], "subjects": subjects,
@@ -1203,8 +1208,8 @@ mod tests {
 
     #[test]
     fn the_data_fingerprint_is_that_of_ids_doses_times_and_concentrations() {
-        let answer = json!({"n_observations": 2, "subjects": [{"id": "1", "observations": [
-            {"time": 0.5, "y": 2.0, "pred": 1.9}, {"time": 1, "y": 1.5, "pred": 1.4}]}]});
+        let answer = json!({"n_observations": 2, "subjects": [{"id": "1",
+            "time": [0.5, 1], "y": [2.0, 1.5], "pred": [1.9, 1.4]}]});
         let doses = BTreeMap::from([("1".to_owned(), 100.0)]);
         assert_eq!(
             data_text(&answer, &doses).unwrap(),
@@ -1216,10 +1221,10 @@ mod tests {
             "2ef4305c359908f29eb32c8682cb66c58a87381e1faf317cdc054e4b59680144"
         );
         let mut other = answer.clone();
-        other["subjects"][0]["observations"][0]["pred"] = json!(5.0);
+        other["subjects"][0]["pred"][0] = json!(5.0);
         assert_eq!(data_fingerprint(&other, &doses), Some(fingerprint.clone()));
         let mut other = answer.clone();
-        other["subjects"][0]["observations"][1]["y"] = json!(1.6);
+        other["subjects"][0]["y"][1] = json!(1.6);
         assert_ne!(data_fingerprint(&other, &doses), Some(fingerprint.clone()));
         let other_dose = BTreeMap::from([("1".to_owned(), 4.02)]);
         let changed = data_fingerprint(&answer, &other_dose);
@@ -1268,7 +1273,7 @@ mod tests {
         assert_eq!(run.other_data_case, None);
 
         let mut changed = answer.clone();
-        changed["subjects"][0]["observations"][0]["y"] = json!(2.85);
+        changed["subjects"][0]["y"][0] = json!(2.85);
         let run = run_with(&request, &changed, Some(&doses));
         assert_eq!(run.second_look, None);
         assert_eq!(run.other_data_case.as_deref(), Some("theoph_proportional"));
@@ -1567,5 +1572,41 @@ mod tests {
         assert_eq!((s.aic, s.bic), (Some(12.0), None));
         assert_eq!(s.refused, vec![("9".to_owned(), "no dose row".to_owned())]);
         assert!(summary(&Value::Null, &[]).typical.is_empty());
+    }
+
+    #[test]
+    fn the_subjects_are_read_from_the_arrays_of_each_subject() {
+        let answer = json!({ "subjects": [
+            { "id": "1", "time": [0.5, 1.0], "y": [2.0, 3.0], "pred": [1.5, 2.5], "ipred": [1.75, 2.75], "iwres": [0.25, null] },
+            { "id": "2", "time": [1.0], "y": [4.0], "pred": [3.5], "ipred": null, "iwres": null },
+            { "id": "3", "time": [1.0, 2.0], "y": [1.0, 2.0], "pred": [0.5], "ipred": [0.75, 1.5], "iwres": [0.5] }
+        ] });
+        let o = |time, y, pred, ipred, iwres| Observation {
+            time,
+            y,
+            pred,
+            ipred,
+            iwres,
+        };
+        let subject = |id: &str, observations| Subject {
+            id: id.to_owned(),
+            observations,
+        };
+        // Copies of the text, so exact.
+        assert_eq!(
+            subjects(&answer),
+            vec![
+                subject(
+                    "1",
+                    vec![
+                        o(0.5, 2.0, 1.5, Some(1.75), Some(0.25)),
+                        o(1.0, 3.0, 2.5, Some(2.75), None),
+                    ]
+                ),
+                subject("2", vec![o(1.0, 4.0, 3.5, None, None)]),
+                // Index 1 has no PRED: left out.
+                subject("3", vec![o(1.0, 1.0, 0.5, Some(0.75), Some(0.5))]),
+            ]
+        );
     }
 }

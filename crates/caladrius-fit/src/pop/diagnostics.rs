@@ -8,9 +8,9 @@
 use crate::ErrorModel;
 use crate::linalg::Mat;
 
+use super::Method;
 use super::data::Subject;
 use super::evaluation::{Evaluation, SubjectValue};
-use super::{Method, ObservationAnswer};
 
 /// η-shrinkage and ε-shrinkage.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,36 +26,56 @@ fn iwres(error_model: ErrorModel, xi: &[f64], y: f64, ipred: f64) -> f64 {
     (y - ipred) / error_model.sigma(xi, ipred)
 }
 
-/// POP-DIA-01 for one subject at the point of `value`, which must have kept its linearisation (an
-/// evaluation that did not gives no row): one row per observation used, with the error parameters
-/// `xi` (moved). FO has no η̂, so its IPRED and IWRES are null (POP-OBJ-03).
-pub(crate) fn observations(
+/// The diagnostics of one subject, one element per observation used; the arrays have one length.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SubjectDiagnostics {
+    pub time: Vec<f64>,
+    pub y: Vec<f64>,
+    pub pred: Vec<f64>,
+    /// Null after FO, which has no η̂ (POP-OBJ-03).
+    pub ipred: Option<Vec<f64>>,
+    /// Null after FO; an element is null where the value is not finite.
+    pub iwres: Option<Vec<Option<f64>>>,
+}
+
+/// POP-DIA-01 for one subject at the point of `value`, with the error parameters `xi` (moved).
+/// `value` must have kept its linearisation: an evaluation that did not gives empty arrays.
+pub(crate) fn subject_diagnostics(
     method: Method,
     error_model: ErrorModel,
     xi: &[f64],
     subject: &Subject,
     value: &SubjectValue,
-) -> Vec<ObservationAnswer> {
-    let Some(lin) = &value.linearisation else {
-        return Vec::new();
-    };
+) -> SubjectDiagnostics {
     let individual = method != Method::Fo;
-    subject
+    let mut d = SubjectDiagnostics {
+        time: Vec::new(),
+        y: Vec::new(),
+        pred: Vec::new(),
+        ipred: individual.then(Vec::new),
+        iwres: individual.then(Vec::new),
+    };
+    let Some(lin) = &value.linearisation else {
+        return d;
+    };
+    for ((&time, &y), (&pred, &ipred)) in subject
         .times
         .iter()
         .zip(&subject.y)
         .zip(lin.pred.iter().zip(&lin.ipred))
-        .map(|((&time, &y), (&pred, &ipred))| {
+    {
+        d.time.push(time);
+        d.y.push(y);
+        d.pred.push(pred);
+        if let Some(column) = d.ipred.as_mut() {
+            column.push(ipred);
+        }
+        if let Some(column) = d.iwres.as_mut() {
             let w = iwres(error_model, xi, y, ipred);
-            ObservationAnswer {
-                time,
-                y,
-                pred,
-                ipred: individual.then_some(ipred),
-                iwres: (individual && w.is_finite()).then_some(w),
-            }
-        })
-        .collect()
+            column.push(w.is_finite().then_some(w));
+        }
+    }
+    d
 }
 
 /// Mean and two-pass standard deviation with divisor n − 1; `None` below 2 values.

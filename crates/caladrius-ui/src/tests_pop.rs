@@ -555,8 +555,14 @@ fn every_part_draws_after_fo_in_both_themes_and_both_axes() {
     app.perform(vec![Action::RunPopFit]);
     let run = run_of(&app);
     assert_eq!(run.answer["method"], "fo");
+    let subjects = pop::subjects(&run.answer);
+    // So that the check of IPRED below is not true of an empty list.
+    assert_eq!(
+        subjects.iter().map(|s| s.observations.len()).sum::<usize>(),
+        120
+    );
     assert!(
-        pop::subjects(&run.answer)
+        subjects
             .iter()
             .all(|s| s.observations.iter().all(|o| o.ipred.is_none()))
     );

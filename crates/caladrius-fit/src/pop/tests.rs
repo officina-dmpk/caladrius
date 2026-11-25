@@ -380,9 +380,9 @@ fn the_failures_that_are_not_the_inner_problem_have_their_own_sentences() {
 }
 
 #[test]
-fn every_observation_used_carries_pred_ipred_and_iwres_at_the_point_of_the_answer() {
+fn every_subject_carries_its_diagnostics_as_arrays_at_the_point_of_the_answer() {
     // POP-DIA-01 on the linear model: PRED = θ1 + θ2·t, IPRED = PRED + η̂1 + η̂2·t (z_powers 0
-    // and 1), IWRES = (y − IPRED)/a with the additive error.
+    // and 1), IWRES = (y − IPRED)/a with the additive error. Concentrations and times are unitless.
     let request = linear_request();
     let answer = run(&request).unwrap();
     let a = 0.4;
@@ -394,18 +394,24 @@ fn every_observation_used_carries_pred_ipred_and_iwres_at_the_point_of_the_answe
         .iter()
         .zip(&answer.subjects)
     {
-        assert_eq!(out.observations.len(), s.time.len());
+        // Copies of the request, so exact.
+        let ys: Vec<f64> = s.y.iter().map(|y| y.unwrap()).collect();
+        assert_eq!(out.time, s.time);
+        assert_eq!(out.y, ys);
+        assert_eq!(out.pred.len(), 3);
+        let ipreds = out.ipred.as_ref().unwrap();
+        let iwress = out.iwres.as_ref().unwrap();
+        assert_eq!(ipreds.len(), 3);
+        assert_eq!(iwress.len(), 3);
         let eta = out.eta_hat.as_ref().unwrap();
-        for ((row, &t), y) in out.observations.iter().zip(&s.time).zip(&s.y) {
-            let y = y.unwrap();
+        for (j, (&t, &y)) in s.time.iter().zip(&ys).enumerate() {
             let pred = 1.0 + 0.5 * t;
             let ipred = pred + eta[0] + eta[1] * t;
-            assert_eq!((row.time, row.y), (t, y));
-            assert!((row.pred - pred).abs() < 1e-12, "{row:?}");
-            let got = row.ipred.unwrap();
-            assert!((got - ipred).abs() < 1e-9, "{row:?}");
-            let w = row.iwres.unwrap();
-            assert!((w - (y - got) / a).abs() < 1e-12, "{row:?}");
+            assert!((out.pred[j] - pred).abs() < 1e-12, "{out:?}");
+            let got = ipreds[j];
+            assert!((got - ipred).abs() < 1e-9, "{out:?}");
+            let w = iwress[j].unwrap();
+            assert!((w - (y - got) / a).abs() < 1e-12, "{out:?}");
             iwres.push(w);
         }
     }
@@ -420,17 +426,87 @@ fn every_observation_used_carries_pred_ipred_and_iwres_at_the_point_of_the_answe
     fo.options.method = Some("fo".to_string());
     let answer = run(&fo).unwrap();
     for out in &answer.subjects {
-        assert_eq!(out.observations.len(), 3);
-        assert!(
-            out.observations
-                .iter()
-                .all(|r| r.ipred.is_none() && r.iwres.is_none() && r.pred.is_finite())
-        );
+        assert!(out.ipred.is_none() && out.iwres.is_none(), "{out:?}");
+        assert_eq!(out.time.len(), 3);
+        assert_eq!(out.pred.len(), 3);
+        assert!(out.time.iter().chain(&out.pred).all(|x| x.is_finite()));
     }
-    // The new field is serialized with the subject.
+    // The arrays are serialized with the subject, the nulls included, and the rows are gone.
     let json = serde_json::to_value(&answer).unwrap();
-    assert_eq!(
-        json["subjects"][0]["observations"][0],
-        serde_json::json!({ "time": 0.5, "y": 1.3, "pred": 1.25, "ipred": null, "iwres": null })
-    );
+    let s0 = json["subjects"][0].as_object().unwrap();
+    assert_eq!(s0["time"], serde_json::json!([0.5, 1.0, 2.0]));
+    assert_eq!(s0["y"], serde_json::json!([1.3, 1.4, 2.3]));
+    assert!(s0.contains_key("ipred") && s0["ipred"].is_null());
+    assert!(s0.contains_key("iwres") && s0["iwres"].is_null());
+    assert!(!s0.contains_key("observations"));
+    let pred = s0["pred"].as_array().unwrap();
+    assert_eq!(pred.len(), 3);
+    for (got, want) in pred.iter().zip([1.25, 1.5, 2.0]) {
+        assert!((got.as_f64().unwrap() - want).abs() < 1e-12, "{got}");
+    }
+}
+
+#[test]
+fn a_subject_written_with_one_row_per_observation_reads_into_the_arrays() {
+    // The shape written before T-195: one row per observation used.
+    let text = r#"[
+      { "id": "S1", "n_observations": 2, "ofv": 1.5, "eta_hat": [0.1, -0.2], "newton_decrement": 1e-14,
+        "observations": [
+          { "time": 0.5, "y": 1.3, "pred": 1.25, "ipred": 1.2, "iwres": 0.25 },
+          { "time": 1.0, "y": 1.4, "pred": 1.5, "ipred": 1.6, "iwres": null } ] },
+      { "id": "S2", "n_observations": 1, "ofv": 0.75, "eta_hat": null, "eta_hat_reason": "fo", "newton_decrement": null,
+        "observations": [ { "time": 0.5, "y": 0.9, "pred": 1.25, "ipred": null, "iwres": null } ] },
+      { "id": "S3", "n_observations": 0, "ofv": 0.0, "eta_hat": null, "eta_hat_reason": "no_observations",
+        "newton_decrement": null, "observations": [] }
+    ]"#;
+    let subjects: Vec<SubjectAnswer> = serde_json::from_str(text).unwrap();
+    // The values are copies of the text, so exact.
+    let want = vec![
+        SubjectAnswer {
+            id: "S1".to_string(),
+            n_observations: 2,
+            ofv: 1.5,
+            eta_hat: Some(vec![0.1, -0.2]),
+            eta_hat_reason: None,
+            newton_decrement: Some(1e-14),
+            time: vec![0.5, 1.0],
+            y: vec![1.3, 1.4],
+            pred: vec![1.25, 1.5],
+            ipred: Some(vec![1.2, 1.6]),
+            iwres: Some(vec![Some(0.25), None]),
+        },
+        SubjectAnswer {
+            id: "S2".to_string(),
+            n_observations: 1,
+            ofv: 0.75,
+            eta_hat: None,
+            eta_hat_reason: Some("fo".to_string()),
+            newton_decrement: None,
+            time: vec![0.5],
+            y: vec![0.9],
+            pred: vec![1.25],
+            ipred: None,
+            iwres: None,
+        },
+        SubjectAnswer {
+            id: "S3".to_string(),
+            n_observations: 0,
+            ofv: 0.0,
+            eta_hat: None,
+            eta_hat_reason: Some("no_observations".to_string()),
+            newton_decrement: None,
+            time: vec![],
+            y: vec![],
+            pred: vec![],
+            ipred: None,
+            iwres: None,
+        },
+    ];
+    assert_eq!(subjects, want);
+    for s in &subjects {
+        let json = serde_json::to_value(s).unwrap();
+        assert!(!json.as_object().unwrap().contains_key("observations"));
+        let back: SubjectAnswer = serde_json::from_value(json).unwrap();
+        assert_eq!(&back, s);
+    }
 }

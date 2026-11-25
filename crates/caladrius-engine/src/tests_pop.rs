@@ -167,21 +167,34 @@ fn the_population_fit_of_theoph_is_the_population_fit_called_directly_to_the_bit
         "answer",
     );
 
-    // The diagnostics of every observation: one row per observation used, and the ε-shrinkage is
-    // 1 − SD(IWRES) over them (POP-DIA-03, divisor N − 1).
+    // The diagnostics of every subject: one array per quantity, one element per observation used,
+    // and the ε-shrinkage is 1 − SD(IWRES) over them (POP-DIA-03, divisor N − 1).
     let subjects = answer["subjects"].as_array().unwrap();
     let mut iwres = Vec::new();
     for s in subjects {
-        let rows = s["observations"].as_array().unwrap();
-        assert_eq!(rows.len() as u64, s["n_observations"].as_u64().unwrap());
-        for r in rows {
-            let (y, ipred) = (r["y"].as_f64().unwrap(), r["ipred"].as_f64().unwrap());
-            assert!(r["pred"].as_f64().is_some_and(f64::is_finite));
-            let w = r["iwres"].as_f64().unwrap();
-            assert_eq!(w.signum(), (y - ipred).signum(), "{r}");
+        let n = s["n_observations"].as_u64().unwrap() as usize;
+        assert!(s.get("observations").is_none(), "{s}");
+        let column = |key: &str| {
+            let a = s[key].as_array().unwrap_or_else(|| panic!("{key}: {s}"));
+            assert_eq!(a.len(), n, "{key}: {s}");
+            a.clone()
+        };
+        let (y, pred, ipred, iw) = (
+            column("y"),
+            column("pred"),
+            column("ipred"),
+            column("iwres"),
+        );
+        column("time");
+        for j in 0..n {
+            assert!(pred[j].as_f64().is_some_and(f64::is_finite), "{s}");
+            let (yj, ipj) = (y[j].as_f64().unwrap(), ipred[j].as_f64().unwrap());
+            let w = iw[j].as_f64().unwrap();
+            assert_eq!(w.signum(), (yj - ipj).signum(), "{s}");
             iwres.push(w);
         }
     }
+    assert_eq!(iwres.len(), 132);
     let n = iwres.len() as f64;
     let mean = iwres.iter().sum::<f64>() / n;
     let sd = (iwres.iter().map(|w| (w - mean) * (w - mean)).sum::<f64>() / (n - 1.0)).sqrt();
@@ -483,6 +496,85 @@ fn a_subject_the_data_check_refuses_is_left_out_and_listed_and_the_others_run() 
     );
     assert_eq!(e.code, "invalid_option", "{e}");
     assert!(e.message.contains("`99`"), "{e}");
+}
+
+/// A subject of this version's answer, rewritten to the shape written before T-195: one row
+/// `{ time, y, pred, ipred, iwres }` per index of `time`, the arrays removed.
+fn to_rows(subject: &mut Value) {
+    let Some(map) = subject.as_object_mut() else {
+        panic!("a subject is not an object: {subject}");
+    };
+    let mut take = |key: &str| map.remove(key).unwrap_or_else(|| panic!("no key {key}"));
+    let (time, y, pred, ipred, iwres) = (
+        take("time"),
+        take("y"),
+        take("pred"),
+        take("ipred"),
+        take("iwres"),
+    );
+    let at = |a: &Value, i: usize| a.get(i).cloned().unwrap_or(Value::Null);
+    let rows: Vec<Value> = (0..time.as_array().unwrap().len())
+        .map(|i| {
+            json!({
+                "time": at(&time, i), "y": at(&y, i), "pred": at(&pred, i),
+                "ipred": at(&ipred, i), "iwres": at(&iwres, i),
+            })
+        })
+        .collect();
+    map.insert("observations".to_owned(), Value::Array(rows));
+}
+
+#[test]
+fn a_project_saved_with_one_row_per_observation_reads_back_to_the_bit() {
+    let mut engine = engine_with(&theoph_csv());
+    let focei = ok(&mut engine, "pop.fit", evaluation());
+    let fo = ok(
+        &mut engine,
+        "pop.fit",
+        with(
+            evaluation(),
+            json!({ "options": { "evaluate_only": true, "method": "fo" } }),
+        ),
+    );
+    let s0 = fo["subjects"][0].as_object().unwrap();
+    assert!(s0.contains_key("ipred") && s0["ipred"].is_null(), "{s0:?}");
+    assert!(s0.contains_key("iwres") && s0["iwres"].is_null(), "{s0:?}");
+    let ids = [focei["analysis"].clone(), fo["analysis"].clone()];
+    let views: Vec<Value> = ids
+        .iter()
+        .map(|id| ok(&mut engine, "analysis.get", json!({ "analysis": id })))
+        .collect();
+
+    let bytes = engine.save_bytes().unwrap();
+    let mut document: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut rewritten = 0;
+    for analysis in document["analyses"].as_array_mut().unwrap() {
+        let result = &mut analysis["stored"]["result"];
+        if result["kind"] != "pop_fit" {
+            continue;
+        }
+        for s in result["subjects"].as_array_mut().unwrap() {
+            to_rows(s);
+            let n = s["n_observations"].as_u64().unwrap() as usize;
+            assert_eq!(s["observations"].as_array().unwrap().len(), n, "{s}");
+            assert!(s.get("time").is_none());
+        }
+        rewritten += 1;
+    }
+    assert_eq!(rewritten, 2);
+
+    let mut loaded = Engine::new();
+    loaded
+        .load_bytes(&serde_json::to_vec_pretty(&document).unwrap())
+        .unwrap();
+    for (id, view) in ids.iter().zip(&views) {
+        let again = ok(&mut loaded, "analysis.get", json!({ "analysis": id }));
+        assert_valid("analysis.get", &again);
+        same_bits(&again["result"], &view["result"], "loaded");
+    }
+    // The steps were sealed on the new shape, and the stored project reads into the same project.
+    let report = replay_of(&document);
+    assert_eq!(report.verdict, Verdict::Verified, "{}", report.summary);
 }
 
 #[test]

@@ -636,39 +636,35 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
             }),
             "Standard errors with the keys of the estimates; null where not calculated, fixed, on a bound or held at 0.",
         ),
-        "PopSubject" => object(
-            vec![
-                ("id", string()),
-                ("n_observations", integer()),
-                ("ofv", number()),
-                ("eta_hat", nullable(array_of(number()))),
-                ("eta_hat_reason", one_of_strings(&["fo", "no_observations"])),
-                ("newton_decrement", nullable(number())),
-                (
-                    "observations",
-                    described(
-                        array_of(object(
-                            vec![
-                                ("time", number()),
-                                ("y", number()),
-                                ("pred", number()),
-                                ("ipred", nullable(number())),
-                                ("iwres", nullable(number())),
-                            ],
-                            &["time", "y", "pred", "ipred", "iwres"],
-                        )),
-                        "Every observation used, at the point of the answer: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat; null after fo) and IWRES = (y - IPRED)/sd(IPRED) (null after fo).",
-                    ),
-                ),
-            ],
-            &[
-                "id",
-                "n_observations",
-                "ofv",
-                "eta_hat",
-                "newton_decrement",
-                "observations",
-            ],
+        "PopSubject" => described(
+            object(
+                vec![
+                    ("id", string()),
+                    ("n_observations", integer()),
+                    ("ofv", number()),
+                    ("eta_hat", nullable(array_of(number()))),
+                    ("eta_hat_reason", one_of_strings(&["fo", "no_observations"])),
+                    ("newton_decrement", nullable(number())),
+                    ("time", array_of(number())),
+                    ("y", array_of(number())),
+                    ("pred", array_of(number())),
+                    ("ipred", nullable(array_of(number()))),
+                    ("iwres", nullable(array_of(nullable(number())))),
+                ],
+                &[
+                    "id",
+                    "n_observations",
+                    "ofv",
+                    "eta_hat",
+                    "newton_decrement",
+                    "time",
+                    "y",
+                    "pred",
+                    "ipred",
+                    "iwres",
+                ],
+            ),
+            "One subject of the answer. time, y, pred, ipred and iwres are its diagnostics at the point of the answer, one element per observation used, in the order of the subject: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat) and IWRES = (y - IPRED)/sd(IPRED). ipred and iwres are null when eta_hat is null (after fo, or for a subject with no observation used); an element of iwres is null where it is not a finite number.",
         ),
         "UnitWarning" => object(
             vec![("code", string()), ("message", string())],

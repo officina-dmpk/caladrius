@@ -277,8 +277,10 @@ pub struct ErrorValue {
     pub source: String,
 }
 
-/// One subject of the answer.
+/// One subject of the answer. Read through [`SubjectAnswerFile`], so that a subject written with
+/// one row per observation (before T-195) reads into the arrays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SubjectAnswerFile")]
 pub struct SubjectAnswer {
     pub id: String,
     pub n_observations: usize,
@@ -291,14 +293,90 @@ pub struct SubjectAnswer {
     pub eta_hat_reason: Option<String>,
     /// The Newton decrement Δ of the returned η̂ (convention of H37); null when there is no η̂.
     pub newton_decrement: Option<f64>,
-    /// PRED, IPRED and IWRES of every observation used, at the point of the answer, in the order
-    /// of the subject's observations (POP-DIA-01); empty for a subject with no observation used.
-    #[serde(default)]
-    pub observations: Vec<ObservationAnswer>,
+    /// The diagnostics of POP-DIA-01 at the point of the answer (the estimate of a fit, the given
+    /// parameters of an evaluation), one element per observation used, in the subject's order. All
+    /// five have the same length; empty for a subject with no observation used.
+    ///
+    /// The time since the dose (not in POP-API-01's list: the plots need it).
+    pub time: Vec<f64>,
+    /// The observation.
+    pub y: Vec<f64>,
+    /// PRED = ŷ(0), the prediction of the typical individual.
+    pub pred: Vec<f64>,
+    /// IPRED = ŷ(η̂_i); null when the subject has no η̂: after FO, and for a subject with no
+    /// observation used (POP-OBJ-03, POP-API-01 item 8).
+    pub ipred: Option<Vec<f64>>,
+    /// IWRES = (y − IPRED)/g(IPRED; ξ̂); null when `ipred` is null. An element is null where the
+    /// value is not a finite number (g(IPRED; ξ̂) = 0).
+    pub iwres: Option<Vec<Option<f64>>>,
 }
 
-/// The diagnostics of one observation used (POP-DIA-01), at the point of the answer: the estimate
-/// of a fit, the given parameters of an evaluation.
+/// A subject as a file holds it: this version's arrays, or the rows written before T-195.
+#[derive(Deserialize)]
+struct SubjectAnswerFile {
+    id: String,
+    n_observations: usize,
+    ofv: f64,
+    eta_hat: Option<Vec<f64>>,
+    #[serde(default)]
+    eta_hat_reason: Option<String>,
+    newton_decrement: Option<f64>,
+    #[serde(default)]
+    time: Option<Vec<f64>>,
+    #[serde(default)]
+    y: Vec<f64>,
+    #[serde(default)]
+    pred: Vec<f64>,
+    #[serde(default)]
+    ipred: Option<Vec<f64>>,
+    #[serde(default)]
+    iwres: Option<Vec<Option<f64>>>,
+    #[serde(default)]
+    observations: Vec<ObservationAnswer>,
+}
+
+impl From<SubjectAnswerFile> for SubjectAnswer {
+    fn from(file: SubjectAnswerFile) -> Self {
+        let (time, y, pred, ipred, iwres) = match file.time {
+            Some(time) => (time, file.y, file.pred, file.ipred, file.iwres),
+            None => {
+                let rows = &file.observations;
+                // The engine wrote null rows of IPRED exactly when the subject had no η̂.
+                let ipred = if file.eta_hat.is_some() {
+                    rows.iter().map(|r| r.ipred).collect::<Option<Vec<f64>>>()
+                } else {
+                    None
+                };
+                let iwres = ipred
+                    .as_ref()
+                    .map(|_| rows.iter().map(|r| r.iwres).collect());
+                (
+                    rows.iter().map(|r| r.time).collect(),
+                    rows.iter().map(|r| r.y).collect(),
+                    rows.iter().map(|r| r.pred).collect(),
+                    ipred,
+                    iwres,
+                )
+            }
+        };
+        SubjectAnswer {
+            id: file.id,
+            n_observations: file.n_observations,
+            ofv: file.ofv,
+            eta_hat: file.eta_hat,
+            eta_hat_reason: file.eta_hat_reason,
+            newton_decrement: file.newton_decrement,
+            time,
+            y,
+            pred,
+            ipred,
+            iwres,
+        }
+    }
+}
+
+/// One row of the shape written before T-195, one per observation used: read from older files
+/// only, into the arrays of [`SubjectAnswer`]. The engine no longer writes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservationAnswer {
     /// The time since the dose.
@@ -1286,7 +1364,11 @@ impl Setup {
                     eta_hat: None,
                     eta_hat_reason: Some("no_observations".to_string()),
                     newton_decrement: None,
-                    observations: Vec::new(),
+                    time: Vec::new(),
+                    y: Vec::new(),
+                    pred: Vec::new(),
+                    ipred: None,
+                    iwres: None,
                 });
                 continue;
             }
@@ -1295,6 +1377,7 @@ impl Setup {
                 OfvConvention::No2Pi => v.core,
             };
             total += ofv;
+            let d = diagnostics::subject_diagnostics(self.method, self.error_model, &p.xi, s, v);
             out.push(SubjectAnswer {
                 id: s.id.clone(),
                 n_observations: n,
@@ -1302,7 +1385,11 @@ impl Setup {
                 eta_hat_reason: v.eta.is_none().then(|| "fo".to_string()),
                 eta_hat: v.eta.clone(),
                 newton_decrement: v.decrement,
-                observations: diagnostics::observations(self.method, self.error_model, &p.xi, s, v),
+                time: d.time,
+                y: d.y,
+                pred: d.pred,
+                ipred: d.ipred,
+                iwres: d.iwres,
             });
         }
         (out, total)
