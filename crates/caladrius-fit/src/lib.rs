@@ -18,9 +18,14 @@ mod flags;
 mod float;
 mod initial;
 mod linalg;
+mod ml;
+mod ml_result;
 mod model;
+mod objective;
+pub mod pop;
 mod result;
 mod stats;
+mod stepper;
 
 use std::collections::BTreeMap;
 
@@ -31,7 +36,9 @@ pub use error::FitError;
 pub use flags::FitFlag;
 pub use initial::initial_estimates;
 pub use model::{FitModel, Secondary};
+pub use objective::{ErrorModel, Information, Objective};
 pub use result::{CurvePoint, FitResult, ObservationRow, TraceRow};
+pub use stepper::{Control, FitRun, Observer, Outcome, Progress, Step};
 
 /// Weighting scheme (FIT-WGT-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -94,7 +101,7 @@ pub enum Derivatives {
     ForwardDifference,
     /// Closed forms, in the (v, k) parameterisation: pk1.iv_bolus, pk1.iv_infusion, pk1.oral_1,
     /// pk1.oral_1_lag, pk1.oral_0 and pk1.oral_0_lag, for any subset of fitted parameters, and
-    /// every pk2 model; refused (never replaced) when the model has none.
+    /// every pk2 and pk3 model; refused (never replaced) when the model has none.
     Analytic,
 }
 
@@ -132,8 +139,23 @@ pub enum Criterion {
 /// `preset` chooses the starting values of the five iteration settings and any of them given
 /// explicitly replaces the preset's value; the options are then stored as plain values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "OptionsInput")]
+#[serde(try_from = "OptionsInput")]
 pub struct FitOptions {
+    /// What is minimised: `wls` (the default) or `ml` (FIT-ML-01). The four options below it are
+    /// not written while they hold their defaults, so a least-squares option set serialises as it
+    /// always did.
+    #[serde(skip_serializing_if = "is_wls")]
+    pub objective: Objective,
+    /// The residual error model of `ml` (FIT-ML-02); required with `ml`, refused with `wls`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_model: Option<ErrorModel>,
+    /// Initial error parameters a, b in the user's units, replacing the starting values of
+    /// FIT-ML-10 (`ml` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_init: Option<Vec<f64>>,
+    /// Where the covariance of `ml` comes from (FIT-ML-17).
+    #[serde(skip_serializing_if = "is_expected")]
+    pub information: Information,
     /// Partial derivatives (`auto`).
     pub derivatives: Derivatives,
     /// Relative increment of the forward differences (1e-5), > 0 and <= 0.1.
@@ -208,6 +230,10 @@ impl FitOptions {
             FitPreset::ReferenceConventions => (Derivatives::ForwardDifference, 0.001, 0.0001),
         };
         Self {
+            objective: Objective::Wls,
+            error_model: None,
+            error_init: None,
+            information: Information::Expected,
             derivatives,
             increment,
             criterion: Criterion::RelativeDecrease,
@@ -225,6 +251,27 @@ impl FitOptions {
     pub fn reference_conventions() -> Self {
         Self::preset(FitPreset::ReferenceConventions)
     }
+
+    /// The defaults of `objective = ml` with `error_model`: the iteration limit is 500 (FIT-ML-08).
+    pub fn maximum_likelihood(error_model: ErrorModel) -> Self {
+        Self {
+            objective: Objective::Ml,
+            error_model: Some(error_model),
+            max_iterations: ML_MAX_ITERATIONS,
+            ..Self::default()
+        }
+    }
+}
+
+/// Default iteration limit of `objective = ml` (FIT-ML-08).
+const ML_MAX_ITERATIONS: usize = 500;
+
+fn is_wls(objective: &Objective) -> bool {
+    *objective == Objective::Wls
+}
+
+fn is_expected(information: &Information) -> bool {
+    *information == Information::Expected
 }
 
 /// [`FitOptions`] as read from JSON: a preset, then the values given explicitly.
@@ -232,6 +279,11 @@ impl FitOptions {
 #[serde(default, deny_unknown_fields)]
 struct OptionsInput {
     preset: FitPreset,
+    // Read as text, so that a wrong word is refused with a message that names the option.
+    objective: Option<String>,
+    error_model: Option<String>,
+    error_init: Option<Vec<f64>>,
+    information: Option<String>,
     derivatives: Option<Derivatives>,
     increment: Option<f64>,
     criterion: Option<Criterion>,
@@ -244,21 +296,57 @@ struct OptionsInput {
     flags: FlagThresholds,
 }
 
-impl From<OptionsInput> for FitOptions {
-    fn from(input: OptionsInput) -> Self {
+impl TryFrom<OptionsInput> for FitOptions {
+    type Error = String;
+
+    fn try_from(input: OptionsInput) -> Result<Self, String> {
         let base = FitOptions::preset(input.preset);
-        Self {
+        let objective = match input.objective.as_deref() {
+            None => Objective::Wls,
+            Some(id) => Objective::from_id(id).ok_or_else(|| {
+                format!(
+                    "option `objective`: unknown objective `{id}`; use `wls` (least squares, the default) or `ml` (maximum likelihood)"
+                )
+            })?,
+        };
+        let error_model = match input.error_model.as_deref() {
+            None => None,
+            Some(id) => Some(ErrorModel::from_id(id).ok_or_else(|| {
+                format!(
+                    "option `error_model`: unknown error model `{id}`; use `additive`, `proportional`, `combined` or `combined_sd`"
+                )
+            })?),
+        };
+        let information = match input.information.as_deref() {
+            None => Information::Expected,
+            Some(id) => Information::from_id(id).ok_or_else(|| {
+                format!(
+                    "option `information`: unknown information `{id}`; only `expected` is available"
+                )
+            })?,
+        };
+        // FIT-ML-08: the limit of a maximum-likelihood fit is 500 unless one is given.
+        let default_limit = if objective == Objective::Ml {
+            ML_MAX_ITERATIONS
+        } else {
+            base.max_iterations
+        };
+        Ok(Self {
+            objective,
+            error_model,
+            error_init: input.error_init,
+            information,
             derivatives: input.derivatives.unwrap_or(base.derivatives),
             increment: input.increment.unwrap_or(base.increment),
             criterion: input.criterion.unwrap_or(base.criterion),
             convergence: input.convergence.unwrap_or(base.convergence),
-            max_iterations: input.max_iterations.unwrap_or(base.max_iterations),
+            max_iterations: input.max_iterations.unwrap_or(default_limit),
             confidence_level: input.confidence_level.unwrap_or(base.confidence_level),
             n_curve: input.n_curve.unwrap_or(base.n_curve),
             fixed: input.fixed,
             bounds: input.bounds,
             flags: input.flags,
-        }
+        })
     }
 }
 
@@ -276,8 +364,14 @@ pub enum FitStatus {
     Singular,
     /// The model gave non-finite values during the iterations.
     NonFinite,
-    /// Converged with a parameter on a bound (bounds are not implemented yet; never reported).
+    /// Converged with a parameter on a bound (FIT-BND-02): a model parameter at its bound, or,
+    /// with `objective = ml`, an error component at 0 (FIT-ML-15).
     AtBound,
+    /// `objective = ml` only: during the iteration the error of a one-parameter error model fell to
+    /// rounding level, so the likelihood has no maximum (FIT-ML-15). The result is the last
+    /// iterate before that; [`run`] and [`run_model`] turn this status into
+    /// [`FitError::ExactFit`].
+    ExactFit,
 }
 
 impl FitStatus {
@@ -298,6 +392,9 @@ impl FitStatus {
                 "not converged: the model gave non-finite values; check the initial estimates and the units"
             }
             FitStatus::AtBound => "converged with a parameter on a bound",
+            FitStatus::ExactFit => {
+                "the model reproduces the observations exactly (the residual sum of squares is 0 within rounding): the maximum-likelihood estimate of the error does not exist; add observations, remove a parameter, or add noise to simulated data"
+            }
         }
     }
 }
@@ -324,10 +421,10 @@ pub struct FitInput {
     pub options: FitOptions,
 }
 
-/// Fits `input.model` to the observations (Gauss-Newton with the Levenberg and Hartley
-/// modification, FIT-ALG-01). Invalid input is an error; a fit that starts always returns a
-/// result with a status, its best iterate and its trace.
-pub fn run(input: &FitInput) -> Result<FitResult, FitError> {
+/// Starts the fit of `input.model`: the checks of [`run`], and the initial estimates of FIT-INI-01
+/// when `input.initial` is empty, then a [`FitRun`] at iteration 0 that owns its model. Drive it
+/// with [`FitRun::step`] or [`FitRun::run`]; [`run`] is this and nobody watching.
+pub fn start(input: &FitInput) -> Result<FitRun<ModelId>, FitError> {
     if input.initial.is_empty() {
         // FIT-INI-01: no initial estimates given, generate them from the data.
         let initial = initial_estimates(
@@ -341,22 +438,45 @@ pub fn run(input: &FitInput) -> Result<FitResult, FitError> {
             initial,
             ..input.clone()
         };
-        return run_model(&generated.model, &generated);
+        return FitRun::new(generated.model, &generated);
     }
-    run_model(&input.model, input)
+    FitRun::new(input.model, input)
+}
+
+/// Fits `input.model` to the observations (Gauss-Newton with the Levenberg and Hartley
+/// modification, FIT-ALG-01). Invalid input is an error; a fit that starts always returns a
+/// result with a status, its best iterate and its trace.
+pub fn run(input: &FitInput) -> Result<FitResult, FitError> {
+    refuse_exact_fit(start(input)?.solve())
 }
 
 /// As [`run`], with any [`FitModel`] in place of `input.model`.
 pub fn run_model(model: &dyn FitModel, input: &FitInput) -> Result<FitResult, FitError> {
-    let problem = engine::Problem::new(model, input)?;
-    Ok(problem.solve())
+    refuse_exact_fit(FitRun::new(model, input)?.solve())
+}
+
+/// FIT-ML-15: an exact fit found during the iteration is a refusal for the one-shot entry points; a
+/// host that drives the steps sees the status [`FitStatus::ExactFit`] on the result instead
+/// (a [`Step`] has no error to carry, and adding a variant would break its exhaustive matches).
+fn refuse_exact_fit(result: FitResult) -> Result<FitResult, FitError> {
+    if result.status() == FitStatus::ExactFit {
+        Err(FitError::ExactFit)
+    } else {
+        Ok(result)
+    }
 }
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_ml;
+#[cfg(test)]
 mod tests_outputs;
 #[cfg(test)]
+mod tests_pinned;
+#[cfg(test)]
 mod tests_presets;
+#[cfg(test)]
+mod tests_progress;
 #[cfg(test)]
 mod tests_stopping;

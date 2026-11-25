@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "kind": "data_refusal",
+  "case": "refuse_different_doses",
+  "file": "population/refuse_different_doses.csv",
+  "od": "OD-02",
+  "rules": [
+    "DAT-ERR-06",
+    "DAT-LEG-01"
+  ],
+  "generated_by": "oracle/scripts/data_population.R",
+  "options": {},
+  "delimiter": ",",
+  "decimal_comma": false,
+  "layout": "profile",
+  "columns": [
+    "subject:subject",
+    "time:time",
+    "conc:conc",
+    "dose:amt"
+  ],
+  "error": {
+    "code": "different_doses",
+    "row": null,
+    "subject": "1",
+    "column": "dose",
+    "words": [
+      "subject 1 has two different doses (100 and 150)",
+      "`dose`",
+      "one dose per profile"
+    ]
+  },
+  "subjects": [
+    "1",
+    "2"
+  ],
+  "affected": [
+    "1"
+  ],
+  "unaffected": [
+    "2"
+  ],
+  "unaffected_records": {
+    "2": {
+      "n_rows": 3,
+      "doses": [
+        {
+          "row": null,
+          "time": 0,
+          "amount": 120,
+          "rate": null,
+          "duration": null,
+          "kind": "bolus"
+        }
+      ],
+      "observations": [
+        {
+          "row": 4,
+          "time": 0.5,
+          "status": "observed",
+          "value": 2.7
+        },
+        {
+          "row": 5,
+          "time": 2,
+          "status": "observed",
+          "value": 5.2
+        },
+        {
+          "row": 6,
+          "time": 8,
+          "status": "observed",
+          "value": 1.1
+        }
+      ],
+      "n_obs": 3,
+      "n_observed": 3,
+      "n_missing": 0,
+      "n_blq": 0,
+      "covariates": {}
+    }
+  },
+  "n_rows": 6,
+  "reference": {
+    "software": {
+      "r_version": "R version 4.5.2 (2025-10-31 ucrt)",
+      "nlme": "3.1.168",
+      "jsonlite": "2.0.0"
+    },
+    "problem_found_in_r": {
+      "row": null,
+      "subject": "1"
+    }
+  }
+}

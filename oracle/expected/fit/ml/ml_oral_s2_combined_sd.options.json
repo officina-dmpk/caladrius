@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "fit_ml",
+  "case": "ml_oral_s2_combined_sd",
+  "generated_by": "oracle/scripts/fit_ml.R",
+  "dataset": "oral_s2",
+  "data_file": "data/fit/ml/oral_s2.csv",
+  "model": "pk1.oral_1",
+  "objective": "ml",
+  "error_model": "combined_sd",
+  "weighting": "uniform",
+  "note": "seeded synthetic profile, set.seed(2), true error (a, b) = (0.2, 0), variance-sum form (generator of ML4)",
+  "units": {
+    "dose": "mg",
+    "time": "h",
+    "concentration": "mg/L"
+  },
+  "observations": {
+    "use": "all"
+  },
+  "initial_estimates": {
+    "1": {
+      "v": 12,
+      "k": 0.15,
+      "ka": 1.5
+    }
+  },
+  "fit_options": {
+    "convergence": 1e-10,
+    "criterion": "decrement",
+    "max_iterations": 500,
+    "confidence_level": 0.95,
+    "information": "expected"
+  },
+  "subjects": ["1"],
+  "status": {
+    "1": "converged"
+  },
+  "at_bound": {
+    "1": []
+  },
+  "method": {
+    "reference": "stats::optim L-BFGS-B (analytic gradient) then Nelder-Mead from seeded starts, lowest -2LL kept; Newton polish at 256 bits (Rmpfr) with active set and KKT test",
+    "precision_bits": 256,
+    "hessian_step": "1e-25 times max(|z_j|, scale_j), central differences of the analytic gradient",
+    "expected_information": "sum_i (u_i u_i' + 2 l_i l_i') on the moved variables, inverse over the free block, delta method to user units (FIT-ML-06, FIT-ML-17)",
+    "observed_information": "half the Hessian of -2LL at 256 bits on the moved variables, inverse over the free block, delta method to user units",
+    "flip_flop": "pk1.oral_1: the point with ka > k is reported (V, k, ka) == (V k / ka, ka, k)",
+    "gnls": "nlme::gnls, informational only (OF-14): see <case>.gnls.csv"
+  },
+  "checks": {
+    "1": {
+      "starts": 30,
+      "converged_starts": 30,
+      "starts_within_1e6_of_best": 20,
+      "starts_within_1e3_of_best": 20,
+      "distinct_optima_gap_1e3": 8,
+      "worst_start_minus_best": 38.4504833943861,
+      "polish_iterations": 4,
+      "m2ll_double_minus_polished": -3.86815653938316e-14,
+      "rel_gradient_at_polished_point": 3.28760882691985e-76,
+      "rel_gradient_at_written_point": 1.14067978764695e-13,
+      "m2ll_written_minus_polished": 5.94539094314353e-26,
+      "rel_gradient_vs_central_difference": 7.4157786495869e-48
+    }
+  },
+  "versions": {
+    "R": "R version 4.5.2 (2025-10-31 ucrt)",
+    "Rmpfr": "1.1.3",
+    "gmp": "0.7.5.1",
+    "nlme": "3.1.168",
+    "jsonlite": "2.0.0",
+    "rng": "Mersenne-Twister/Inversion/Rejection"
+  },
+  "n_values": 68
+}

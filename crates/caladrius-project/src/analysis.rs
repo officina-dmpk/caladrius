@@ -1,13 +1,15 @@
-//! Analysis objects: the options of an NCA, a model fit, a simulation or a plot, and their last
-//! result.
+//! Analysis objects: the options of an NCA, a model fit, a population fit, a simulation or a plot,
+//! and their last result.
 
 use std::collections::BTreeMap;
 
-use caladrius_fit::{FitOptions, FitResult, Weighting};
+use caladrius_fit::pop::{PopAnswer, PopOptions};
+use caladrius_fit::{Bounds, FitOptions, FitResult, Weighting};
 use caladrius_models::{ModelId, ModelInput, ModelOutput};
 use caladrius_nca::{NcaOptions, NcaResult, Route};
 use serde::{Deserialize, Serialize};
 
+use crate::dataset::CovariateValue;
 use crate::plot::{PlotRun, PlotSource, PlotSpec};
 use crate::worksheet::WorksheetId;
 
@@ -43,13 +45,18 @@ pub struct NcaSpec {
     pub options: NcaOptions,
 }
 
-/// Fit of a one-compartment model to the profile of one subject.
+/// The value of [`FitSpec::subject`] that asks for one independent fit per subject (DAT-USE-02).
+/// A subject that is itself labelled `all` is the subject, not the keyword.
+pub const ALL_SUBJECTS: &str = "all";
+
+/// Fit of a model to the profile of one subject, or to each subject on its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FitSpec {
     /// The worksheet read.
     pub worksheet: WorksheetId,
-    /// The subject; `None` when the worksheet has a single subject.
+    /// The subject; `None` when the worksheet has a single subject; [`ALL_SUBJECTS`] for one
+    /// independent fit per subject, with the same model and options.
     #[serde(default)]
     pub subject: Option<String>,
     /// The model.
@@ -68,6 +75,47 @@ pub struct FitSpec {
     pub options: FitOptions,
 }
 
+/// Population fit of a model to every subject of a worksheet (`specs/population.md`): FOCE with
+/// interaction by default. Besides the worksheet, the fields are those of the population request
+/// (POP-API-01); the subjects are read from the worksheet, one dose per subject.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopFitSpec {
+    /// The worksheet read.
+    pub worksheet: WorksheetId,
+    /// The structural model.
+    pub model: ModelId,
+    /// Starting typical values by parameter; a typical value with a random effect that is left out
+    /// is computed by the two-stage start (POP-EST-05).
+    #[serde(default)]
+    pub initial: BTreeMap<String, f64>,
+    /// The parameters that carry a random effect, in the order of the rows of Ω.
+    #[serde(default)]
+    pub random_effects: Option<Vec<String>>,
+    /// The starting Ω, q × q; `None` computes it by the two-stage start.
+    #[serde(default)]
+    pub omega: Option<Vec<Vec<f64>>>,
+    /// `diagonal` (the default) or `block`.
+    #[serde(default)]
+    pub omega_shape: Option<String>,
+    /// `additive`, `proportional`, `combined` or `combined_sd`.
+    #[serde(default)]
+    pub error_model: Option<String>,
+    /// The starting error parameters in the user's units: `[a]`, `[b]` or `[a, b]`.
+    #[serde(default)]
+    pub error_init: Option<Vec<f64>>,
+    /// Typical values, error parameters (`a`, `b`) and variances of Ω (`omega.<parameter>`) held
+    /// at a value.
+    #[serde(default)]
+    pub fixed: BTreeMap<String, f64>,
+    /// Bounds of the free typical values.
+    #[serde(default)]
+    pub bounds: BTreeMap<String, Bounds>,
+    /// Method, convention of the objective, printed covariance, subjects left out.
+    #[serde(default)]
+    pub options: PopOptions,
+}
+
 /// Evaluation of a model on a time grid (no worksheet).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +132,8 @@ pub enum AnalysisSpec {
     Nca(NcaSpec),
     /// Model fit.
     Fit(FitSpec),
+    /// Population fit.
+    PopFit(PopFitSpec),
     /// Model simulation.
     Simulation(SimulationSpec),
     /// XY plot of a worksheet or of a fit.
@@ -96,6 +146,7 @@ impl AnalysisSpec {
         match self {
             AnalysisSpec::Nca(s) => Some(s.worksheet),
             AnalysisSpec::Fit(s) => Some(s.worksheet),
+            AnalysisSpec::PopFit(s) => Some(s.worksheet),
             AnalysisSpec::Simulation(_) => None,
             AnalysisSpec::Plot(s) => match s.source {
                 PlotSource::Worksheet { worksheet } => Some(worksheet),
@@ -115,11 +166,12 @@ impl AnalysisSpec {
         }
     }
 
-    /// `nca`, `fit`, `simulation` or `plot`.
+    /// `nca`, `fit`, `pop_fit`, `simulation` or `plot`.
     pub fn kind(&self) -> &'static str {
         match self {
             AnalysisSpec::Nca(_) => "nca",
             AnalysisSpec::Fit(_) => "fit",
+            AnalysisSpec::PopFit(_) => "pop_fit",
             AnalysisSpec::Simulation(_) => "simulation",
             AnalysisSpec::Plot(_) => "plot",
         }
@@ -147,6 +199,10 @@ impl<T> Outcome<T> {
     }
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// The NCA of one subject.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NcaSubjectResult {
@@ -158,6 +214,18 @@ pub struct NcaSubjectResult {
     pub route: Option<Route>,
     /// The result, or why there is none.
     pub outcome: Outcome<NcaResult>,
+    /// The declared covariates of the subject, copied from the dataset and used nowhere else
+    /// (DAT-USE-03). Absent when none is declared.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub covariates: BTreeMap<String, Option<CovariateValue>>,
+    /// Observation rows left out because they come before the dose (event layout); the notes say
+    /// for which subject. Absent when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub n_before_dose: usize,
+    /// What was decided for the subject that the person should know: the rows before the dose that
+    /// were left out, an infusion duration given twice. Absent when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The fit of one subject.
@@ -177,6 +245,43 @@ pub struct FitRun {
     pub n_blq: usize,
     /// The result, or why there is none.
     pub outcome: Outcome<FitResult>,
+    /// The declared covariates of the subject, copied from the dataset and used nowhere else
+    /// (DAT-USE-03). Absent when none is declared.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub covariates: BTreeMap<String, Option<CovariateValue>>,
+    /// Observation rows left out because they come before the dose (event layout); the notes say
+    /// for which subject. Absent when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub n_before_dose: usize,
+    /// What was decided for the subject that the person should know (see [`NcaSubjectResult`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// A subject of the worksheet that the checks of the data refused, left out of a population fit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PopRefusedSubject {
+    /// Subject label.
+    pub subject: String,
+    /// The sentence of the check: what is wrong and what to do.
+    pub message: String,
+}
+
+/// A population fit: the answer of the population fit (POP-API-01, with the diagnostics of every
+/// observation, POP-DIA-01) and what was decided about the data of the worksheet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PopFitRun {
+    /// The answer, its fields at the top level.
+    #[serde(flatten)]
+    pub answer: PopAnswer,
+    /// The subjects of the worksheet that the checks of the data refused, in worksheet order; the
+    /// fit ran without them. Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_subjects: Vec<PopRefusedSubject>,
+    /// What was decided for the data that the person should know (rows before the dose left out,
+    /// a duration of the dose row not used). Absent when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A simulation.
@@ -199,6 +304,14 @@ pub enum AnalysisResult {
     },
     /// A fit.
     Fit(FitRun),
+    /// One independent fit per subject (`subject = all`), in the order of the subjects. An error
+    /// in one subject is that subject's `outcome`.
+    Fits {
+        /// Subjects, in worksheet order.
+        subjects: Vec<FitRun>,
+    },
+    /// A population fit (boxed: it is much larger than the other results).
+    PopFit(Box<PopFitRun>),
     /// A simulation.
     Simulation(SimulationRun),
     /// The panels of a plot.

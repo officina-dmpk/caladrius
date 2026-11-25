@@ -32,6 +32,29 @@ const WIDE: &str = "Temps (h)\t1\t2\t3\t4\r\nDose (mg/kg)\t30\t30\t45\t45\r\n0,5
 /// The reported failure: a decimal comma read with a comma separator.
 const AMBIGUOUS: &str = "time,conc\n0,25\n0,5\n1,2\n2,1\n";
 
+/// The oracle's Theoph table in the event layout (12 subjects, a dose row each).
+const THEOPH: &str = include_str!("../../../oracle/data/population/event_theoph.csv");
+
+/// The demo dataset of the population fit: the Theoph table without its observation rows at time 0
+/// (EVID 0 and TIME 0), 12 dose rows and 120 observations.
+fn theoph_demo_csv() -> String {
+    let mut out = String::new();
+    for (i, line) in THEOPH.lines().enumerate() {
+        let fields: Vec<&str> = line.split(',').collect();
+        let at_zero = i > 0
+            && fields.get(4).map(|f| f.trim()) == Some("0")
+            && fields
+                .get(1)
+                .and_then(|t| t.trim().parse::<f64>().ok())
+                .is_some_and(|t| t == 0.0);
+        if !at_zero {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn out_dir() -> PathBuf {
     let dir = PathBuf::from("target").join("snapshots");
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -45,6 +68,12 @@ fn size_of(name: &str) -> (f32, f32) {
     // A narrow window: the lines of a page wrap instead of running off the edge.
     if name.contains("narrow") {
         return (800.0, 1600.0);
+    }
+    if name.contains("pop-results") {
+        return (SIZE.0, 1700.0);
+    }
+    if name.contains("ml-fit") {
+        return (SIZE.0, 2600.0);
     }
     if name.starts_with("35-")
         || name.starts_with("36-")
@@ -137,6 +166,64 @@ fn with_pk2_profile() -> UiApp {
 fn pk2_fit(start: Option<[(&str, f64); 4]>) -> UiApp {
     let mut app = with_pk2_profile();
     app.perform(vec![Action::NewFitWith(Compartments::Two)]);
+    if let Some(page) = app.state.fit.as_mut() {
+        page.input = Input::Bolus;
+    }
+    app.perform(vec![Action::FitChanged { regenerate: true }]);
+    if let Some(values) = start {
+        if let Some(page) = app.state.fit.as_mut() {
+            page.initial = values.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+            page.accept_placeholders();
+        }
+        app.perform(vec![Action::FitChanged { regenerate: false }]);
+    }
+    app
+}
+
+/// A simulated three-compartment profile (the public clearance set of the oracle's base case: cl 3,
+/// vc 8, q2 9.5, vp2 9.5, q3 6.3, vp3 31.5, dose 100) with a 1 % alternating error, imported as a
+/// worksheet. The concentrations are the engine's `model.simulate`.
+fn with_pk3_profile() -> UiApp {
+    const TIMES: [f64; 20] = [
+        0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 36.0,
+        48.0, 72.0, 96.0, 120.0,
+    ];
+    let mut app = UiApp::new();
+    let sim = app.engine_mut().execute(
+        "model.simulate",
+        json!({ "model": "pk3.iv_bolus", "dose": 100.0,
+                "params": { "cl": 3, "vc": 8, "q2": 9.5, "vp2": 9.5, "q3": 6.3, "vp3": 31.5 },
+                "times": TIMES }),
+    );
+    let conc: Vec<f64> = sim
+        .ok()
+        .and_then(|v| v["conc"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(serde_json::Value::as_f64)
+        .collect();
+    let mut csv = String::from(
+        "Time (h),Conc (mg/L),Dose (mg)
+",
+    );
+    for (i, (t, c)) in TIMES.iter().zip(conc).enumerate() {
+        let noise = if i % 2 == 0 { 1.01 } else { 0.99 };
+        csv.push_str(&format!(
+            "{t},{},100
+",
+            c * noise
+        ));
+    }
+    app.load_csv("three-compartment-bolus.csv", csv.as_bytes());
+    app.perform(vec![Action::ImportConfirm]);
+    app
+}
+
+/// The fit page with the three-compartment intravenous bolus model picked; `start` are the values
+/// the person set (placeholders are shown muted when it is `None`).
+fn pk3_fit(start: Option<[(&str, f64); 6]>) -> UiApp {
+    let mut app = with_pk3_profile();
+    app.perform(vec![Action::NewFitWith(Compartments::Three)]);
     if let Some(page) = app.state.fit.as_mut() {
         page.input = Input::Bolus;
     }
@@ -714,14 +801,152 @@ fn scenes() -> Vec<(&'static str, UiApp)> {
         ),
     ));
 
+    // ---- three compartments ----
+    let start3 = [
+        ("cl", 3.2),
+        ("vc", 8.5),
+        ("q2", 9.0),
+        ("vp2", 10.0),
+        ("q3", 6.0),
+        ("vp3", 30.0),
+    ];
+    // The model picker on three compartments: the diagram, the equation and the placeholders.
+    scenes.push(("64-fit-three-compartments-setup", pk3_fit(None)));
+    let mut app = pk3_fit(Some(start3));
+    app.perform(vec![Action::RunFit]);
+    scenes.push(("65-fit-three-compartments-results", app));
+    let mut app = pk3_fit(Some(start3));
+    app.perform(vec![Action::RunFit]);
+    app.state.mode = ThemeMode::Dark;
+    app.state.log_axis = true;
+    scenes.push(("66-fit-three-compartments-results-dark-semilog", app));
+    let mut app = UiApp::new();
+    app.perform(vec![Action::NewSimulationWith(Compartments::Three)]);
+    if let Some(page) = app.state.sim.as_mut() {
+        page.set = ParameterSet::Micro;
+    }
+    app.perform(vec![Action::SimChanged]);
+    scenes.push(("67-simulation-three-compartments-micro", app));
+
+    scenes
+}
+
+/// The program's clock, as the desktop application gives it: seconds since the first reading.
+fn stopwatch() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+/// The population fit (demo of 2026-11-16) on the Theoph table without its samples at time 0: the
+/// setup, then the results of the demo request. Each run is a `pop.fit` of a few seconds in a debug
+/// build, so a scene is built only when the filter asks for it.
+fn pop_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
+    use caladrius_ui::pop::Section;
+    let demo = || {
+        let mut app = UiApp::new();
+        app.set_stopwatch(stopwatch);
+        app.load_csv("theophylline_pop.csv", theoph_demo_csv().as_bytes());
+        app.perform(vec![Action::ImportConfirm, Action::NewPopFit]);
+        app
+    };
+    let run = |mode: ThemeMode, jump: Option<Section>, log: bool| {
+        let mut app = demo();
+        app.perform(vec![Action::RunPopFit]);
+        app.state.mode = mode;
+        app.state.log_axis = log;
+        if let Some(page) = app.state.pop.as_mut() {
+            page.jump = jump;
+        }
+        app
+    };
+    let mut scenes: Vec<(&'static str, UiApp)> = Vec::new();
+    let mut add = |name: &'static str, make: &dyn Fn() -> UiApp| {
+        if wanted(name) {
+            scenes.push((name, make()));
+        }
+    };
+    add("70-pop-setup-light", &demo);
+    add("71-pop-results-light", &|| {
+        run(ThemeMode::Light, None, false)
+    });
+    add("72-pop-results-dark", &|| run(ThemeMode::Dark, None, false));
+    add("73-pop-goodness-of-fit-light", &|| {
+        run(ThemeMode::Light, Some(Section::Goodness), false)
+    });
+    add("74-pop-individual-fits-light", &|| {
+        run(ThemeMode::Light, Some(Section::Individual), false)
+    });
+    add("75-pop-individual-fits-semilog-dark", &|| {
+        run(ThemeMode::Dark, Some(Section::Individual), true)
+    });
+    scenes
+}
+
+/// The engine's maximum-likelihood fit and multiple dosing in the interface (demo of 2026-11-16):
+/// subject 1 of the demo table fitted with a proportional error model, and a two-hour infusion
+/// (public values of the multiple-dosing oracle: dose 100, V 10, k 0.2, every 6 h) at steady state
+/// and over ten doses, with the units of the oral worksheet.
+fn regimen_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
+    let ml = |mode: ThemeMode| {
+        let mut app = UiApp::new();
+        app.load_csv("theophylline_pop.csv", theoph_demo_csv().as_bytes());
+        app.perform(vec![Action::ImportConfirm, Action::NewFit]);
+        if let Some(page) = app.state.fit.as_mut() {
+            page.set_maximum_likelihood(true);
+        }
+        app.perform(vec![
+            Action::FitChanged { regenerate: false },
+            Action::RunFit,
+        ]);
+        app.state.mode = mode;
+        app
+    };
+    let infusion = |dosing: caladrius_ui::sim::Dosing| {
+        let mut app = with_oral();
+        app.perform(vec![Action::NewSimulation]);
+        if let Some(p) = app.state.sim.as_mut() {
+            p.input = Input::Infusion;
+            p.duration = 2.0;
+            p.dose = 100.0;
+            p.params.insert("v".to_owned(), 10.0);
+            p.params.insert("k".to_owned(), 0.2);
+            p.tau = 6.0;
+            p.n_doses = 10;
+            p.set_dosing(dosing);
+        }
+        app.perform(vec![Action::SimChanged]);
+        app
+    };
+    let mut scenes: Vec<(&'static str, UiApp)> = Vec::new();
+    let mut add = |name: &'static str, make: &dyn Fn() -> UiApp| {
+        if wanted(name) {
+            scenes.push((name, make()));
+        }
+    };
+    add("80-ml-fit-light", &|| ml(ThemeMode::Light));
+    add("81-ml-fit-dark", &|| ml(ThemeMode::Dark));
+    add("82-steady-state-light", &|| {
+        infusion(caladrius_ui::sim::Dosing::SteadyState)
+    });
+    add("83-repeated-doses-light", &|| {
+        infusion(caladrius_ui::sim::Dosing::Repeated)
+    });
     scenes
 }
 
 fn main() {
     // An argument renders only the scenes whose name contains it (`snapshot -- plot`).
     let only: Option<String> = std::env::args().nth(1);
+    let wanted = |name: &str| only.as_deref().is_none_or(|o| name.contains(o));
     let mut failed = false;
-    for (name, app) in scenes() {
+    for (name, app) in scenes()
+        .into_iter()
+        .chain(pop_scenes(&wanted))
+        .chain(regimen_scenes(&wanted))
+    {
         if only.as_deref().is_some_and(|o| !name.contains(o)) {
             continue;
         }

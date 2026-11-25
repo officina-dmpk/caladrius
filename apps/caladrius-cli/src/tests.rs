@@ -928,3 +928,363 @@ fn project_replay_checks_a_saved_project_and_exits_with_1_when_it_differs() {
     // Every other command exits with 0.
     assert_eq!(run_args(&["commands"]).unwrap().exit_code, 0);
 }
+
+// ---- progress and cancel (T-146) -----------------------------------------------------------
+
+fn fit_args<'a>(file: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut list = vec!["fit.run", "--csv", file, "--param", "model=pk1.oral_1"];
+    list.extend_from_slice(extra);
+    list
+}
+
+/// The progress lines in the notes: `(iteration, wrss)`.
+fn progress_lines(output: &Output) -> Vec<(u32, f64)> {
+    output
+        .notes
+        .iter()
+        .filter_map(|n| {
+            let rest = n.strip_prefix("iteration ")?;
+            let (iteration, wrss) = rest.split_once(", wrss ")?;
+            Some((iteration.parse().ok()?, wrss.parse().ok()?))
+        })
+        .collect()
+}
+
+#[test]
+fn progress_prints_one_line_per_iteration_on_standard_error_and_changes_nothing_else() {
+    let dir = scratch("progress");
+    let file = csv_file(&dir);
+    let plain = run_args(&fit_args(&file, &[])).unwrap();
+    let watched = run_args(&fit_args(&file, &["--progress"])).unwrap();
+    let lines = progress_lines(&watched);
+    assert!(lines.len() >= 2, "{:?}", watched.notes);
+    let numbers: Vec<u32> = lines.iter().map(|(i, _)| *i).collect();
+    let expected: Vec<u32> = (1..=u32::try_from(numbers.len()).unwrap()).collect();
+    assert_eq!(numbers, expected, "strictly increasing from 1");
+    assert!(
+        lines
+            .iter()
+            .all(|(_, wrss)| wrss.is_finite() && *wrss >= 0.0),
+        "{lines:?}"
+    );
+    // The line is `iteration N, wrss X` and nothing else, and it is not in the answer.
+    assert!(
+        watched
+            .notes
+            .iter()
+            .any(|n| n.starts_with("iteration 1, wrss "))
+    );
+    assert!(!watched.stdout.contains("iteration 1, wrss"));
+    // The answer is the one without the flag, and the notes of the plain run are a prefix.
+    assert_eq!(watched.stdout, plain.stdout);
+    assert_eq!(watched.exit_code, 0);
+    assert_eq!(&watched.notes[..plain.notes.len()], plain.notes.as_slice());
+    assert!(progress_lines(&plain).is_empty());
+    // The CSV form too.
+    let plain_csv = run_args(&fit_args(&file, &["--format", "csv"])).unwrap();
+    let watched_csv = run_args(&fit_args(&file, &["--format", "csv", "--progress"])).unwrap();
+    assert_eq!(watched_csv.stdout, plain_csv.stdout);
+}
+
+#[test]
+fn cancel_after_stops_the_fit_prints_the_sentence_and_exits_with_1() {
+    let dir = scratch("cancel");
+    let file = csv_file(&dir);
+    let project = dir.join("study.caladrius.json");
+    let project_arg = project.to_str().unwrap().to_owned();
+    let output = run_args(&fit_args(
+        &file,
+        &[
+            "--cancel-after",
+            "1",
+            "--progress",
+            "--project",
+            &project_arg,
+        ],
+    ))
+    .unwrap();
+    assert_eq!(output.exit_code, 1);
+    assert_eq!(output.stdout, "", "no answer is printed");
+    assert_eq!(
+        output.notes.last().map(String::as_str),
+        Some("error: fit cancelled after iteration 1; nothing was stored")
+    );
+    assert_eq!(progress_lines(&output).len(), 1, "{:?}", output.notes);
+    assert!(!project.exists(), "nothing is stored, not even the import");
+
+    // Before the first iteration.
+    let output = run_args(&fit_args(&file, &["--cancel-after=0"])).unwrap();
+    assert_eq!(output.exit_code, 1);
+    assert_eq!(
+        output.notes.last().map(String::as_str),
+        Some("error: fit cancelled after iteration 0; nothing was stored")
+    );
+
+    // A fit that ends before iteration N is not cancelled.
+    let output = run_args(&fit_args(&file, &["--cancel-after", "500"])).unwrap();
+    assert_eq!(output.exit_code, 0);
+    assert!(
+        output.stdout.contains("\"kind\": \"fit\""),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn a_cancelled_fit_leaves_a_saved_project_as_it_was() {
+    let dir = scratch("cancel-project");
+    let file = csv_file(&dir);
+    let project = dir.join("study.caladrius.json");
+    let project_arg = project.to_str().unwrap().to_owned();
+    run_args(&["data.import", "--csv", &file, "--project", &project_arg]).unwrap();
+    let before = fs::read(&project).unwrap();
+    let output = run_args(&[
+        "fit.run",
+        "--param",
+        "model=pk1.oral_1",
+        "--cancel-after",
+        "1",
+        "--project",
+        &project_arg,
+    ])
+    .unwrap();
+    assert_eq!(output.exit_code, 1);
+    assert_eq!(fs::read(&project).unwrap(), before);
+}
+
+#[test]
+fn ctrl_c_cancels_at_the_next_iteration_like_cancel_after() {
+    let dir = scratch("interrupt");
+    let file = csv_file(&dir);
+    let list = args(&fit_args(&file, &["--progress"]));
+    // Pressed before the fit began: cancelled after iteration 0, the sentence on the sink.
+    let mut shown = Vec::new();
+    let output = run_with(
+        &list,
+        &mut std::io::empty(),
+        &mut |l| shown.push(l.to_owned()),
+        &|| true,
+    )
+    .unwrap();
+    assert_eq!(output.exit_code, 1);
+    assert_eq!(output.stdout, "");
+    shown.retain(|l| !l.starts_with("note:"));
+    assert_eq!(
+        shown,
+        ["error: fit cancelled after iteration 0; nothing was stored"]
+    );
+    assert!(output.notes.iter().all(|n| !n.starts_with("fit cancelled")));
+
+    // Pressed during the second iteration: iterations 1 and 2 are shown, then the sentence.
+    let polls = std::cell::Cell::new(0);
+    let mut shown = Vec::new();
+    let output = run_with(
+        &list,
+        &mut std::io::empty(),
+        &mut |l| shown.push(l.to_owned()),
+        &|| {
+            polls.set(polls.get() + 1);
+            polls.get() > 2
+        },
+    )
+    .unwrap();
+    assert_eq!(output.exit_code, 1);
+    shown.retain(|l| !l.starts_with("note:"));
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(shown[0].starts_with("iteration 1, wrss "), "{shown:?}");
+    assert!(shown[1].starts_with("iteration 2, wrss "), "{shown:?}");
+    assert_eq!(
+        shown[2],
+        "error: fit cancelled after iteration 2; nothing was stored"
+    );
+}
+
+#[test]
+fn the_fit_flags_are_refused_with_a_sentence_elsewhere_and_when_malformed() {
+    let dir = scratch("fit-flags");
+    let file = csv_file(&dir);
+    let other = failure(&["nca.run", "--csv", &file, "--progress"]);
+    assert!(
+        other.contains("`fit.run`") && other.contains("nca.run"),
+        "{other}"
+    );
+    let other = failure(&["nca.run", "--csv", &file, "--cancel-after", "1"]);
+    assert!(other.contains("`fit.run`"), "{other}");
+    let bad = failure(&["fit.run", "--csv", &file, "--cancel-after", "soon"]);
+    assert!(
+        bad.contains("whole number") && bad.contains("soon"),
+        "{bad}"
+    );
+    let bad = failure(&["fit.run", "--csv", &file, "--cancel-after"]);
+    assert!(bad.contains("needs a value"), "{bad}");
+    let bad = failure(&["fit.run", "--csv", &file, "--progress=1"]);
+    assert!(bad.contains("takes no value"), "{bad}");
+}
+
+#[test]
+fn what_the_import_said_comes_before_the_lines_of_the_fit() {
+    let dir = scratch("note-order");
+    let path = dir.join("bare.csv");
+    // Headers without units: the import warns.
+    fs::write(
+        &path,
+        CSV.replace(" (h)", "")
+            .replace(" (mg/L)", "")
+            .replace(" (mg)", ""),
+    )
+    .unwrap();
+    let file = path.to_str().unwrap().to_owned();
+    let list = args(&fit_args(&file, &["--progress", "--cancel-after", "2"]));
+    let mut shown = Vec::new();
+    let output = run_with(
+        &list,
+        &mut std::io::empty(),
+        &mut |l| shown.push(l.to_owned()),
+        &|| false,
+    )
+    .unwrap();
+    assert!(output.notes.is_empty(), "{:?}", output.notes);
+    let first_line = shown.iter().position(|l| l.starts_with("iteration 1,"));
+    let last_warning = shown.iter().rposition(|l| l.starts_with("warning:"));
+    assert!(last_warning.is_some(), "{shown:?}");
+    assert!(last_warning < first_line, "{shown:?}");
+    assert_eq!(
+        shown.last().map(String::as_str),
+        Some("error: fit cancelled after iteration 2; nothing was stored")
+    );
+}
+
+/// A pk3 profile simulated by `model.simulate` (public oracle parameters cl 3, vc 8, q2 9.5,
+/// vp2 9.5, q3 6.3, vp3 31.5, dose 100) with a 1 % alternating error, written as a CSV file.
+fn pk3_csv_file(dir: &std::path::Path) -> String {
+    let sim = run_args(&[
+        "model.simulate",
+        "--param",
+        "model=pk3.iv_bolus",
+        "--param",
+        "dose=100",
+        "--param",
+        "params.cl=3",
+        "--param",
+        "params.vc=8",
+        "--param",
+        "params.q2=9.5",
+        "--param",
+        "params.vp2=9.5",
+        "--param",
+        "params.q3=6.3",
+        "--param",
+        "params.vp3=31.5",
+        "--param",
+        "times=[0.05,0.1,0.25,0.5,0.75,1,1.5,2,3,4,6,8,12,16,24,36,48,72,96,120]",
+    ])
+    .unwrap();
+    let sim = json_out(&sim);
+    let times = sim["times"].as_array().unwrap();
+    let conc = sim["conc"].as_array().unwrap();
+    let mut csv = String::from("Subject,Time (h),Conc (mg/L),Dose (mg)\n");
+    for (i, (t, c)) in times.iter().zip(conc).enumerate() {
+        let noise = if i % 2 == 0 { 1.01 } else { 0.99 };
+        csv.push_str(&format!(
+            "A,{},{},100\n",
+            t.as_f64().unwrap(),
+            c.as_f64().unwrap() * noise
+        ));
+    }
+    let path = dir.join("pk3.csv");
+    fs::write(&path, csv).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_pk3_fit_runs_from_the_command_line() {
+    let dir = scratch("pk3");
+    let file = pk3_csv_file(&dir);
+    let fit = run_args(&[
+        "fit.run",
+        "--csv",
+        &file,
+        "--param",
+        "model=pk3.iv_bolus",
+        "--param",
+        "initial.cl=3.2",
+        "--param",
+        "initial.vc=7.5",
+        "--param",
+        "initial.q2=9",
+        "--param",
+        "initial.vp2=10",
+        "--param",
+        "initial.q3=6",
+        "--param",
+        "initial.vp3=30",
+        "--format",
+        "csv",
+    ])
+    .unwrap()
+    .bare();
+    assert!(
+        fit.starts_with("parameter,estimate,se,cv_percent,ci_lo,ci_hi\n"),
+        "{fit}"
+    );
+    assert_eq!(fit.lines().count(), 7, "{fit}");
+    for name in ["cl", "vc", "q2", "vp2", "q3", "vp3"] {
+        assert!(fit.contains(&format!("\n{name},")), "{name}: {fit}");
+    }
+    // Initial estimates are not generated for pk3: the refusal is one readable line.
+    let refused = failure(&[
+        "fit.initial_estimates",
+        "--csv",
+        &file,
+        "--param",
+        "model=pk3.iv_bolus",
+    ]);
+    assert!(refused.contains("fit_error"), "{refused}");
+    assert!(refused.contains("three-compartment"), "{refused}");
+    assert!(refused.contains("initial value"), "{refused}");
+}
+
+#[test]
+fn a_pk3_simulation_refusal_is_one_readable_line_with_a_code() {
+    let refused = failure(&[
+        "model.simulate",
+        "--param",
+        "model=pk3.iv_bolus",
+        "--param",
+        "dose=100",
+        "--param",
+        "params.cl=0",
+        "--param",
+        "params.vc=8",
+        "--param",
+        "params.q2=9.5",
+        "--param",
+        "params.vp2=9.5",
+        "--param",
+        "params.q3=6.3",
+        "--param",
+        "params.vp3=31.5",
+        "--param",
+        "times=[1]",
+    ]);
+    assert!(refused.contains("model_error"), "{refused}");
+    assert!(refused.contains("cl"), "{refused}");
+    assert_eq!(refused.trim().lines().count(), 1, "{refused}");
+}
+
+#[test]
+fn the_command_list_with_schemas_names_the_pk3_ids_and_their_parameter_sets() {
+    let full = json_out(&run_args(&["commands", "--format", "json"]).unwrap());
+    let list = full.as_array().unwrap();
+    for id in [
+        "fit.run",
+        "fit.evaluate",
+        "fit.initial_estimates",
+        "model.simulate",
+    ] {
+        let command = list.iter().find(|c| c["id"] == id).unwrap();
+        let schema = command["params_schema"].to_string();
+        assert!(schema.contains("pk3.oral_0_lag"), "{id}");
+        assert!(schema.contains("a,b,c,alpha,beta,gamma"), "{id}");
+    }
+}

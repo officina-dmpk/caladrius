@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "kind": "data_refusal",
+  "case": "refuse_addl",
+  "file": "population/refuse_addl.csv",
+  "od": "OD-02",
+  "rules": [
+    "DAT-ERR-06",
+    "DAT-REC-02"
+  ],
+  "generated_by": "oracle/scripts/data_population.R",
+  "options": {},
+  "delimiter": ",",
+  "decimal_comma": false,
+  "layout": "event",
+  "columns": [
+    "ID:subject",
+    "TIME:time",
+    "DV:conc",
+    "AMT:amt",
+    "EVID:event",
+    "ADDL:other"
+  ],
+  "error": {
+    "code": "unsupported_history",
+    "row": 1,
+    "subject": "1",
+    "column": "ADDL",
+    "words": [
+      "row 1 of subject 1",
+      "additional doses or a steady state (`addl`)",
+      "give each dose on its own row"
+    ]
+  },
+  "subjects": [
+    "1",
+    "2"
+  ],
+  "affected": [
+    "1"
+  ],
+  "unaffected": [
+    "2"
+  ],
+  "unaffected_records": {
+    "2": {
+      "n_rows": 3,
+      "doses": [
+        {
+          "row": 4,
+          "time": 0,
+          "amount": 120,
+          "rate": null,
+          "duration": null,
+          "kind": "bolus"
+        }
+      ],
+      "observations": [
+        {
+          "row": 5,
+          "time": 0.5,
+          "status": "observed",
+          "value": 2.7
+        },
+        {
+          "row": 6,
+          "time": 2,
+          "status": "observed",
+          "value": 5.2
+        }
+      ],
+      "n_obs": 2,
+      "n_observed": 2,
+      "n_missing": 0,
+      "n_blq": 0,
+      "covariates": {}
+    }
+  },
+  "n_rows": 6,
+  "reference": {
+    "software": {
+      "r_version": "R version 4.5.2 (2025-10-31 ucrt)",
+      "nlme": "3.1.168",
+      "jsonlite": "2.0.0"
+    },
+    "problem_found_in_r": {
+      "row": 1,
+      "subject": "1"
+    }
+  }
+}

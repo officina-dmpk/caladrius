@@ -1,0 +1,1332 @@
+{
+  "schema": 1,
+  "kind": "fit_ml_errors",
+  "generated_by": "oracle/scripts/fit_ml.R",
+  "versions": {
+    "R": "R version 4.5.2 (2025-10-31 ucrt)",
+    "Rmpfr": "1.1.3",
+    "gmp": "0.7.5.1",
+    "nlme": "3.1.168",
+    "jsonlite": "2.0.0",
+    "rng": "Mersenne-Twister/Inversion/Rejection"
+  },
+  "cases": [
+    {
+      "case": "ml6a_exact_fit_additive",
+      "description": "ML6a: y = (100/10) exp(-0.2 t) at the F times, the uniform fit has RSS = 0 within rounding",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.04837418035959, 8.18730753077982, 6.70320046035639, 4.49328964117222, 2.01896517994655],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "additive"
+      },
+      "error": {
+        "code": "exact_fit",
+        "words": ["reproduces the observations exactly", "grows without limit"]
+      }
+    },
+    {
+      "case": "ml6a_exact_fit_proportional",
+      "description": "ML6a: y = (100/10) exp(-0.2 t) at the F times, the uniform fit has RSS = 0 within rounding",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.04837418035959, 8.18730753077982, 6.70320046035639, 4.49328964117222, 2.01896517994655],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "proportional"
+      },
+      "error": {
+        "code": "exact_fit",
+        "words": ["reproduces the observations exactly", "grows without limit"]
+      }
+    },
+    {
+      "case": "ml6a_exact_fit_combined",
+      "description": "ML6a: y = (100/10) exp(-0.2 t) at the F times, the uniform fit has RSS = 0 within rounding",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.04837418035959, 8.18730753077982, 6.70320046035639, 4.49328964117222, 2.01896517994655],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "exact_fit",
+        "words": ["reproduces the observations exactly", "grows without limit"]
+      }
+    },
+    {
+      "case": "ml6a_exact_fit_combined_sd",
+      "description": "ML6a: y = (100/10) exp(-0.2 t) at the F times, the uniform fit has RSS = 0 within rounding",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.04837418035959, 8.18730753077982, 6.70320046035639, 4.49328964117222, 2.01896517994655],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "exact_fit",
+        "words": ["reproduces the observations exactly", "grows without limit"]
+      }
+    },
+    {
+      "case": "ml6b_sigma_zero_proportional",
+      "description": "ML6b: Theoph subject 1 with its sample at time 0 (prediction 0), proportional error",
+      "model": "pk1.oral_1",
+      "dose": 319.992,
+      "time": [0, 0.25, 0.57, 1.12, 2.02, 3.82, 5.1, 7.03, 9.05, 12.12, 24.37],
+      "conc": [0.74, 2.84, 6.57, 10.5, 9.66, 8.58, 8.36, 7.47, 6.89, 5.94, 3.28],
+      "initial": {
+        "v": 36.7,
+        "k": 0.043,
+        "ka": 1.24
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "proportional"
+      },
+      "error": {
+        "code": "non_positive_sigma",
+        "words": ["proportional", "standard deviation of 0", "time 0"]
+      }
+    },
+    {
+      "case": "ml6c_too_few_combined",
+      "description": "ML6c: the first four F observations, P + Q = 4 = N",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4],
+      "conc": [9.31, 7.92, 6.85, 4.31],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "too_few_observations",
+        "words": ["4 parameters", "from 4 observations"]
+      }
+    },
+    {
+      "case": "ml6c_too_few_combined_sd",
+      "description": "ML6c: the first four F observations, P + Q = 4 = N",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4],
+      "conc": [9.31, 7.92, 6.85, 4.31],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "too_few_observations",
+        "words": ["4 parameters", "from 4 observations"]
+      }
+    },
+    {
+      "case": "ml6c_too_few_additive",
+      "description": "ML6c: the first three F observations with the additive model, P + Q = 3 = N",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2],
+      "conc": [9.31, 7.92, 6.85],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "additive"
+      },
+      "error": {
+        "code": "too_few_observations",
+        "words": ["3 parameters", "from 3 observations"]
+      }
+    },
+    {
+      "case": "ml6d_unknown_error_model",
+      "description": "ML6 (FIT-ML-14c): an error_model that is not offered",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "poisson"
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["error_model"]
+      }
+    },
+    {
+      "case": "ml6d_missing_error_model",
+      "description": "ML6 (FIT-ML-14c): objective ml without an error_model",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml"
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["error_model"]
+      }
+    },
+    {
+      "case": "ml6d_error_init_zero",
+      "description": "ML6 (FIT-ML-14c): error_init with an entry equal to 0",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "error_init": [0.1, 0]
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["error_init"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "error_init": [0.1, 0.2]
+      }
+    },
+    {
+      "case": "ml6d_error_init_negative",
+      "description": "ML6 (FIT-ML-14c): error_init with a negative entry",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "additive",
+        "error_init": [-0.5]
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["error_init"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive",
+        "error_init": [0.5]
+      }
+    },
+    {
+      "case": "ml6d_error_init_wrong_length",
+      "description": "ML6 (FIT-ML-14c): error_init with three entries for a two-parameter model",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "error_init": [0.1, 0.1, 0.1]
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["error_init"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "error_init": [0.1, 0.1]
+      }
+    },
+    {
+      "case": "ml6d_unknown_objective",
+      "description": "ML6 (FIT-ML-14c): an objective that is neither wls nor ml",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "reml",
+        "error_model": "additive"
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["objective"]
+      }
+    },
+    {
+      "case": "ml6d_weighting_with_ml",
+      "description": "FIT-ML-01: a weighting other than uniform together with objective ml",
+      "model": "pk1.iv_bolus",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 8],
+      "conc": [9.31, 7.92, 6.85, 4.31, 2.11],
+      "initial": {
+        "v": 12,
+        "k": 0.15
+      },
+      "weighting": "inv_y",
+      "options": {
+        "objective": "ml",
+        "error_model": "additive"
+      },
+      "error": {
+        "code": "invalid_option",
+        "words": ["weighting", "error model"]
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph2",
+      "description": "ML6e: Theoph subject 2, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 318.56,
+      "time": [0, 0.27, 0.52, 1, 1.92, 3.5, 5.02, 7.03, 9, 12, 24.3],
+      "conc": [0, 1.72, 7.91, 8.31, 8.33, 6.85, 6.08, 5.4, 4.55, 3.01, 0.9],
+      "initial": {
+        "v": 39.9,
+        "k": 0.081,
+        "ka": 1.36
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph3",
+      "description": "ML6e: Theoph subject 3, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.365,
+      "time": [0, 0.27, 0.58, 1.02, 2.02, 3.62, 5.08, 7.07, 9, 12.15, 24.17],
+      "conc": [0, 4.4, 6.9, 8.2, 7.8, 7.5, 6.2, 5.3, 4.9, 3.7, 1.05],
+      "initial": {
+        "v": 42.8,
+        "k": 0.065,
+        "ka": 1.72
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph4",
+      "description": "ML6e: Theoph subject 4, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.88,
+      "time": [0, 0.35, 0.6, 1.07, 2.13, 3.5, 5.02, 7.02, 9.02, 11.98, 24.65],
+      "conc": [0, 1.89, 4.6, 8.6, 8.38, 7.54, 6.88, 5.78, 5.33, 4.19, 1.15],
+      "initial": {
+        "v": 38.9,
+        "k": 0.07,
+        "ka": 0.82
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph5",
+      "description": "ML6e: Theoph subject 5, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.956,
+      "time": [0, 0.3, 0.52, 1, 2.02, 3.5, 5.02, 7.02, 9.1, 12, 24.35],
+      "conc": [0, 2.02, 5.63, 11.4, 9.33, 8.74, 7.56, 7.09, 5.9, 4.37, 1.57],
+      "initial": {
+        "v": 33.7,
+        "k": 0.071,
+        "ka": 1.03
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph6",
+      "description": "ML6e: Theoph subject 6, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 320,
+      "time": [0, 0.27, 0.58, 1.15, 2.03, 3.57, 5, 7, 9.22, 12.1, 23.85],
+      "conc": [0, 1.29, 3.08, 6.44, 6.32, 5.53, 4.94, 4.02, 3.46, 2.78, 0.92],
+      "initial": {
+        "v": 51.4,
+        "k": 0.08,
+        "ka": 0.81
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph8",
+      "description": "ML6e: Theoph subject 8, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.365,
+      "time": [0, 0.25, 0.52, 0.98, 2.02, 3.53, 5.05, 7.15, 9.07, 12.1, 24.12],
+      "conc": [0, 3.05, 3.05, 7.31, 7.56, 6.59, 5.88, 4.73, 4.57, 3, 1.25],
+      "initial": {
+        "v": 44.5,
+        "k": 0.074,
+        "ka": 0.96
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph9",
+      "description": "ML6e: Theoph subject 9, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 267.84,
+      "time": [0, 0.3, 0.63, 1.05, 2.02, 3.53, 5.02, 7.17, 8.8, 11.6, 24.43],
+      "conc": [0, 7.37, 9.03, 7.14, 6.33, 5.66, 5.67, 4.24, 4.11, 3.16, 1.12],
+      "initial": {
+        "v": 40.7,
+        "k": 0.069,
+        "ka": 6.21
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph11",
+      "description": "ML6e: Theoph subject 11, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.8,
+      "time": [0, 0.25, 0.5, 0.98, 1.98, 3.6, 5.02, 7.03, 9.03, 12.12, 24.08],
+      "conc": [0, 4.86, 7.24, 8, 6.81, 5.87, 5.22, 4.45, 3.62, 2.69, 0.86],
+      "initial": {
+        "v": 47.4,
+        "k": 0.078,
+        "ka": 2.69
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_theoph12",
+      "description": "ML6e: Theoph subject 12, observation 0 at time 0 where the prediction is 0, combined error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 320.65,
+      "time": [0, 0.25, 0.5, 1, 2, 3.52, 5.07, 7.07, 9.03, 12.05, 24.15],
+      "conc": [0, 1.25, 3.96, 7.82, 9.72, 9.75, 8.57, 6.59, 6.11, 4.57, 1.17],
+      "initial": {
+        "v": 30.1,
+        "k": 0.084,
+        "ka": 0.58
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph2",
+      "description": "ML6e: Theoph subject 2, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 318.56,
+      "time": [0, 0.27, 0.52, 1, 1.92, 3.5, 5.02, 7.03, 9, 12, 24.3],
+      "conc": [0, 1.72, 7.91, 8.31, 8.33, 6.85, 6.08, 5.4, 4.55, 3.01, 0.9],
+      "initial": {
+        "v": 39.9,
+        "k": 0.081,
+        "ka": 1.36
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph3",
+      "description": "ML6e: Theoph subject 3, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.365,
+      "time": [0, 0.27, 0.58, 1.02, 2.02, 3.62, 5.08, 7.07, 9, 12.15, 24.17],
+      "conc": [0, 4.4, 6.9, 8.2, 7.8, 7.5, 6.2, 5.3, 4.9, 3.7, 1.05],
+      "initial": {
+        "v": 42.8,
+        "k": 0.065,
+        "ka": 1.72
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph4",
+      "description": "ML6e: Theoph subject 4, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.88,
+      "time": [0, 0.35, 0.6, 1.07, 2.13, 3.5, 5.02, 7.02, 9.02, 11.98, 24.65],
+      "conc": [0, 1.89, 4.6, 8.6, 8.38, 7.54, 6.88, 5.78, 5.33, 4.19, 1.15],
+      "initial": {
+        "v": 38.9,
+        "k": 0.07,
+        "ka": 0.82
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph5",
+      "description": "ML6e: Theoph subject 5, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.956,
+      "time": [0, 0.3, 0.52, 1, 2.02, 3.5, 5.02, 7.02, 9.1, 12, 24.35],
+      "conc": [0, 2.02, 5.63, 11.4, 9.33, 8.74, 7.56, 7.09, 5.9, 4.37, 1.57],
+      "initial": {
+        "v": 33.7,
+        "k": 0.071,
+        "ka": 1.03
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph6",
+      "description": "ML6e: Theoph subject 6, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 320,
+      "time": [0, 0.27, 0.58, 1.15, 2.03, 3.57, 5, 7, 9.22, 12.1, 23.85],
+      "conc": [0, 1.29, 3.08, 6.44, 6.32, 5.53, 4.94, 4.02, 3.46, 2.78, 0.92],
+      "initial": {
+        "v": 51.4,
+        "k": 0.08,
+        "ka": 0.81
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph8",
+      "description": "ML6e: Theoph subject 8, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.365,
+      "time": [0, 0.25, 0.52, 0.98, 2.02, 3.53, 5.05, 7.15, 9.07, 12.1, 24.12],
+      "conc": [0, 3.05, 3.05, 7.31, 7.56, 6.59, 5.88, 4.73, 4.57, 3, 1.25],
+      "initial": {
+        "v": 44.5,
+        "k": 0.074,
+        "ka": 0.96
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph9",
+      "description": "ML6e: Theoph subject 9, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 267.84,
+      "time": [0, 0.3, 0.63, 1.05, 2.02, 3.53, 5.02, 7.17, 8.8, 11.6, 24.43],
+      "conc": [0, 7.37, 9.03, 7.14, 6.33, 5.66, 5.67, 4.24, 4.11, 3.16, 1.12],
+      "initial": {
+        "v": 40.7,
+        "k": 0.069,
+        "ka": 6.21
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph11",
+      "description": "ML6e: Theoph subject 11, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 319.8,
+      "time": [0, 0.25, 0.5, 0.98, 1.98, 3.6, 5.02, 7.03, 9.03, 12.12, 24.08],
+      "conc": [0, 4.86, 7.24, 8, 6.81, 5.87, 5.22, 4.45, 3.62, 2.69, 0.86],
+      "initial": {
+        "v": 47.4,
+        "k": 0.078,
+        "ka": 2.69
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6e_y0_at_t0_combined_sd_theoph12",
+      "description": "ML6e: Theoph subject 12, observation 0 at time 0 where the prediction is 0, combined_sd error: the likelihood is unbounded",
+      "model": "pk1.oral_1",
+      "dose": 320.65,
+      "time": [0, 0.25, 0.5, 1, 2, 3.52, 5.07, 7.07, 9.03, 12.05, 24.15],
+      "conc": [0, 1.25, 3.96, 7.82, 9.72, 9.75, 8.57, 6.59, 6.11, 4.57, 1.17],
+      "initial": {
+        "v": 30.1,
+        "k": 0.084,
+        "ka": 0.58
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6f_leading_zero_combined_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, one subject, observation 0 at time 0.5 as the first sample and tlag without an upper bound, combined error: tlag at 0.5 predicts the row exactly and the likelihood is unbounded",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      },
+      "controls": [
+        {
+          "description": "the same data with an upper bound of 0.4 on tlag, below the time of the zero (0.5): the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "combined",
+            "bounds": {
+              "tlag": {
+                "upper": 0.4
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "the first two samples swapped: the zero is at time 1 and is preceded by a nonzero sample (tlag at 1 would predict that sample as 0)",
+          "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+          "conc": [3.79792491138336, 0, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+          "options": {
+            "objective": "ml",
+            "error_model": "combined"
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "a lower bound of 1 on tlag, at the first nonzero sample (time 1): the rows at 0.5 and 1 are predicted 0 whatever tlag is, the nonzero one keeps -2LL bounded below (ml6f_lag_paths.json, tlag_above_first_nonzero)",
+          "initial": {
+            "v": 10,
+            "k": 0.2,
+            "ka": 1,
+            "tlag": 1.5
+          },
+          "options": {
+            "objective": "ml",
+            "error_model": "combined",
+            "bounds": {
+              "tlag": {
+                "lower": 1
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    },
+    {
+      "case": "ml6f_leading_zero_combined_sd_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, one subject, observation 0 at time 0.5 as the first sample and tlag without an upper bound, combined_sd error: tlag at 0.5 predicts the row exactly and the likelihood is unbounded",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      },
+      "controls": [
+        {
+          "description": "the same data with an upper bound of 0.4 on tlag, below the time of the zero (0.5): the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "combined_sd",
+            "bounds": {
+              "tlag": {
+                "upper": 0.4
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "the first two samples swapped: the zero is at time 1 and is preceded by a nonzero sample (tlag at 1 would predict that sample as 0)",
+          "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+          "conc": [3.79792491138336, 0, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+          "options": {
+            "objective": "ml",
+            "error_model": "combined_sd"
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    },
+    {
+      "case": "ml6f_leading_zero_proportional_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, one subject, observation 0 at time 0.5 as the first sample and tlag without an upper bound, proportional error: tlag at 0.5 predicts the row exactly and the likelihood is unbounded",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "proportional"
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      },
+      "controls": [
+        {
+          "description": "the same data with an upper bound of 0.4 on tlag, below the time of the zero (0.5): the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "proportional",
+            "bounds": {
+              "tlag": {
+                "upper": 0.4
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "the first two samples swapped: the zero is at time 1 and is preceded by a nonzero sample (tlag at 1 would predict that sample as 0)",
+          "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+          "conc": [3.79792491138336, 0, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+          "options": {
+            "objective": "ml",
+            "error_model": "proportional"
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    },
+    {
+      "case": "ml6f_leading_zero_combined_oral_0_lag",
+      "description": "ML6f: pk1.oral_0_lag, one subject, observation 0 at time 0.5 as the first sample and tlag without an upper bound, combined error: tlag at 0.5 predicts the row exactly and the likelihood is unbounded",
+      "model": "pk1.oral_0_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 2.42370894802073, 5.9364855478458, 7.08313357480261, 4.22872089556732, 2.5147180223579, 1.29758635315719, 0.149660393911145],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "fixed": {
+          "dur": 2
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive",
+        "fixed": {
+          "dur": 2
+        }
+      },
+      "controls": [
+        {
+          "description": "the same data with an upper bound of 0.4 on tlag, below the time of the zero (0.5): the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "combined",
+            "fixed": {
+              "dur": 2
+            },
+            "bounds": {
+              "tlag": {
+                "upper": 0.4
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "the first two samples swapped: the zero is at time 1 and is preceded by a nonzero sample (tlag at 1 would predict that sample as 0)",
+          "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+          "conc": [2.42370894802073, 0, 5.9364855478458, 7.08313357480261, 4.22872089556732, 2.5147180223579, 1.29758635315719, 0.149660393911145],
+          "options": {
+            "objective": "ml",
+            "error_model": "combined",
+            "fixed": {
+              "dur": 2
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    },
+    {
+      "case": "ml6f_leading_zero_combined_sd_oral_0_lag",
+      "description": "ML6f: pk1.oral_0_lag, one subject, observation 0 at time 0.5 as the first sample and tlag without an upper bound, combined_sd error: tlag at 0.5 predicts the row exactly and the likelihood is unbounded",
+      "model": "pk1.oral_0_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 2.42370894802073, 5.9364855478458, 7.08313357480261, 4.22872089556732, 2.5147180223579, 1.29758635315719, 0.149660393911145],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd",
+        "fixed": {
+          "dur": 2
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive",
+        "fixed": {
+          "dur": 2
+        }
+      },
+      "controls": [
+        {
+          "description": "the same data with an upper bound of 0.4 on tlag, below the time of the zero (0.5): the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "combined_sd",
+            "fixed": {
+              "dur": 2
+            },
+            "bounds": {
+              "tlag": {
+                "upper": 0.4
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "the first two samples swapped: the zero is at time 1 and is preceded by a nonzero sample (tlag at 1 would predict that sample as 0)",
+          "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+          "conc": [2.42370894802073, 0, 5.9364855478458, 7.08313357480261, 4.22872089556732, 2.5147180223579, 1.29758635315719, 0.149660393911145],
+          "options": {
+            "objective": "ml",
+            "error_model": "combined_sd",
+            "fixed": {
+              "dur": 2
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    },
+    {
+      "case": "ml6f_leading_zero_proportional_oral_0_lag",
+      "description": "ML6f: pk1.oral_0_lag, one subject, observation 0 at time 0.5 as the first sample and tlag without an upper bound, proportional error: tlag at 0.5 predicts the row exactly and the likelihood is unbounded",
+      "model": "pk1.oral_0_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 2.42370894802073, 5.9364855478458, 7.08313357480261, 4.22872089556732, 2.5147180223579, 1.29758635315719, 0.149660393911145],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "proportional",
+        "fixed": {
+          "dur": 2
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive",
+        "fixed": {
+          "dur": 2
+        }
+      },
+      "controls": [
+        {
+          "description": "the same data with an upper bound of 0.4 on tlag, below the time of the zero (0.5): the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "proportional",
+            "fixed": {
+              "dur": 2
+            },
+            "bounds": {
+              "tlag": {
+                "upper": 0.4
+              }
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "the first two samples swapped: the zero is at time 1 and is preceded by a nonzero sample (tlag at 1 would predict that sample as 0)",
+          "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+          "conc": [2.42370894802073, 0, 5.9364855478458, 7.08313357480261, 4.22872089556732, 2.5147180223579, 1.29758635315719, 0.149660393911145],
+          "options": {
+            "objective": "ml",
+            "error_model": "proportional",
+            "fixed": {
+              "dur": 2
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    },
+    {
+      "case": "ml6f_upper_equal_combined_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, upper bound of 0.5 on tlag, equal to the time of the zero: the domain reaches it (combined)",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "bounds": {
+          "tlag": {
+            "upper": 0.5
+          }
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6f_upper_equal_proportional_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, upper bound of 0.5 on tlag, equal to the time of the zero: tlag goes to 0.5 from below (proportional)",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "proportional",
+        "bounds": {
+          "tlag": {
+            "upper": 0.5
+          }
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6f_upper_above_combined_sd_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, upper bound of 2 on tlag, above the time of the zero (combined_sd)",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1,
+        "tlag": 0.3
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined_sd",
+        "bounds": {
+          "tlag": {
+            "upper": 2
+          }
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive"
+      }
+    },
+    {
+      "case": "ml6f_fixed_at_time_combined_oral_1_lag",
+      "description": "ML6f: pk1.oral_1_lag, tlag fixed at 0.5, the time of the zero: a fixed parameter counts as both bounds (combined)",
+      "model": "pk1.oral_1_lag",
+      "dose": 100,
+      "time": [0.5, 1, 2, 4, 6, 8, 12, 24],
+      "conc": [0, 3.79792491138336, 5.92874530938021, 6.76328785919108, 4.24622365507244, 2.55028470079971, 1.31887178825001, 0.151549503416764],
+      "initial": {
+        "v": 10,
+        "k": 0.2,
+        "ka": 1
+      },
+      "weighting": "uniform",
+      "options": {
+        "objective": "ml",
+        "error_model": "combined",
+        "fixed": {
+          "tlag": 0.5
+        }
+      },
+      "error": {
+        "code": "unbounded_likelihood",
+        "words": ["time 0.5", "lag", "exclude", "additive"]
+      },
+      "control_options": {
+        "objective": "ml",
+        "error_model": "additive",
+        "fixed": {
+          "tlag": 0.5
+        }
+      },
+      "controls": [
+        {
+          "description": "tlag fixed at 0.3, below the time of the zero: the prediction of that row stays above 0",
+          "options": {
+            "objective": "ml",
+            "error_model": "combined",
+            "fixed": {
+              "tlag": 0.3
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        },
+        {
+          "description": "tlag fixed at 1, the time of the first nonzero sample: the rows at 0.5 and 1 are predicted 0, the nonzero one keeps -2LL bounded below (ml6f_lag_paths.json, tlag_above_first_nonzero)",
+          "options": {
+            "objective": "ml",
+            "error_model": "combined",
+            "fixed": {
+              "tlag": 1
+            }
+          },
+          "expect": "not_unbounded_likelihood"
+        }
+      ]
+    }
+  ]
+}

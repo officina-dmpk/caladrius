@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "kind": "data_refusal",
+  "case": "refuse_two_compartments",
+  "file": "population/refuse_two_compartments.csv",
+  "od": "OD-02",
+  "rules": [
+    "DAT-ERR-06",
+    "DAT-CMT-01"
+  ],
+  "generated_by": "oracle/scripts/data_population.R",
+  "options": {},
+  "delimiter": ",",
+  "decimal_comma": false,
+  "layout": "event",
+  "columns": [
+    "ID:subject",
+    "TIME:time",
+    "DV:conc",
+    "AMT:amt",
+    "EVID:event",
+    "CMT:cmt"
+  ],
+  "error": {
+    "code": "several_endpoints",
+    "row": null,
+    "subject": "1",
+    "column": "CMT",
+    "words": [
+      "observation rows of subject 1",
+      "several compartments (2 and 3)",
+      "one observed compartment is analysed at a time"
+    ]
+  },
+  "subjects": [
+    "1",
+    "2"
+  ],
+  "affected": [
+    "1"
+  ],
+  "unaffected": [
+    "2"
+  ],
+  "unaffected_records": {
+    "2": {
+      "n_rows": 3,
+      "doses": [
+        {
+          "row": 5,
+          "time": 0,
+          "amount": 120,
+          "rate": null,
+          "duration": null,
+          "kind": "bolus"
+        }
+      ],
+      "observations": [
+        {
+          "row": 6,
+          "time": 0.5,
+          "status": "observed",
+          "value": 2.7
+        },
+        {
+          "row": 7,
+          "time": 2,
+          "status": "observed",
+          "value": 5.2
+        }
+      ],
+      "n_obs": 2,
+      "n_observed": 2,
+      "n_missing": 0,
+      "n_blq": 0,
+      "covariates": {}
+    }
+  },
+  "n_rows": 7,
+  "reference": {
+    "software": {
+      "r_version": "R version 4.5.2 (2025-10-31 ucrt)",
+      "nlme": "3.1.168",
+      "jsonlite": "2.0.0"
+    },
+    "problem_found_in_r": {
+      "row": null,
+      "subject": "1"
+    }
+  }
+}
