@@ -1,11 +1,5 @@
 ---
-sources:
-  - wiki/state.md@cda8257
-  - wiki/open-work.md@cda8257
-  - wiki/open-questions.md@cda8257
-  - wiki/map.md@cda8257
-  - wiki/specs.md@cda8257
-  - wiki/method-before-kit.md@cda8257
+sources: []
 ticket: 192
 commit: cda8257
 ---

@@ -33,7 +33,7 @@ Sections: 0 how to read; 1 notation; 2 contract; 3 data and cleaning; 4 observed
 
 Card T-008, extended by T-031 (two compartments), T-046 (multiple dosing), T-140 (three compartments). Prefix `MOD-<AREA>-<nn>`; areas GEN, IVB, IVI, AB1, AB0, SEC, NUM, MD, LT, VOC, 2C, 3C.
 
-Sections: 0 how to read; 1 notation; 2 general conventions; 3 intravenous bolus; 4 intravenous infusion; 5 first-order absorption; 6 zero-order absorption; 7 secondary parameters; 8 numerics, later work, vocabulary; 9 worked examples; 10 open items; 11 two-compartment models (`MOD-2C-*`); 12 multiple dosing and steady state (`MOD-MD-*`); 13 later: Michaelis-Menten elimination, effect compartment (`MOD-LT-*`, status `later`); 14 three-compartment models (`MOD-3C-*`).
+Sections: 0 how to read; 1 notation; 2 general conventions; 3 intravenous bolus; 4 intravenous infusion; 5 first-order absorption; 6 zero-order absorption; 7 secondary parameters; 8 numerics, later work, vocabulary; 9 worked examples; 10 open items; 11 two-compartment models (`MOD-2C-*`); 12 multiple dosing and steady state (`MOD-MD-*`); 13 later: three compartments, Michaelis-Menten elimination, effect compartment (`MOD-LT-*`, status `later`); 14 three-compartment models (`MOD-3C-*`).
 
 ## `specs/fit.md`: weighted least squares and maximum likelihood
 
@@ -49,7 +49,7 @@ Sections: 0 how to read; 1 conventions of the open tools; 2 layouts and columns;
 
 ## `specs/population.md`: the population fit
 
-Card T-162, synced by T-166. FOCE with interaction (default), plain FOCE and FO. Prefix `POP-<AREA>-<nn>`; the areas seen in the file include MOD, OBJ, INN, EST, COV, DIA, DET, ORA and API. Open items are `OP-nn`; the file says which were settled by Q-025.
+Card T-162, synced by T-166. FOCE with interaction (default), plain FOCE and FO. Prefix `POP-<AREA>-<nn>`; the areas seen in the file include MOD, OBJ, ERR, DAT, INN, EST, COV, DIA, DET, ORA and API. Open items are `OP-nn`; the file says which were settled by Q-025.
 
 Sections: 1 the model; 2 the residual error; 3 the objective; 3b the inner problem (the empirical Bayes estimate); 4 the estimation; 5 the covariance of the estimates; 6 the diagnostics; 7 the data; 8 determinism; 9 what the oracle can test; 10 worked examples; 11 open items for Abdou; 12 the vocabulary of request and answer.
 
@@ -69,4 +69,4 @@ Sections: how a difference is recorded; D-01 trailing negative concentration; D-
 
 Maintained by the reader. Ids: `S-<nn>` for a source, `E-<nn>` for evidence from the oracle, `H<nn>` for a hand check. It states that commercial software is not a source, and lists what was looked at and deliberately not used.
 
-Sections: 2 what is not a source; 3 register of sources used; 4 looked at and deliberately not used; 5 hand checks; 6 to 9, 11 to 17 sources and evidence added by card (T-007 to T-166, each named in its heading).
+Sections: 2 what is not a source; 3 register of sources used; 4 looked at and deliberately not used; 5 hand checks; 6 to 9, 11 to 17 sources and evidence added by card (T-007 to T-175, each named in its heading).

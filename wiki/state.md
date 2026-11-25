@@ -26,7 +26,8 @@ State on 2026-11-25, at the merge `cda8257`. That merge brought `demo/egui-pop` 
 - **Iteration 1, T-124**: READMEs that do not drift. `done`.
 - **Iteration 2, T-130**: the interface stack. State `blocked` in `board/INDEX.md`, but the question is settled. See "Decision of T-130" below.
 - **Iteration 3, T-139**: the missing PK bricks of the engine. State `blocked` in `board/INDEX.md`. It is paused until Abdou decides what comes next (`board/RESUME.md`). It has four bricks:
-  1. Three compartments (`pk3.*`). Cards T-140 to T-145, T-164, T-165, T-167, T-171, T-175: all `done`.
+  1. Three compartments (`pk3.*`). Cards T-140, T-142, T-144, T-145, T-164, T-165, T-167, T-171, T-175: all `done`.
+  - Brick A (progress and cancel, `board/tasks/T-139.md`): T-141 (`docs/long-running-commands.md`), T-143 (`caladrius-fit`) and T-146 (engine and CLI), all `done`.
   2. The maximum-likelihood fit with an estimated error model, IWRES, the population dataset. Cards T-147 to T-151, T-163, T-169, T-172: all `done`.
   3. The population fit. T-152, T-153, T-162, T-166, T-168, T-173, T-174 are `done`. T-154 (estimation) and T-188 (oracle tests) are `to review`.
   4. Population simulation. T-157, T-158, T-159, T-160, T-170 are `done`, on a branch.
@@ -67,7 +68,7 @@ Not verified: whether later commits of `iter3/pop` are in `main`. Treat the bran
 
 - The demo feedback, to write on the board and turn into the next iteration.
 - From the T-190 proposal: merge T-189 into `main`; push `front/int` and the `claude/*` branches (Q-013 covers pushes of this repository); keep `iter2/*` as branches or turn them into tags.
-- Open questions, as that file lists them: Q-002, Q-004 to Q-012, Q-023 to Q-027, Q-029, Q-030. Q-002 and Q-005 to Q-012 except Q-004 are closed in `board/QUESTIONS.md` since T-129, so the list is out of date there. See `wiki/open-questions.md`.
+- Open questions, as that file lists them: Q-002, Q-004 to Q-012, Q-023 to Q-027, Q-029, Q-030. In `board/QUESTIONS.md`, Q-002 and Q-005 to Q-012 are closed (since T-129) and Q-004 stays open, so the list is out of date there. See `wiki/open-questions.md`.
 - Whether the T-154 fix round and T-156 (`pop.fit`) come next.
 - The red-team todo cards (T-054 to T-093): most touch `../agent`, `../optchat` or the umbrella.
 
