@@ -72,7 +72,8 @@ pub fn model_label(model: &ModelInfo) -> String {
 
 /// The structural parameters of a model in the population fit (POP-MOD-02, POP-MOD-04): `cl` and
 /// `v` for one compartment, the clearance set for two, then the input. The duration of an
-/// intravenous infusion is read from the dose row, so it is not a parameter here.
+/// intravenous infusion is typed in its own field and held as `fixed.dur`, so it is not a
+/// starting value here.
 pub fn structural(model: &ModelInfo) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = match model.compartments {
         Compartments::One => vec!["cl", "v"],
@@ -107,7 +108,8 @@ pub fn default_random_effects(model: &ModelInfo) -> Vec<String> {
 }
 
 /// The keys of a stored `pop.fit` specification that the page does not edit and sends again as
-/// stored; the options other than the method are kept under `options`.
+/// stored; the options other than the method are kept under `options`. An infusion's `fixed.dur`
+/// is edited in the duration field and leaves `fixed` when the page is read.
 const KEPT_KEYS: [&str; 6] = [
     "name",
     "omega",
@@ -199,11 +201,15 @@ pub struct PopPage {
     /// engine's two-stage start.
     #[serde(default)]
     pub initial: BTreeMap<String, String>,
+    /// The infusion duration as typed; read and sent only for an infusion model, as `fixed.dur`.
+    #[serde(default)]
+    pub duration: String,
     /// What a stored fit was given that the page does not edit (`omega`, `fixed`, `bounds`,
     /// `error_init`, the options other than the method, set through the CLI or MCP): sent again
     /// as stored, so that "Run again" runs the same fit. A change on the page that makes one of
     /// them wrong drops it ([`PopPage::set_model`], [`PopPage::set_random_effect`],
-    /// [`PopPage::set_error_model`]).
+    /// [`PopPage::set_error_model`]). An infusion's `fixed.dur` is not kept: the duration field
+    /// holds it.
     #[serde(default)]
     pub kept: serde_json::Map<String, Value>,
     #[serde(skip)]
@@ -226,6 +232,7 @@ impl PopPage {
             error_model: DEFAULT_ERROR_MODEL.to_owned(),
             method: DEFAULT_METHOD.to_owned(),
             initial: BTreeMap::new(),
+            duration: String::new(),
             kept: serde_json::Map::new(),
             run: None,
             error: None,
@@ -276,7 +283,25 @@ impl PopPage {
                 kept.insert("options".to_owned(), Value::Object(others));
             }
         }
+        // An infusion's held duration is edited in its own field, not kept as stored.
+        let mut duration = String::new();
+        if modelinfo::by_id(&model).is_some_and(|m| m.input == Input::Infusion) {
+            let held = kept
+                .get("fixed")
+                .and_then(|f| f.get("dur"))
+                .and_then(Value::as_f64);
+            if let Some(x) = held {
+                duration = fmt::exact(x);
+                if let Some(map) = kept.get_mut("fixed").and_then(Value::as_object_mut) {
+                    map.remove("dur");
+                    if map.is_empty() {
+                        kept.remove("fixed");
+                    }
+                }
+            }
+        }
         let mut page = PopPage {
+            duration,
             analysis: view.get("id").and_then(Value::as_u64),
             worksheet: spec.get("worksheet").and_then(Value::as_u64).unwrap_or(0),
             model,
@@ -449,6 +474,38 @@ impl PopPage {
         Ok(out)
     }
 
+    /// Whether the model picked is an intravenous infusion, whose duration the page asks for.
+    pub fn takes_duration(&self) -> bool {
+        self.model_info()
+            .is_some_and(|m| m.input == Input::Infusion)
+    }
+
+    /// Whether the duration is asked for and still empty.
+    pub fn duration_missing(&self) -> bool {
+        self.takes_duration() && self.duration.trim().is_empty()
+    }
+
+    /// The infusion duration typed: `None` for a model that has none, an error when it is empty or
+    /// not a positive number.
+    pub fn duration_value(&self) -> Result<Option<f64>, String> {
+        if !self.takes_duration() {
+            return Ok(None);
+        }
+        let text = self.duration.trim();
+        if text.is_empty() {
+            return Err(
+                "No infusion duration: type the duration of the infusion, held for every subject."
+                    .to_owned(),
+            );
+        }
+        match fmt::parse_number(text) {
+            Some(x) if x > 0.0 => Ok(Some(x)),
+            _ => Err(format!(
+                "The infusion duration is not a positive number (`{text}`): type a positive number."
+            )),
+        }
+    }
+
     /// `pop.fit`.
     pub fn params(&self) -> Result<Value, String> {
         let mut params = json!({
@@ -459,6 +516,7 @@ impl PopPage {
             "options": { "method": self.method },
         });
         let initial = self.starting_values()?;
+        let duration = self.duration_value()?;
         if !initial.is_empty() {
             params["initial"] = json!(initial);
         }
@@ -477,6 +535,13 @@ impl PopPage {
                 }
             } else {
                 params[key.as_str()] = x.clone();
+            }
+        }
+        if let Some(x) = duration {
+            if let Some(fixed) = params["fixed"].as_object_mut() {
+                fixed.insert("dur".to_owned(), json!(x));
+            } else {
+                params["fixed"] = json!({ "dur": x });
             }
         }
         Ok(params)
@@ -1081,6 +1146,62 @@ mod tests {
                 && !takes_random_effect("dur")
                 && !takes_random_effect("tlag")
         );
+    }
+
+    #[test]
+    fn an_infusion_sends_the_typed_duration_as_a_held_value() {
+        let none =
+            "No infusion duration: type the duration of the infusion, held for every subject.";
+        let mut page = PopPage::new(1);
+        page.set_model("pk1.iv_infusion");
+        assert!(page.takes_duration() && page.duration_missing());
+        assert_eq!(page.params().unwrap_err(), none);
+        page.duration = "  ".to_owned();
+        assert_eq!(page.params().unwrap_err(), none);
+        page.duration = "0,5".to_owned();
+        assert!(!page.duration_missing());
+        assert_eq!(page.params().unwrap()["fixed"], json!({ "dur": 0.5 }));
+        for text in ["abc", "0", "-1"] {
+            page.duration = text.to_owned();
+            let e = page.params().unwrap_err();
+            assert!(
+                e.contains("not a positive number") && e.contains(text),
+                "{e}"
+            );
+        }
+        page.set_model("pk2.iv_infusion");
+        assert!(page.takes_duration());
+        page.set_model("pk1.oral_0");
+        page.duration = "0.5".to_owned();
+        assert!(!page.takes_duration() && !page.duration_missing());
+        let params = page.params().unwrap();
+        assert!(params.get("fixed").is_none());
+        assert!(page.missing_values().contains(&"dur"));
+    }
+
+    #[test]
+    fn a_stored_infusion_fit_puts_its_held_duration_in_the_field() {
+        let view = |model: &str, fixed: Value| {
+            json!({ "id": 5, "kind": "pop_fit", "spec": {
+                "worksheet": 1, "model": model, "random_effects": ["cl", "v"],
+                "initial": { "cl": 10.0, "v": 15.0 }, "error_model": "proportional",
+                "fixed": fixed, "options": { "method": "foce_i" } }, "result": null })
+        };
+        let page =
+            PopPage::from_view(&view("pk1.iv_infusion", json!({ "dur": 2.0, "b": 0.15 }))).unwrap();
+        assert_eq!(page.duration, "2");
+        assert_eq!(page.kept_summary().as_deref(), Some("fixed (b)"));
+        assert_eq!(
+            page.params().unwrap()["fixed"],
+            json!({ "b": 0.15, "dur": 2.0 })
+        );
+        let page = PopPage::from_view(&view("pk1.iv_infusion", json!({ "dur": 2.0 }))).unwrap();
+        assert_eq!(page.kept_summary(), None);
+        assert_eq!(page.params().unwrap()["fixed"], json!({ "dur": 2.0 }));
+        let page = PopPage::from_view(&view("pk1.oral_0", json!({ "dur": 1.5 }))).unwrap();
+        assert!(page.duration.is_empty());
+        assert_eq!(page.kept_summary().as_deref(), Some("fixed (dur)"));
+        assert_eq!(page.params().unwrap()["fixed"], json!({ "dur": 1.5 }));
     }
 
     fn stored_view() -> Value {

@@ -18,6 +18,12 @@ const THEOPH: &str = include_str!(concat!(
     "/../../oracle/data/population/event_theoph.csv"
 ));
 
+/// The oracle's Indometh table in the profile layout (6 subjects, no dose rows).
+const INDOMETH: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../oracle/data/indometh.csv"
+));
+
 /// The table with the observation rows at time 0 left out (EVID 0 and TIME 0): the demo dataset,
 /// 12 dose rows and 120 observations.
 fn demo_csv() -> String {
@@ -385,6 +391,82 @@ fn run_again_on_a_fit_made_outside_the_page_runs_the_same_fit() {
         ),
         1
     );
+}
+
+fn indometh_app() -> UiApp {
+    let mut app = UiApp::new();
+    app.set_stopwatch(ticking);
+    app.load_csv("indometh.csv", INDOMETH.as_bytes());
+    app.perform(vec![Action::ImportConfirm]);
+    assert_eq!(
+        app.overview.worksheets[0].subjects.len(),
+        6,
+        "{:?}",
+        app.notice_text()
+    );
+    app
+}
+
+const NO_DURATION: &str =
+    "No infusion duration: type the duration of the infusion, held for every subject.";
+
+#[test]
+fn an_infusion_on_a_worksheet_without_durations_asks_for_one_and_runs_with_it() {
+    let mut app = indometh_app();
+    app.perform(vec![Action::NewPopFit]);
+    if let Some(page) = app.state.pop.as_mut() {
+        page.set_model("pk1.iv_infusion");
+    }
+    app.perform(vec![Action::RunPopFit]);
+    let page = app.pop_page().unwrap();
+    assert_eq!(page.error.as_deref(), Some(NO_DURATION));
+    assert!(page.run.is_none());
+    assert!(app.overview.analyses.is_empty());
+    assert!(
+        !app.engine()
+            .history()
+            .entries()
+            .iter()
+            .any(|e| e.command == "pop.fit")
+    );
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(labels(&h, "Infusion duration"), 1);
+    assert_eq!(
+        labels(
+            &h,
+            "Give the infusion duration: the population fit holds it for every subject."
+        ),
+        1
+    );
+
+    let mut app = indometh_app();
+    let made = app
+        .engine_mut()
+        .execute(
+            "pop.fit",
+            json!({
+                "worksheet": 1, "model": "pk1.iv_infusion", "random_effects": ["cl", "v"],
+                "initial": { "cl": 10.0, "v": 15.0 }, "omega": [[0.1, 0.0], [0.0, 0.1]],
+                "error_model": "additive", "error_init": [0.1], "fixed": { "dur": 0.25 },
+                "options": { "method": "fo", "evaluate_only": true },
+            }),
+        )
+        .unwrap();
+    assert_eq!(made["status"], "evaluated");
+    let id = made["analysis"].as_u64().unwrap();
+    app.refresh_overview();
+    app.perform(vec![Action::Select(Selection::Analysis(id))]);
+    let page = app.pop_page().unwrap();
+    assert_eq!(page.duration, "0.25");
+    assert_eq!(
+        page.kept_summary().as_deref(),
+        Some("error_init, omega, options.evaluate_only")
+    );
+    app.perform(vec![Action::RunPopFit]);
+    let run = run_of(&app);
+    assert_eq!(run.request["fixed"], json!({ "dur": 0.25 }));
+    assert_eq!(without_analysis(run.answer.clone()), without_analysis(made));
 }
 
 #[test]

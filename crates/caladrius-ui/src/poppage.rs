@@ -164,6 +164,23 @@ fn setup(
             });
             ui.end_row();
 
+            if page.takes_duration() {
+                row_label(ui, "Infusion duration");
+                line(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut page.duration)
+                            .hint_text("required")
+                            .desired_width(tokens.size.short_field_width),
+                    );
+                    let unit = modelpick::unit_of("time", cx.info);
+                    if !unit.is_empty() {
+                        ui.label(RichText::new(unit).color(muted));
+                    }
+                    ui.label(RichText::new("held for every subject").color(muted));
+                });
+                ui.end_row();
+            }
+
             row_label(ui, "Random effects");
             line(ui, |ui| {
                 for name in page.parameters() {
@@ -260,6 +277,14 @@ fn setup(
                 "Give a starting value for {}: without a random effect, the two-stage start does not compute it.",
                 names.join(" and ")
             ))
+            .color(c.warning.color()),
+        );
+    }
+    if page.duration_missing() {
+        ui.label(
+            RichText::new(
+                "Give the infusion duration: the population fit holds it for every subject.",
+            )
             .color(c.warning.color()),
         );
     }

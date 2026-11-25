@@ -271,6 +271,134 @@ fn a_request_the_population_fit_refuses_is_an_error_with_a_sentence_and_stores_n
     );
 }
 
+fn oracle_csv(relative: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle")
+        .join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The event table of Indometh with a `DUR` column: `cell` on each dose row, empty on the others.
+fn indometh_with_dur(cell: &str) -> String {
+    let mut out = String::new();
+    for (i, line) in oracle_csv("data/population/event_indometh.csv")
+        .lines()
+        .enumerate()
+    {
+        let fifth = line.split(',').nth(4).map(str::trim);
+        let value = if i == 0 {
+            "DUR"
+        } else if fifth == Some("1") {
+            cell
+        } else {
+            ""
+        };
+        out.push_str(&format!("{line},{value}\n"));
+    }
+    out
+}
+
+fn infusion_request(extra: Value) -> Value {
+    with(
+        json!({
+            "worksheet": 1, "model": "pk1.iv_infusion",
+            "initial": { "cl": 10.0, "v": 15.0 },
+            "random_effects": ["cl", "v"],
+            "omega": [[0.1, 0.0], [0.0, 0.1]],
+            "error_model": "additive", "error_init": [0.1],
+            "options": { "method": "fo", "evaluate_only": true },
+        }),
+        extra,
+    )
+}
+
+#[test]
+fn a_duration_in_fixed_or_initial_wins_over_the_dose_rows_with_a_note() {
+    let mut event = engine_with(&indometh_with_dur("2"));
+    let mut profile = engine_with(&oracle_csv("data/indometh.csv"));
+    let note = |text: &str| json!(text);
+    let cases = [
+        (json!({ "fixed": { "dur": 2.0 } }), None),
+        (
+            json!({ "fixed": { "dur": 3.0 } }),
+            Some(note(
+                "subject 1: the duration `dur` 3 of the options is used; the dose row gives 2",
+            )),
+        ),
+        (
+            json!({ "initial": { "cl": 10.0, "v": 15.0, "dur": 2.5 } }),
+            Some(note(
+                "subject 1: `dur` is among the initial estimates (2.5), so it is fitted from there; the dose row gives 2",
+            )),
+        ),
+    ];
+    for (extra, first_note) in cases {
+        let e = ok(&mut event, "pop.fit", infusion_request(extra.clone()));
+        let p = ok(&mut profile, "pop.fit", infusion_request(extra));
+        match first_note {
+            None => assert!(
+                e.get("notes")
+                    .is_none_or(|n| n.as_array().is_some_and(Vec::is_empty)),
+                "{}",
+                e["notes"]
+            ),
+            Some(first) => {
+                let notes = e["notes"].as_array().unwrap();
+                assert_eq!(notes.len(), 6, "{notes:?}");
+                assert_eq!(notes[0], first);
+            }
+        }
+        same_bits(
+            &without(e, &["analysis", "notes"]),
+            &without(p, &["analysis", "notes"]),
+            "",
+        );
+    }
+}
+
+#[test]
+fn an_infusion_with_no_duration_anywhere_is_refused_with_duration_required() {
+    let mut engine = engine_with(&oracle_csv("data/indometh.csv"));
+    let project = engine.project().clone();
+    let revision = engine.revision();
+    let request = json!({
+        "worksheet": 1, "model": "pk1.iv_infusion", "random_effects": ["cl", "v"],
+        "error_model": "proportional", "options": { "method": "foce_i" },
+    });
+    let message = "model pk1.iv_infusion needs the infusion duration `dur`, and the data give none for 6 subject(s) (the first is subject 1); give `dur` in `fixed`, held for every subject";
+    let e = err(&mut engine, "pop.fit", request.clone());
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("duration_required", message)
+    );
+    let e = err(
+        &mut engine,
+        "pop.fit",
+        with(request, json!({ "initial": { "cl": 10.0, "v": 15.0 } })),
+    );
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("duration_required", message)
+    );
+    assert_eq!(engine.project(), &project);
+    assert_eq!(engine.revision(), revision);
+
+    let mut engine = engine_with(&oracle_csv("data/population/event_infusion_dur.csv"));
+    let e = err(&mut engine, "pop.fit", infusion_request(json!({})));
+    assert_eq!(e.code, "duration_required", "{e}");
+    assert!(
+        e.message
+            .contains("none for 1 subject(s) (the first is subject 3)"),
+        "{e}"
+    );
+    let excluded = infusion_request(json!({
+        "options": { "method": "fo", "evaluate_only": true, "exclude_subjects": ["3"] },
+    }));
+    if let Err(e) = engine.execute("pop.fit", excluded) {
+        assert_ne!(e.code, "duration_required", "{e}");
+    }
+}
+
 /// The Theoph file with a second dose row for subject 12, which the checks of the data refuse.
 fn theoph_with_two_doses_for_subject_12() -> String {
     let mut csv = theoph_csv();

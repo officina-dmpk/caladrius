@@ -882,6 +882,13 @@ fn pop_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
     add("75-pop-individual-fits-semilog-dark", &|| {
         run(ThemeMode::Dark, Some(Section::Individual), true)
     });
+    add("76-pop-setup-infusion-light", &|| {
+        let mut app = demo();
+        if let Some(page) = app.state.pop.as_mut() {
+            page.set_model("pk1.iv_infusion");
+        }
+        app
+    });
     scenes
 }
 

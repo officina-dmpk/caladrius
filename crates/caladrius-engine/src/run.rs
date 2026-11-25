@@ -629,6 +629,8 @@ fn pop_request(
     let mut subjects: Vec<SubjectInput> = Vec::with_capacity(labels.len());
     let mut refused = Vec::new();
     let mut notes = Vec::new();
+    let mut without_duration = 0usize;
+    let mut first_without: Option<String> = None;
     for label in &labels {
         let data = match fit_data_in(ws, &ds, Some(label), None) {
             Ok(d) => d,
@@ -643,20 +645,30 @@ fn pop_request(
             }
         };
         let mut subject_notes = data.notes;
-        let duration = match data.duration {
-            Some(d) if takes_dose_duration(spec.model) => Some(d),
-            Some(d) => {
-                subject_notes.push(format!(
-                    "subject {}: the dose row is an infusion of duration {d}, which model {} does not read from the file; the duration of the dose row is not used",
-                    data.subject,
-                    spec.model.id()
-                ));
-                None
-            }
-            None => None,
+        // A `dur` held in the options or among the initial estimates wins over the dose row, as in
+        // `fit.run`; the subject then carries no duration of its own.
+        let mut held = spec.fixed.clone();
+        file_duration(
+            spec.model,
+            data.duration,
+            &data.subject,
+            &mut held,
+            &spec.initial,
+            &mut subject_notes,
+        );
+        let duration = if spec.fixed.contains_key("dur") {
+            None
+        } else {
+            held.get("dur").copied()
         };
         if !excluded.contains(label) {
             notes.extend(subject_notes);
+            if duration.is_none() {
+                without_duration += 1;
+                if first_without.is_none() {
+                    first_without = Some(data.subject.clone());
+                }
+            }
         }
         subjects.push(SubjectInput {
             id: data.subject,
@@ -665,6 +677,20 @@ fn pop_request(
             y: data.conc.into_iter().map(Some).collect(),
             duration,
         });
+    }
+    if takes_dose_duration(spec.model)
+        && !spec.fixed.contains_key("dur")
+        && !spec.initial.contains_key("dur")
+    {
+        if let Some(first) = first_without {
+            return Err(CommandError::new(
+                "duration_required",
+                format!(
+                    "model {} needs the infusion duration `dur`, and the data give none for {without_duration} subject(s) (the first is subject {first}); give `dur` in `fixed`, held for every subject",
+                    spec.model.id()
+                ),
+            ));
+        }
     }
     let mut options = spec.options.clone();
     // A subject of the worksheet that the checks refused is not in the list, and excluding it would
