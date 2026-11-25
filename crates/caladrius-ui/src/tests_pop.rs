@@ -238,6 +238,7 @@ fn the_second_look_appears_for_the_reference_case_and_not_for_another_fit() {
     let app = run_demo();
     let look = run_of(&app).second_look.clone().unwrap();
     assert_eq!(look.case, "theoph_proportional");
+    assert_eq!(run_of(&app).other_data_case, None);
     let mut h = harness(app);
     h.run();
     assert_eq!(
@@ -249,6 +250,7 @@ fn the_second_look_appears_for_the_reference_case_and_not_for_another_fit() {
     assert_eq!(labels(&h, "saemix 3.5 (SAEM)"), 1);
     // nlme's Ω of ka, by its name `lka`, as the file writes it.
     assert!(labels(&h, &fmt::number(0.381401388765892)) >= 1);
+    assert_eq!(h.query_all_by_label_contains(NO_LOOK).count(), 0);
 
     // The additive model on the whole table (the 12 samples at time 0 kept: 132 observations).
     let mut app = imported("theoph.csv", THEOPH);
@@ -260,9 +262,69 @@ fn the_second_look_appears_for_the_reference_case_and_not_for_another_fit() {
     let run = run_of(&app);
     assert_eq!(run.answer["n_observations"], 132);
     assert_eq!(run.second_look, None);
+    assert_eq!(run.other_data_case.as_deref(), Some("theoph_additive"));
     let mut h = harness(app);
     h.run();
     assert_eq!(labels(&h, "Second look in R"), 0);
+    assert_eq!(
+        h.query_all_by_label_contains(&no_look_line("theoph_additive"))
+            .count(),
+        1
+    );
+}
+
+const NO_LOOK: &str = "No second look in R exists";
+
+fn no_look_line(case: &str) -> String {
+    format!(
+        "No second look in R exists for this data: R was run with this model, error model and random effects on the data of reference case {case} only."
+    )
+}
+
+#[test]
+fn a_sheet_with_other_samples_gets_no_second_look_and_says_so() {
+    let csv = demo_csv();
+    let changed = csv.replace("1,0.25,2.84,,0,79.6", "1,0.25,2.85,,0,79.6");
+    assert_ne!(changed, csv);
+    let mut app = imported("theoph_changed.csv", &changed);
+    app.perform(vec![Action::NewPopFit, Action::RunPopFit]);
+    let run = run_of(&app);
+    assert_eq!(run.answer["n_subjects"], 12);
+    assert_eq!(run.answer["n_observations"], 120);
+    assert_eq!(run.second_look, None);
+    assert_eq!(run.other_data_case.as_deref(), Some("theoph_proportional"));
+    let mut h = harness(app);
+    h.run();
+    assert_eq!(labels(&h, "Second look in R"), 0);
+    assert_eq!(
+        h.query_all_by_label_contains(&no_look_line("theoph_proportional"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_stored_fit_on_data_edited_since_shows_no_second_look_until_run_again() {
+    let mut app = run_demo();
+    let id = app.pop_page().unwrap().analysis.unwrap();
+    app.perform(vec![
+        Action::SetCell {
+            worksheet: 1,
+            row: 1,
+            column: "DV".to_owned(),
+            text: "2.85".to_owned(),
+        },
+        Action::Select(Selection::Analysis(id)),
+    ]);
+    let run = run_of(&app);
+    assert_eq!(
+        (run.second_look.is_some(), &run.other_data_case),
+        (false, &None)
+    );
+    app.perform(vec![Action::RunAgain(id)]);
+    let run = run_of(&app);
+    assert_eq!(run.second_look, None);
+    assert_eq!(run.other_data_case.as_deref(), Some("theoph_proportional"));
 }
 
 #[test]

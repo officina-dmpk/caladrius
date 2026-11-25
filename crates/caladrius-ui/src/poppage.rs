@@ -405,6 +405,15 @@ fn results(
     for note in &s.notes {
         ui.label(RichText::new(note).small().color(c.text_muted.color()));
     }
+    if let Some(case) = &run.other_data_case {
+        ui.label(
+            RichText::new(format!(
+                "No second look in R exists for this data: R was run with this model, error model and random effects on the data of reference case {case} only."
+            ))
+            .small()
+            .color(c.text_muted.color()),
+        );
+    }
 
     heading(ui, tokens, "Estimates", Section::Estimates, jump);
     estimates(ui, tokens, &s, info, extravascular);
@@ -689,7 +698,7 @@ fn second_look(ui: &mut Ui, tokens: &Tokens, s: &Summary, look: &SecondLook, ext
         .color(c.text_muted.color()),
     )
     .on_hover_text(format!(
-        "Reference case {} of oracle/expected/pop/second_look (same model, error model, random effects, subjects and observations).",
+        "Reference case {} of oracle/expected/pop/second_look (same model, error model, random effects and data: subjects, doses, times and concentrations).",
         look.case
     ));
 }

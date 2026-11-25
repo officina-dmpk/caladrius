@@ -3,6 +3,9 @@
 //! ([`UiApp::set_stopwatch`]; the wall time shown beside the result) and keeps that measure out of
 //! the analysis, whose seal hashes the answer only.
 
+use std::collections::BTreeMap;
+
+use caladrius_engine::project::{Purpose, WorksheetId};
 use caladrius_engine::{CommandError, Engine};
 use serde_json::{Value, json};
 
@@ -61,6 +64,35 @@ impl UiApp {
         }
     }
 
+    /// The doses a `pop.fit` read for each subject of `answer`: the project's own reading of the
+    /// worksheet, as `pop.fit` does it when no dose is given. `None` when the worksheet is not
+    /// there, a subject cannot be read, or it has no dose.
+    fn fitted_doses(&self, worksheet: u64, answer: &Value) -> Option<BTreeMap<String, f64>> {
+        let ws = self
+            .engine
+            .project()
+            .worksheet(WorksheetId(worksheet))
+            .ok()?;
+        let ds = ws.dataset();
+        let mut doses = BTreeMap::new();
+        for s in answer.get("subjects")?.as_array()? {
+            let id = s.get("id")?.as_str()?;
+            let data = ws.subject_data(&ds, Some(id), Purpose::Fit).ok()?;
+            doses.insert(id.to_owned(), data.profile.dose?);
+        }
+        Some(doses)
+    }
+
+    /// The doses of a stored fit's view, only when the view says the result is fresh: a stored fit
+    /// whose worksheet changed since is stale, and the page cannot tell what data it read.
+    fn doses_of_fresh_view(&self, view: &Value) -> Option<BTreeMap<String, f64>> {
+        if view.pointer("/status/state")?.as_str()? != "fresh" {
+            return None;
+        }
+        let worksheet = view.pointer("/spec/worksheet")?.as_u64()?;
+        self.fitted_doses(worksheet, view.get("result")?)
+    }
+
     /// Fits the population model of the page (`pop.fit`).
     pub(crate) fn run_pop_fit(&mut self) {
         let Some(mut page) = self.state.pop.take() else {
@@ -73,8 +105,14 @@ impl UiApp {
                 match answer {
                     Ok(answer) => {
                         page.adopt_answer(params, answer, wall);
+                        let doses = page
+                            .run
+                            .as_ref()
+                            .and_then(|r| self.fitted_doses(page.worksheet, &r.answer));
+                        let seal = self.seal_of_last_command();
                         if let Some(run) = page.run.as_mut() {
-                            run.seal = self.seal_of_last_command();
+                            run.seal = seal;
+                            run.match_reference(doses.as_ref());
                         }
                         self.notice = None;
                     }
@@ -101,7 +139,7 @@ impl UiApp {
 
     /// The page of a stored population fit.
     pub(crate) fn open_pop(&mut self, view: &Value) {
-        let Some(page) = PopPage::from_view(view) else {
+        let Some(mut page) = PopPage::from_view(view) else {
             self.notice = Some(Notice {
                 kind: NoticeKind::Info,
                 text: "This population fit cannot be read by the page; use caladrius-cli."
@@ -109,6 +147,10 @@ impl UiApp {
             });
             return;
         };
+        let doses = self.doses_of_fresh_view(view);
+        if let Some(run) = page.run.as_mut() {
+            run.match_reference(doses.as_ref());
+        }
         self.refresh_sheet(page.worksheet);
         self.state.pop = Some(Box::new(page));
     }
@@ -119,6 +161,7 @@ impl UiApp {
         let (answer, wall) = self.timed("analysis.run", json!({ "analysis": id }));
         match answer {
             Ok(view) => {
+                let doses = self.doses_of_fresh_view(&view);
                 if let Some(page) = self.state.pop.as_mut().filter(|p| p.analysis == Some(id)) {
                     page.adopt_view(&view, wall);
                 }
@@ -131,6 +174,7 @@ impl UiApp {
                     .and_then(|p| p.run.as_mut())
                 {
                     run.seal = seal;
+                    run.match_reference(doses.as_ref());
                 }
                 self.adopt_run(&view);
                 self.refresh_overview();

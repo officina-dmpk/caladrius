@@ -151,19 +151,50 @@ pub struct PopRun {
     pub wall_seconds: Option<f64>,
     /// The seal of the command, right after the run (the first digits, and the stamp line).
     pub seal: Option<(String, String)>,
-    /// The R outputs for the same case, when the fit is one of the reference cases.
+    /// The R outputs for the same case, when the fit is one of the reference cases: same model,
+    /// error model, random effects and data (set by [`PopRun::match_reference`]).
     pub second_look: Option<SecondLook>,
+    /// The reference case whose model, error model and random effects the fit has, when the fit's
+    /// data are not that case's: R has no result for these data.
+    pub other_data_case: Option<String>,
 }
 
 impl PopRun {
     pub fn new(request: Value, answer: Value, wall_seconds: Option<f64>) -> PopRun {
-        let second_look = second_look_of(&request, &answer);
         PopRun {
             request,
             answer,
             wall_seconds,
             seal: None,
-            second_look,
+            second_look: None,
+            other_data_case: None,
+        }
+    }
+
+    /// Sets the second look or the line about other data, from the doses the fit read. Without
+    /// doses (the page cannot tell what data the fit read) neither is set.
+    pub fn match_reference(&mut self, doses: Option<&BTreeMap<String, f64>>) {
+        self.second_look = None;
+        self.other_data_case = None;
+        let Some(doses) = doses else {
+            return;
+        };
+        let Some(fingerprint) = data_fingerprint(&self.answer, doses) else {
+            return;
+        };
+        let Some(model) = self.request.get("model").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(error_model) = self.request.get("error_model").and_then(Value::as_str) else {
+            return;
+        };
+        let effects = strings(self.answer.get("random_effects"));
+        let Some(case) = reference_case(model, error_model, &effects) else {
+            return;
+        };
+        self.second_look = second_look(model, error_model, &effects, &fingerprint);
+        if self.second_look.is_none() {
+            self.other_data_case = Some(case.to_owned());
         }
     }
 
@@ -811,14 +842,20 @@ const SAEMIX: &str = include_str!(concat!(
     "/../../oracle/expected/pop/second_look/saemix.json"
 ));
 
-/// The cases of the second look that the page shows, with the number of subjects of their dataset
-/// (the files give the observations, not the subjects): Theoph has 12 subjects
-/// (`oracle/data/population/event_theoph.csv`), Indometh 6 (`event_indometh.csv`).
-const CASES: [(&str, u64); 4] = [
-    ("theoph_additive", 12),
-    ("theoph_proportional", 12),
-    ("indometh_additive", 6),
-    ("indometh_proportional", 6),
+/// The fingerprint ([`data_fingerprint`]) of the data R fitted for the two Theoph cases: the
+/// `subjects` of `oracle/expected/pop/ofv/theoph_*.json` (Theoph without its samples at time 0).
+const THEOPH_DATA: &str = "348c6b0bae86e5f14999a5480877f43746a291fb65b7fa9c0bf9fd86e9c91c9e";
+/// The same for the two Indometh cases (`oracle/expected/pop/ofv/indometh_*.json`).
+const INDOMETH_DATA: &str = "ad8cf1619b2cd5e5026ec16afe0e99597e5c9385c49e8e9cac7f19507693a6ba";
+
+/// The cases of the second look that the page shows, with the fingerprint of the data R fitted
+/// (the `subjects` of `oracle/expected/pop/ofv/<case>.json`). A fit shows a case only on those
+/// data: ids, doses, times and concentrations.
+const CASES: [(&str, &str); 4] = [
+    ("theoph_additive", THEOPH_DATA),
+    ("theoph_proportional", THEOPH_DATA),
+    ("indometh_additive", INDOMETH_DATA),
+    ("indometh_proportional", INDOMETH_DATA),
 ];
 
 /// What one R tool gave for a case, as its file writes it.
@@ -936,19 +973,53 @@ fn saemix_reference(file: &Value, case: &Value, error_model: &str) -> Reference 
     }
 }
 
-/// The reference case of a fit: same model, same error model, same set of random effects, same
-/// number of observations and of subjects. `None` when no case matches.
-pub fn second_look(
+/// The text that the fingerprint of a fit's data hashes: the canonical JSON of one object per
+/// subject of the answer (`dose`, `id`, `time`, `y`), in the order of the answer. `None` when the
+/// answer lacks what it needs, or its observations do not add up to `n_observations` (the
+/// diagnostics are missing).
+fn data_text(answer: &Value, doses: &BTreeMap<String, f64>) -> Option<String> {
+    let list = answer.get("subjects")?.as_array()?;
+    let mut total: u64 = 0;
+    let mut out = Vec::with_capacity(list.len());
+    for s in list {
+        let id = s.get("id")?.as_str()?;
+        let dose = *doses.get(id)?;
+        let mut time = Vec::new();
+        let mut y = Vec::new();
+        for o in s
+            .get("observations")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            time.push(json!(o.get("time")?.as_f64()?));
+            y.push(json!(o.get("y")?.as_f64()?));
+            total += 1;
+        }
+        out.push(json!({ "dose": dose, "id": id, "time": time, "y": y }));
+    }
+    if answer.get("n_observations")?.as_u64()? != total {
+        return None;
+    }
+    Some(caladrius_engine::seal::canonical_json(&Value::Array(out)).0)
+}
+
+/// The fingerprint of the data a fit read: the SHA-256 of [`data_text`], in lower-case hexadecimal.
+pub fn data_fingerprint(answer: &Value, doses: &BTreeMap<String, f64>) -> Option<String> {
+    let text = data_text(answer, doses)?;
+    Some(caladrius_engine::seal::sha256_hex(text.as_bytes()))
+}
+
+/// The id of the reference case with this model, error model and set of random effects (order
+/// ignored), whatever the data. `None` when no case has them.
+pub fn reference_case(
     model: &str,
     error_model: &str,
     random_effects: &[String],
-    n_observations: u64,
-    n_subjects: u64,
-) -> Option<SecondLook> {
-    let (nlme, saemix) = reference_files().as_ref()?;
+) -> Option<&'static str> {
+    let (nlme, _) = reference_files().as_ref()?;
     let mut wanted: Vec<&str> = random_effects.iter().map(String::as_str).collect();
     wanted.sort_unstable();
-    for (id, subjects) in CASES {
+    for (id, _) in CASES {
         let Some(case) = case_of(nlme, id) else {
             continue;
         };
@@ -960,31 +1031,35 @@ pub fn second_look(
             && effects
                 .iter()
                 .map(String::as_str)
-                .eq(wanted.iter().copied())
-            && case.get("n_obs").and_then(Value::as_u64) == Some(n_observations)
-            && subjects == n_subjects;
-        if !same {
-            continue;
+                .eq(wanted.iter().copied());
+        if same {
+            return Some(id);
         }
-        let other = case_of(saemix, id)?;
-        return Some(SecondLook {
-            case: id.to_owned(),
-            nlme: nlme_reference(nlme, case, error_model),
-            saemix: saemix_reference(saemix, other, error_model),
-        });
     }
     None
 }
 
-/// The second look of a run, from the request (model, error model) and the answer (random
-/// effects, counts).
-fn second_look_of(request: &Value, answer: &Value) -> Option<SecondLook> {
-    let model = request.get("model").and_then(Value::as_str)?;
-    let error_model = request.get("error_model").and_then(Value::as_str)?;
-    let effects = strings(answer.get("random_effects"));
-    let n_observations = answer.get("n_observations").and_then(Value::as_u64)?;
-    let n_subjects = answer.get("n_subjects").and_then(Value::as_u64)?;
-    second_look(model, error_model, &effects, n_observations, n_subjects)
+/// The R outputs for a fit: the case [`reference_case`] gives, when `data` (the fingerprint of the
+/// fit's data) is that of the data R fitted. `None` otherwise.
+pub fn second_look(
+    model: &str,
+    error_model: &str,
+    random_effects: &[String],
+    data: &str,
+) -> Option<SecondLook> {
+    let (nlme, saemix) = reference_files().as_ref()?;
+    let id = reference_case(model, error_model, random_effects)?;
+    let (_, fingerprint) = CASES.iter().find(|(case, _)| *case == id)?;
+    if *fingerprint != data {
+        return None;
+    }
+    let case = case_of(nlme, id)?;
+    let other = case_of(saemix, id)?;
+    Some(SecondLook {
+        case: id.to_owned(),
+        nlme: nlme_reference(nlme, case, error_model),
+        saemix: saemix_reference(saemix, other, error_model),
+    })
 }
 
 #[cfg(test)]
@@ -1068,6 +1143,150 @@ mod tests {
         assert_eq!(back, page);
     }
 
+    const OFV_FILES: [(&str, &str); 4] = [
+        (
+            "theoph_additive",
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../oracle/expected/pop/ofv/theoph_additive.json"
+            )),
+        ),
+        (
+            "theoph_proportional",
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../oracle/expected/pop/ofv/theoph_proportional.json"
+            )),
+        ),
+        (
+            "indometh_additive",
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../oracle/expected/pop/ofv/indometh_additive.json"
+            )),
+        ),
+        (
+            "indometh_proportional",
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../oracle/expected/pop/ofv/indometh_proportional.json"
+            )),
+        ),
+    ];
+
+    /// The answer of a case as the page reads it, and the doses by id, from the data R fitted.
+    fn case_answer(case: &str) -> (Value, BTreeMap<String, f64>) {
+        let text = OFV_FILES.iter().find(|(id, _)| *id == case).unwrap().1;
+        let file: Value = serde_json::from_str(text).unwrap();
+        let number = |v: &Value| v.as_str().unwrap().parse::<f64>().unwrap();
+        let mut doses = BTreeMap::new();
+        let mut total = 0;
+        let mut subjects = Vec::new();
+        for s in file["subjects"].as_array().unwrap() {
+            let id = s["id"].as_str().unwrap().to_owned();
+            doses.insert(id.clone(), number(&s["dose"]));
+            let time = s["time"].as_array().unwrap();
+            let y = s["y"].as_array().unwrap();
+            let observations: Vec<Value> = time
+                .iter()
+                .zip(y)
+                .map(|(t, y)| json!({ "time": number(t), "y": number(y) }))
+                .collect();
+            total += observations.len();
+            subjects.push(json!({ "id": id, "observations": observations }));
+        }
+        let answer = json!({
+            "n_observations": total, "random_effects": ["cl", "v", "ka"], "subjects": subjects,
+        });
+        (answer, doses)
+    }
+
+    #[test]
+    fn the_data_fingerprint_is_that_of_ids_doses_times_and_concentrations() {
+        let answer = json!({"n_observations": 2, "subjects": [{"id": "1", "observations": [
+            {"time": 0.5, "y": 2.0, "pred": 1.9}, {"time": 1, "y": 1.5, "pred": 1.4}]}]});
+        let doses = BTreeMap::from([("1".to_owned(), 100.0)]);
+        assert_eq!(
+            data_text(&answer, &doses).unwrap(),
+            r#"[{"dose":100.0,"id":"1","time":[0.5,1.0],"y":[2.0,1.5]}]"#
+        );
+        let fingerprint = data_fingerprint(&answer, &doses).unwrap();
+        assert_eq!(
+            fingerprint,
+            "2ef4305c359908f29eb32c8682cb66c58a87381e1faf317cdc054e4b59680144"
+        );
+        let mut other = answer.clone();
+        other["subjects"][0]["observations"][0]["pred"] = json!(5.0);
+        assert_eq!(data_fingerprint(&other, &doses), Some(fingerprint.clone()));
+        let mut other = answer.clone();
+        other["subjects"][0]["observations"][1]["y"] = json!(1.6);
+        assert_ne!(data_fingerprint(&other, &doses), Some(fingerprint.clone()));
+        let other_dose = BTreeMap::from([("1".to_owned(), 4.02)]);
+        let changed = data_fingerprint(&answer, &other_dose);
+        assert!(changed.is_some() && changed != Some(fingerprint));
+        assert_eq!(data_fingerprint(&answer, &BTreeMap::new()), None);
+        let mut other = answer.clone();
+        other["n_observations"] = json!(3);
+        assert_eq!(data_fingerprint(&other, &doses), None);
+        assert_eq!(data_fingerprint(&json!({}), &doses), None);
+    }
+
+    #[test]
+    fn the_fingerprints_of_the_cases_are_those_of_the_data_r_fitted() {
+        for (case, fingerprint) in CASES {
+            let (answer, doses) = case_answer(case);
+            assert_eq!(
+                data_fingerprint(&answer, &doses).as_deref(),
+                Some(fingerprint),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            THEOPH_DATA,
+            "348c6b0bae86e5f14999a5480877f43746a291fb65b7fa9c0bf9fd86e9c91c9e"
+        );
+        assert_eq!(
+            INDOMETH_DATA,
+            "ad8cf1619b2cd5e5026ec16afe0e99597e5c9385c49e8e9cac7f19507693a6ba"
+        );
+    }
+
+    #[test]
+    fn a_run_matches_the_reference_only_on_its_data_and_doses() {
+        let request = json!({"model": "pk1.oral_1", "error_model": "proportional"});
+        let (answer, doses) = case_answer("theoph_proportional");
+        let run_with = |request: &Value, answer: &Value, doses: Option<&BTreeMap<String, f64>>| {
+            let mut run = PopRun::new(request.clone(), answer.clone(), None);
+            run.match_reference(doses);
+            run
+        };
+        let run = run_with(&request, &answer, Some(&doses));
+        assert_eq!(
+            run.second_look.as_ref().map(|l| l.case.as_str()),
+            Some("theoph_proportional")
+        );
+        assert_eq!(run.other_data_case, None);
+
+        let mut changed = answer.clone();
+        changed["subjects"][0]["observations"][0]["y"] = json!(2.85);
+        let run = run_with(&request, &changed, Some(&doses));
+        assert_eq!(run.second_look, None);
+        assert_eq!(run.other_data_case.as_deref(), Some("theoph_proportional"));
+
+        let mut other_doses = doses.clone();
+        other_doses.insert("1".to_owned(), 4.02);
+        let run = run_with(&request, &answer, Some(&other_doses));
+        assert_eq!(run.second_look, None);
+        assert_eq!(run.other_data_case.as_deref(), Some("theoph_proportional"));
+
+        let run = run_with(&request, &answer, None);
+        assert_eq!((run.second_look, run.other_data_case), (None, None));
+
+        let combined = json!({"model": "pk1.oral_1", "error_model": "combined"});
+        let run = run_with(&combined, &answer, Some(&doses));
+        assert_eq!((run.second_look, run.other_data_case), (None, None));
+    }
+
     #[test]
     fn the_second_look_maps_omega_by_name_and_matches_on_every_field() {
         let effects = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
@@ -1075,8 +1294,7 @@ mod tests {
             "pk1.oral_1",
             "proportional",
             &effects(&["ka", "cl", "v"]),
-            120,
-            12,
+            THEOPH_DATA,
         )
         .unwrap();
         assert_eq!(look.case, "theoph_proportional");
@@ -1092,22 +1310,54 @@ mod tests {
             "pk1.oral_1",
             "additive",
             &effects(&["cl", "v", "ka"]),
-            120,
-            12,
+            THEOPH_DATA,
         )
         .unwrap();
         assert_eq!(additive.saemix.residual, Some(0.739020737749894));
         let all = effects(&["cl", "v", "ka"]);
-        assert!(second_look("pk1.oral_1", "additive", &all, 132, 12).is_none());
-        assert!(second_look("pk1.oral_1", "additive", &all, 120, 11).is_none());
-        assert!(second_look("pk1.oral_1", "combined", &all, 120, 12).is_none());
-        assert!(second_look("pk1.oral_1_lag", "additive", &all, 120, 12).is_none());
-        assert!(second_look("pk1.oral_1", "additive", &effects(&["cl", "v"]), 120, 12).is_none());
-        // The synthetic cases are not shown (their number of subjects is not in the files).
-        assert!(second_look("pk1.iv_bolus", "additive", &effects(&["cl", "v"]), 30, 6).is_none());
-        let indometh =
-            second_look("pk2.iv_bolus", "additive", &effects(&["cl", "vc"]), 66, 6).unwrap();
+        assert!(second_look("pk1.oral_1", "additive", &all, INDOMETH_DATA).is_none());
+        assert!(second_look("pk1.oral_1", "additive", &all, &"0".repeat(64)).is_none());
+        assert!(second_look("pk1.oral_1", "combined", &all, THEOPH_DATA).is_none());
+        assert!(second_look("pk1.oral_1_lag", "additive", &all, THEOPH_DATA).is_none());
+        assert!(
+            second_look(
+                "pk1.oral_1",
+                "additive",
+                &effects(&["cl", "v"]),
+                THEOPH_DATA
+            )
+            .is_none()
+        );
+        // The synthetic cases are not shown (their data are not those of a case).
+        assert!(
+            second_look(
+                "pk1.iv_bolus",
+                "additive",
+                &effects(&["cl", "v"]),
+                THEOPH_DATA
+            )
+            .is_none()
+        );
+        let indometh = second_look(
+            "pk2.iv_bolus",
+            "additive",
+            &effects(&["cl", "vc"]),
+            INDOMETH_DATA,
+        )
+        .unwrap();
         assert_eq!(indometh.nlme.omega["vc"], 0.0557237754370592);
+        assert_eq!(
+            reference_case("pk1.oral_1", "proportional", &effects(&["ka", "cl", "v"])),
+            Some("theoph_proportional")
+        );
+        assert_eq!(
+            reference_case("pk1.oral_1", "combined", &effects(&["ka", "cl", "v"])),
+            None
+        );
+        assert_eq!(
+            reference_case("pk2.iv_bolus", "proportional", &effects(&["vc", "cl"])),
+            Some("indometh_proportional")
+        );
     }
 
     #[test]
