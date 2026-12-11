@@ -98,6 +98,7 @@ mod tests {
         assert_eq!(
             wasm_crates(LAYER_TABLE),
             [
+                "caladrius-math",
                 "caladrius-nca",
                 "caladrius-models",
                 "caladrius-fit",

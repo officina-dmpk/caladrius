@@ -107,16 +107,16 @@ impl Bound {
             .fold((0.0, 0.0), |(c, a), &(scale, rate)| {
                 let (b, tail) = match self.input {
                     Input::Bolus => {
-                        let b = libm::exp(-rate * s);
+                        let b = caladrius_math::exp(-rate * s);
                         (b, b / rate)
                     }
                     Input::ZeroOrder => {
-                        let b = libm::exp(-rate * (s - self.dur_max));
+                        let b = caladrius_math::exp(-rate * (s - self.dur_max));
                         (b, b / rate)
                     }
                     Input::FirstOrder => {
                         let m = rate.min(self.ka);
-                        let decay = libm::exp(-m * s);
+                        let decay = caladrius_math::exp(-m * s);
                         if decay == 0.0 {
                             (0.0, 0.0)
                         } else {

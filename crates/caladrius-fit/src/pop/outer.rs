@@ -233,7 +233,8 @@ impl Problem<'_> {
     pub fn ofv(&self, core: f64) -> f64 {
         match self.setup.convention {
             OfvConvention::Full => {
-                core + self.setup.n_observations() as f64 * libm::log(std::f64::consts::TAU)
+                core + self.setup.n_observations() as f64
+                    * caladrius_math::log(std::f64::consts::TAU)
             }
             OfvConvention::No2Pi => core,
         }
@@ -403,7 +404,7 @@ impl Problem<'_> {
         let mut all_non_finite = true;
         let mut tried = false;
         for halvings in 0..=MAX_HALVINGS {
-            let nu = libm::ldexp(1.0, -halvings);
+            let nu = caladrius_math::ldexp(1.0, -halvings);
             let mut trial: Vec<f64> = phi.iter().zip(d).map(|(x, s)| x + nu * s).collect();
             self.layout.project(&mut trial);
             if trial.iter().zip(phi).all(|(a, b)| a == b) {

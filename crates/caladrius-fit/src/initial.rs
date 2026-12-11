@@ -100,14 +100,14 @@ pub fn initial_estimates(
             let logs: Vec<(f64, f64)> = data
                 .iter()
                 .filter(|p| p.1 > 0.0)
-                .map(|&(t, c)| (t, libm::log(c)))
+                .map(|&(t, c)| (t, caladrius_math::log(c)))
                 .collect();
             let (a, slope) =
                 line(&logs).ok_or_else(|| unavailable("fewer than 2 positive concentrations"))?;
             if slope.is_nan() || slope >= 0.0 {
                 return Err(unavailable("the concentrations do not decline"));
             }
-            out.insert("v".to_string(), dose / libm::exp(a));
+            out.insert("v".to_string(), dose / caladrius_math::exp(a));
             out.insert("k".to_string(), -slope);
         }
         ModelId::Oral1 | ModelId::Oral1Lag => {
@@ -116,9 +116,9 @@ pub fn initial_estimates(
             let residuals: Vec<(f64, f64)> = data
                 .iter()
                 .filter(|p| p.0 < window_start)
-                .map(|&(t, c)| (t, libm::exp(a1 - k * t) - c))
+                .map(|&(t, c)| (t, caladrius_math::exp(a1 - k * t) - c))
                 .filter(|p| p.1 > 0.0)
-                .map(|(t, r)| (t, libm::log(r)))
+                .map(|(t, r)| (t, caladrius_math::log(r)))
                 .collect();
             let (a2, slope2) = line(&residuals).ok_or_else(|| {
                 unavailable(
@@ -146,7 +146,7 @@ pub fn initial_estimates(
             };
             // Flip-flop (MOD-AB1-06): the faster constant is taken as ka.
             let (k, ka) = if ka_raw > k { (k, ka_raw) } else { (ka_raw, k) };
-            let amplitude = libm::exp(a1 - k * tlag);
+            let amplitude = caladrius_math::exp(a1 - k * tlag);
             out.insert("v".to_string(), dose * ka / ((ka - k) * amplitude));
             out.insert("k".to_string(), k);
             out.insert("ka".to_string(), ka);
@@ -189,8 +189,8 @@ pub fn initial_estimates(
             let fitted_lag = model == ModelId::Oral0Lag && !fixed.contains_key("tlag");
             let tlag = fixed.get("tlag").copied().unwrap_or(0.0);
             let (a1, k, _) = terminal_line(dose, &data, dur + tlag)?;
-            let c_end = libm::exp(a1 - k * (dur + tlag));
-            let cl = dose / dur * -libm::expm1(-k * dur) / c_end;
+            let c_end = caladrius_math::exp(a1 - k * (dur + tlag));
+            let cl = dose / dur * -caladrius_math::expm1(-k * dur) / c_end;
             out.insert("v".to_string(), cl / k);
             out.insert("k".to_string(), k);
             if fitted_lag {

@@ -223,7 +223,7 @@ mod tests {
             let yhat = 1.3;
             let sigma = model.sigma(xi, yhat);
             let h = 1e-6;
-            let ln = |xi: &[f64], y: f64| libm::log(model.sigma(xi, y));
+            let ln = |xi: &[f64], y: f64| caladrius_math::log(model.sigma(xi, y));
             let by_y = (ln(xi, yhat + h) - ln(xi, yhat - h)) / (2.0 * h);
             assert!((model.dln_sigma_dyhat(xi, yhat, sigma) - by_y).abs() < 1e-7);
             for k in 0..model.q() {

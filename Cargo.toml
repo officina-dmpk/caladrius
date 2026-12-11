@@ -3,6 +3,7 @@
 resolver = "3"
 members = [
     # L0 to L3: compile for wasm32-unknown-unknown (`cargo xtask wasm`).
+    "crates/caladrius-math",
     "crates/caladrius-nca",
     "crates/caladrius-models",
     "crates/caladrius-fit",

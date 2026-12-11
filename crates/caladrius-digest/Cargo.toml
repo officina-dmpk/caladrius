@@ -18,5 +18,8 @@ serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2.129"
 
+[dev-dependencies]
+caladrius-math = { path = "../caladrius-math" }
+
 [lints]
 workspace = true

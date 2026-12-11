@@ -1,0 +1,12 @@
+[package]
+name = "caladrius-math"
+description = "Layer L0: pure-Rust deterministic transcendental math, double-double arithmetic, counter-based PRNG, and Bubble accumulators."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
