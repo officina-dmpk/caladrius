@@ -550,7 +550,7 @@ fn macro_roots(
             }
         }
         let gap = if delta.value() > 0.0 {
-            libm::sqrt(delta.value()) / t
+            caladrius_math::sqrt(delta.value()) / t
         } else {
             0.0
         };
@@ -569,7 +569,12 @@ fn macro_roots(
     let [wa, wb, wc] = weight;
     let n1 = wa * (beta + gamma) + wb * (alpha + gamma) + wc * (alpha + beta);
     let n0 = wa * beta * gamma + wb * alpha * gamma + wc * alpha * beta;
-    Ok((n1, n0, libm::sqrt((n1 * n1 - 4.0 * n0).max(0.0)), None))
+    Ok((
+        n1,
+        n0,
+        caladrius_math::sqrt((n1 * n1 - 4.0 * n0).max(0.0)),
+        None,
+    ))
 }
 
 /// λi − k21 and λi − k31 for each exponent, signed, accurate to a few units in the last place
@@ -602,11 +607,16 @@ fn macro_offsets(
             (radicand.is_finite() && t > 0.0).then(|| {
                 (
                     product.value() / t,
-                    libm::sqrt(radicand.value().max(0.0)) / t,
+                    caladrius_math::sqrt(radicand.value().max(0.0)) / t,
                 )
             })
         });
-        exact.unwrap_or_else(|| (plain_n, libm::sqrt((gap * gap + 4.0 * plain_n).max(0.0))))
+        exact.unwrap_or_else(|| {
+            (
+                plain_n,
+                caladrius_math::sqrt((gap * gap + 4.0 * plain_n).max(0.0)),
+            )
+        })
     };
     // α: both offsets positive, o31 = o21 + g.
     let (n, s) = at(0, wa, alpha, beta, gamma);
@@ -845,7 +855,7 @@ mod tests {
     fn close_poles_keep_their_constants_and_the_reported_micro_set_is_accepted() {
         let mut accepted = 0;
         for exp in [3, 6, 9, 12, 15, 18] {
-            let tau = libm::pow(2.0, -f64::from(exp));
+            let tau = caladrius_math::pow(2.0, -f64::from(exp));
             for (k12, k13) in [(0.9, 0.5), (0.3, 1.7), (2.0, 0.05)] {
                 let k21 = 1.0;
                 let k31 = k21 * (1.0 - tau) / (1.0 + tau);
@@ -901,12 +911,12 @@ mod tests {
     #[test]
     fn the_conversion_does_not_depend_on_the_absolute_size_of_the_coefficients() {
         let base = macro_of(micro_set(1.0, 0.2, 0.9, 0.5));
-        let tau = 1.1 * libm::pow(2.0, -20.0);
+        let tau = 1.1 * caladrius_math::pow(2.0, -20.0);
         let edge_tau = macro_of(micro_set(1.0, (1.0 - tau) / (1.0 + tau), 0.9, 0.5));
         for (label, m) in [("base", &base), ("edge_tau", &edge_tau)] {
             let unit = micro_of_macro(m, 1.0);
             for exp in [500.0, -500.0, -600.0, 900.0] {
-                let f = libm::pow(2.0, exp);
+                let f = caladrius_math::pow(2.0, exp);
                 let got = micro_of_macro(m, f);
                 for (g, u) in got.iter().zip(unit) {
                     assert_eq!(
@@ -954,14 +964,14 @@ mod tests {
     /// already), refused as such and not as a pair of poles that cannot be told apart.
     #[test]
     fn a_subnormal_total_of_the_coefficients_is_an_underflow() {
-        let tau = 1.1 * libm::pow(2.0, -20.0);
+        let tau = 1.1 * caladrius_math::pow(2.0, -20.0);
         for micro in [
             micro_set(1.0, 0.2, 0.9, 0.5),
             micro_set(1.0, (1.0 - tau) / (1.0 + tau), 0.9, 0.5),
         ] {
             let m = macro_of(micro);
             for exp in [-1030.0, -1038.0] {
-                let f = libm::pow(2.0, exp);
+                let f = caladrius_math::pow(2.0, exp);
                 let scaled: Vec<(&str, f64)> = m
                     .iter()
                     .map(|&(n, v)| if n.len() == 1 { (n, v * f) } else { (n, v) })
@@ -1044,24 +1054,30 @@ mod tests {
     /// rounding residual must be kept (the loss is amplified by 1/τ² in the discriminant).
     #[test]
     fn small_close_poles_keep_the_rounding_residual_of_their_sum() {
-        let tau = 1.1 * libm::pow(2.0, -20.0);
-        assert_round_trip("poles 2^-100", small_poles(libm::pow(2.0, -100.0), tau));
+        let tau = 1.1 * caladrius_math::pow(2.0, -20.0);
+        assert_round_trip(
+            "poles 2^-100",
+            small_poles(caladrius_math::pow(2.0, -100.0), tau),
+        );
     }
 
     /// Poles near 2^-460 give N0 near 2^-920, where the double-double quantities still carry their
     /// low parts (they are subnormal only below 2^-969): the answer keeps its digits.
     #[test]
     fn poles_at_two_to_the_minus_460_keep_their_digits() {
-        let tau = 1.1 * libm::pow(2.0, -10.0);
-        assert_round_trip("poles 2^-460", small_poles(libm::pow(2.0, -460.0), tau));
+        let tau = 1.1 * caladrius_math::pow(2.0, -10.0);
+        assert_round_trip(
+            "poles 2^-460",
+            small_poles(caladrius_math::pow(2.0, -460.0), tau),
+        );
     }
 
     /// Below the range of the double-double (N0 under 2^-969) the macro set is refused as an
     /// underflow of n0, not answered in plain doubles.
     #[test]
     fn poles_below_the_range_of_the_double_double_are_an_underflow() {
-        let tau = 1.1 * libm::pow(2.0, -10.0);
-        let m = macro_of(small_poles(libm::pow(2.0, -500.0), tau));
+        let tau = 1.1 * caladrius_math::pow(2.0, -10.0);
+        let m = macro_of(small_poles(caladrius_math::pow(2.0, -500.0), tau));
         let e = resolve(ModelId::Pk3IvBolus, &given(&m), 100.0).unwrap_err();
         assert!(
             matches!(&e, ModelError::DerivedOutOfRange { name, .. } if name == "n0"),
@@ -1097,7 +1113,7 @@ mod tests {
         };
         let e = with(1.0);
         assert!(matches!(e, ModelError::DegenerateExponents { .. }), "{e}");
-        let e = with(libm::pow(2.0, -345.0));
+        let e = with(caladrius_math::pow(2.0, -345.0));
         assert!(
             matches!(&e, ModelError::DerivedOutOfRange { name, .. } if name == "alpha x beta x gamma"),
             "{e}"

@@ -374,7 +374,9 @@ pub(crate) fn linearise(
         }
     }
     let factor = dense::cholesky(&c)?;
-    let log_det: f64 = (0..n).map(|i| 2.0 * libm::log(factor.at(i, i))).sum();
+    let log_det: f64 = (0..n)
+        .map(|i| 2.0 * caladrius_math::log(factor.at(i, i)))
+        .sum();
     let w = dense::forward(&factor, &resid);
     let distance: f64 = w.iter().map(|x| x * x).sum();
     let core = log_det + distance;

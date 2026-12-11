@@ -170,7 +170,7 @@ impl FitModel for ModelId {
                     if t < 0.0 {
                         0.0
                     } else {
-                        dose / v * libm::exp(-k * t)
+                        dose / v * caladrius_math::exp(-k * t)
                     }
                 };
                 names

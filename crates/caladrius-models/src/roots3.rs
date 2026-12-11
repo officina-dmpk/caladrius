@@ -204,7 +204,7 @@ fn bisection_point(lo: f64, hi: f64) -> Option<f64> {
     let mid = if lo == 0.0 {
         hi * f64::from_bits(0x3DF0_0000_0000_0000) // 2⁻³²
     } else if hi > 4.0 * lo {
-        libm::sqrt(lo) * libm::sqrt(hi)
+        caladrius_math::sqrt(lo) * caladrius_math::sqrt(hi)
     } else {
         lo + (hi - lo) / 2.0
     };
@@ -221,15 +221,15 @@ fn trigonometric_seeds(k: f64, k12: f64, k21: f64, k13: f64, k31: f64) -> Option
     if !(m2.is_finite() && m2 > 0.0) {
         return None;
     }
-    let m = libm::sqrt(m2);
+    let m = caladrius_math::sqrt(m2);
     let c3 = (2.0 * a2 * a2 * a2 / 27.0 - a1 * a2 / 3.0 + a0) / (2.0 * m * m * m);
     if !c3.is_finite() {
         return None;
     }
-    let theta = libm::acos(c3.clamp(-1.0, 1.0));
+    let theta = caladrius_math::acos(c3.clamp(-1.0, 1.0));
     let third = a2 / 3.0;
     let two_pi_third = 2.0 * std::f64::consts::PI / 3.0;
-    let at = |angle: f64| third + 2.0 * m * libm::cos(angle);
+    let at = |angle: f64| third + 2.0 * m * caladrius_math::cos(angle);
     let seeds = (
         at(theta / 3.0),
         at(theta / 3.0 - two_pi_third),
@@ -478,7 +478,7 @@ fn pole_name(lo_is_21: bool, lower: bool) -> &'static str {
 /// two-compartment polynomial with k12 + k13 as the coupling, C = (k12 + k13)·p.
 fn tie(k: f64, p: f64, coupling: f64, sum: &Sum) -> Result<Exponents, Failure> {
     let e = sum.minus(p);
-    let r = libm::hypot(e, 2.0 * libm::sqrt(coupling));
+    let r = caladrius_math::hypot(e, 2.0 * caladrius_math::sqrt(coupling));
     // α − p = (E + r)/2 and p − γ = C/(α − p), by the stable branch for the sign of E.
     let (u_alpha, u_gamma) = if e >= 0.0 {
         let u = (e + r) / 2.0;

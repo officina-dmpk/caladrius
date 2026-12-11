@@ -13,6 +13,7 @@ use crate::error::{Result, XtaskError};
 
 /// The crates held to the rule: the numerical core.
 pub const CRATES: &[&str] = &[
+    "caladrius-math",
     "caladrius-nca",
     "caladrius-models",
     "caladrius-fit",

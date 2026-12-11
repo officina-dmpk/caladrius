@@ -10,8 +10,7 @@ rust-version.workspace = true
 # Options, inputs, results and errors are data (golden rule 4): they must serialize.
 serde = { version = "1.0.229", features = ["derive"] }
 # Pure Rust exp, log, pow...: the same bits on every platform (clippy.toml bans the standard library's).
-# Pinned: another version may round another way, and every digest would change.
-libm = "=0.2.16"
+caladrius-math = { path = "../caladrius-math" }
 
 [dev-dependencies]
 caladrius-testkit = { path = "../caladrius-testkit" }

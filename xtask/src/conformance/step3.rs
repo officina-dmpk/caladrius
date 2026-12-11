@@ -558,9 +558,9 @@ fn information_criterion_ok(
     let penalty = if name == "aic" {
         2.0 * p
     } else {
-        p * libm::log(n)
+        p * caladrius_math::log(n)
     };
-    let formula = n * libm::log(wrss) + penalty;
+    let formula = n * caladrius_math::log(wrss) + penalty;
     let follows_formula = (actual - formula).abs() <= 1e-9 * formula.abs().max(1.0);
     let rel = match Tolerance::FIT_WEIGHTED_SS {
         Tolerance::Relative { rel, .. } => rel,

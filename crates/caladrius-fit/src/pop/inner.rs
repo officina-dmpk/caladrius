@@ -146,7 +146,7 @@ impl InnerProblem<'_> {
         for (j, ((&y, &f), &s)) in self.y.iter().zip(&ev.pred).zip(&sigma).enumerate() {
             let z = (y - f) / s;
             if both {
-                let log_var = libm::log(s * s);
+                let log_var = caladrius_math::log(s * s);
                 h += log_var;
                 h_terms += log_var.abs();
             }

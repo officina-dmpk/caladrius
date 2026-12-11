@@ -142,6 +142,6 @@ pub(crate) fn criteria(ofv: f64, k: usize, n: usize) -> (Option<f64>, Option<f64
     }
     let k = k as f64;
     let aic = ofv + 2.0 * k;
-    let bic = ofv + k * libm::log(n as f64);
+    let bic = ofv + k * caladrius_math::log(n as f64);
     (Some(aic), Some(bic))
 }

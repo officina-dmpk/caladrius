@@ -1395,7 +1395,7 @@ impl Setup {
     /// The answers of the subjects and the total OFV, in the convention of the answer, the
     /// per-subject values summed in dataset order, with the diagnostics of POP-DIA-01 at `p`.
     fn subject_answers(&self, p: &Params, evaluation: &Evaluation) -> (Vec<SubjectAnswer>, f64) {
-        let ln_2pi = libm::log(std::f64::consts::TAU);
+        let ln_2pi = caladrius_math::log(std::f64::consts::TAU);
         let mut total = 0.0;
         let mut out = Vec::with_capacity(self.subjects.len());
         for (s, v) in self.subjects.iter().zip(&evaluation.subjects) {

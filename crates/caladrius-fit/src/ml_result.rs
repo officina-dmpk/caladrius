@@ -109,14 +109,17 @@ pub(crate) fn build<M: FitModel>(
     let k = (p + q) as f64;
     v.put("m2ll", ev.m2ll);
     v.put("aic_ml", ev.m2ll + 2.0 * k);
-    v.put("bic_ml", ev.m2ll + k * libm::log(nf));
+    v.put("bic_ml", ev.m2ll + k * caladrius_math::log(nf));
     // The least-squares forms at the ML estimate, uniform weights.
     let wrss: f64 = problem.y.iter().zip(pred).map(|(y, f)| sq(y - f)).sum();
     let ss_y: f64 = problem.y.iter().map(|y| y * y).sum();
     v.put("wrss", wrss);
     if wrss > EXACT_FIT * ss_y {
-        v.put("aic", nf * libm::log(wrss) + 2.0 * p as f64);
-        v.put("sbc", nf * libm::log(wrss) + p as f64 * libm::log(nf));
+        v.put("aic", nf * caladrius_math::log(wrss) + 2.0 * p as f64);
+        v.put(
+            "sbc",
+            nf * caladrius_math::log(wrss) + p as f64 * caladrius_math::log(nf),
+        );
     }
 
     // FIT-ML-18.
