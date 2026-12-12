@@ -4,13 +4,16 @@
 use std::collections::BTreeMap;
 
 use caladrius_fit::FitInput;
-use caladrius_fit::pop::{PopError, PopRequest, SubjectInput};
+use caladrius_fit::pop::{
+    InfluenceAnswer, InfluenceRequest, PopError, PopRequest, RefitPlan, SubjectInput,
+};
 use caladrius_models::{ModelId, ModelInput};
 use caladrius_nca::{NcaInput, Route};
 use caladrius_project::{
-    ALL_SUBJECTS, AnalysisResult, AnalysisSpec, CovariateValue, Dataset, FitRun, FitSpec, Layout,
-    NcaSpec, NcaSubjectResult, Outcome, PopFitRun, PopFitSpec, PopRefusedSubject, Profile, Project,
-    Purpose, SimulationRun, SimulationSpec, SubjectData, Worksheet, WorksheetId,
+    ALL_SUBJECTS, AnalysisId, AnalysisResult, AnalysisSpec, AnalysisStatus, CovariateValue,
+    Dataset, FitRun, FitSpec, Layout, NcaSpec, NcaSubjectResult, Outcome, PopFitRun, PopFitSpec,
+    PopRefusedSubject, Profile, Project, Purpose, SimulationRun, SimulationSpec, SubjectData,
+    Worksheet, WorksheetId,
 };
 
 use crate::error::CommandError;
@@ -716,6 +719,161 @@ fn pop_request(
         subjects: Some(subjects),
     };
     Ok((request, refused, notes))
+}
+
+/// Outcome of `pop.influence` paired with worksheet check notes and refused subjects.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct PopInfluenceRun {
+    #[serde(flatten)]
+    pub answer: InfluenceAnswer,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_subjects: Vec<PopRefusedSubject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Computes subject and group Mubble influence diagnostics for `spec` on `project`, with the
+/// leave-out refits of `plan`.
+pub(crate) fn run_pop_influence(
+    project: &Project,
+    spec: &PopFitSpec,
+    groups: BTreeMap<String, Vec<String>>,
+    plan: RefitPlan,
+) -> Result<PopInfluenceRun, CommandError> {
+    let (request, refused, notes) = pop_request(project, spec)?;
+    match caladrius_fit::pop::influence_with(&InfluenceRequest { request, groups }, plan) {
+        Ok(answer) => Ok(PopInfluenceRun {
+            answer,
+            refused_subjects: refused,
+            notes,
+        }),
+        Err(e) => Err(pop_error(e, &refused)),
+    }
+}
+
+/// How far the OFV of the refit from the stored estimates may be from the stored OFV (relative to
+/// `max(1, |stored|)`) before a note says so: the refit starts at the stored optimum, so a larger
+/// gap means the stored fit was not at an optimum of this worksheet, and the influence describes the
+/// refit.
+const OFV_REFIT_TOLERANCE: f64 = 1e-6;
+
+/// Influence diagnostics of the stored population fit `id`, computed on its stored estimates.
+///
+/// The analysis must be a `pop_fit` with a fresh result that holds estimates. The fit is run again
+/// from those estimates (typical values, Omega and error parameters as the starting values; the
+/// method, options, fixed values, bounds and excluded subjects as stored), so the diagnostics
+/// describe the stored fit and not a fit from the starting values of the spec. The leave-out
+/// refits of `plan` start from the estimate of that refit (POP-INF-12).
+pub(crate) fn run_pop_influence_stored(
+    project: &Project,
+    id: AnalysisId,
+    groups: BTreeMap<String, Vec<String>>,
+    plan: RefitPlan,
+) -> Result<PopInfluenceRun, CommandError> {
+    let analysis = project.analysis(id)?;
+    let AnalysisSpec::PopFit(stored) = analysis.spec() else {
+        return Err(CommandError::new(
+            "wrong_analysis_kind",
+            format!(
+                "analysis {id} is a {} analysis, not a pop_fit analysis",
+                analysis.spec().kind()
+            ),
+        ));
+    };
+    match project.status(id)? {
+        AnalysisStatus::NoResult => {
+            return Err(CommandError::new(
+                "no_result",
+                format!("analysis {id} has not been run; run the population fit first"),
+            ));
+        }
+        AnalysisStatus::Stale { .. } => {
+            return Err(CommandError::new(
+                "stale_analysis",
+                format!(
+                    "the result of analysis {id} is stale (the data or the options changed since the fit); run `analysis.run` on it again, then ask for the influence"
+                ),
+            ));
+        }
+        AnalysisStatus::Fresh => {}
+    }
+    let Some(AnalysisResult::PopFit(run)) = analysis.result() else {
+        return Err(CommandError::new(
+            "internal_error",
+            format!(
+                "analysis {id} is a pop_fit analysis whose fresh result is not a population fit"
+            ),
+        ));
+    };
+    // Estimates are kept at every status of a fit, but only a converged one (or one at a bound) is
+    // an optimum to take the influence at.
+    let converged = matches!(run.answer.status.as_str(), "converged" | "at_bound");
+    let estimate = match &run.answer.estimate {
+        Some(estimate) if converged => estimate,
+        _ => {
+            return Err(CommandError::new(
+                "not_converged",
+                format!(
+                    "analysis {id} did not converge (its status is `{}`); the influence needs a converged fit: run the population fit again, with more iterations or better starting values, and check that it converged",
+                    run.answer.status
+                ),
+            ));
+        }
+    };
+    let mut spec = stored.clone();
+    // The typical values the fit estimated start where it ended; a held one stays in `fixed`, and a
+    // starting value the estimate does not carry (`dur`) stays as stored.
+    let mut initial: BTreeMap<String, f64> = estimate
+        .theta
+        .iter()
+        .filter(|(name, _)| !stored.fixed.contains_key(*name))
+        .map(|(name, x)| (name.clone(), *x))
+        .collect();
+    for (name, x) in &stored.initial {
+        if !stored.fixed.contains_key(name) {
+            initial.entry(name.clone()).or_insert(*x);
+        }
+    }
+    spec.initial = initial;
+    let mut omega = estimate.omega_full.clone();
+    // A variance held by `fixed` is taken from there: the estimate can differ from it in the last
+    // bit, and the fit refuses a block whose held variances are not exactly the diagonal of omega.
+    let effects = stored.random_effects.as_deref().unwrap_or_default();
+    for (k, effect) in effects.iter().enumerate() {
+        if let Some(held) = stored.fixed.get(&format!("omega.{effect}")) {
+            if let Some(slot) = omega.get_mut(k).and_then(|row| row.get_mut(k)) {
+                *slot = *held;
+            }
+        }
+    }
+    // A whole block held is the stored block, to the bit.
+    let whole = !effects.is_empty()
+        && effects
+            .iter()
+            .all(|effect| stored.fixed.contains_key(&format!("omega.{effect}")));
+    spec.omega = match (&stored.omega, whole) {
+        (Some(held), true) => Some(held.clone()),
+        _ => Some(omega),
+    };
+    // `xi` is keyed `a` and `b`; the error model wants [a], [b] or [a, b], which is that order.
+    spec.error_init = Some(
+        ["a", "b"]
+            .iter()
+            .filter_map(|key| estimate.xi.get(*key).copied())
+            .collect(),
+    );
+    let mut result = run_pop_influence(project, &spec, groups, plan)?;
+    // The notes are those of the stored fit (they quote its starting values, not the refit's).
+    result.notes = run.notes.clone();
+    let (new, old) = (result.answer.ofv, run.answer.ofv);
+    // A comparison that is false for NaN as well: a NaN OFV is reported too.
+    let close = (new - old).abs() <= OFV_REFIT_TOLERANCE * old.abs().max(1.0);
+    if !close {
+        result.notes.push(format!(
+            "the refit from the stored estimates reached OFV {new}, the stored fit {old}; the diagnostics describe the refit"
+        ));
+    }
+    Ok(result)
 }
 
 /// The population fit of `spec` on the current state of `project` (`specs/population.md`). A

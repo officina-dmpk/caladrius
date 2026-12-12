@@ -407,44 +407,65 @@ impl Problem<'_> {
     /// SEs within 8.5e-7 of the plain start. This stencil, which decides the stop, stays what it
     /// was before the Bubble start, bit for bit for a given φ and `warm`.
     pub fn hessian(&self, phi: &[f64], set: &[usize], warm: &[Vec<f64>]) -> Result<Mat, Failure> {
+        self.hessian_with_subjects(phi, set, warm).map(|(r, _)| r)
+    }
+
+    /// Total outer Hessian `R` together with its exact additive decomposition across subjects,
+    /// `R = Σ_i R_i`, computed from the per-subject core contributions in one stencil pass.
+    pub fn hessian_with_subjects(
+        &self,
+        phi: &[f64],
+        set: &[usize],
+        warm: &[Vec<f64>],
+    ) -> Result<(Mat, Vec<Mat>), Failure> {
         let n = set.len();
         let steps = self.hessian_steps(phi, set);
         let centre = self.hessian_centre(phi, set);
-        let f = |x: &[f64]| -> Result<f64, Failure> { Ok(self.eval(x, warm)?.core) };
-        let f0 = f(&centre)?;
+        let e0 = self.eval(&centre, warm)?;
+        let f0 = e0.core;
+        let subj = |e: &Evaluation, s: usize| -> f64 { e.subjects.get(s).map_or(0.0, |v| v.core) };
         let mut r = Mat::zeros(n, n);
-        let mut plus = vec![0.0; n];
-        let mut minus = vec![0.0; n];
+        let mut per_subject: Vec<Mat> = (0..self.setup.subjects.len())
+            .map(|_| Mat::zeros(n, n))
+            .collect();
         for (a, (&j, &k)) in set.iter().zip(&steps).enumerate() {
-            let fp = f(&Self::moved(&centre, j, k))?;
-            let fm = f(&Self::moved(&centre, j, -k))?;
-            put(&mut plus, a, fp);
-            put(&mut minus, a, fm);
-            r.set(a, a, (fp - 2.0 * f0 + fm) / (k * k));
+            let ep = self.eval(&Self::moved(&centre, j, k), warm)?;
+            let em = self.eval(&Self::moved(&centre, j, -k), warm)?;
+            r.set(a, a, (ep.core - 2.0 * f0 + em.core) / (k * k));
+            for (s, mat) in per_subject.iter_mut().enumerate() {
+                let ds = (subj(&ep, s) - 2.0 * subj(&e0, s) + subj(&em, s)) / (k * k);
+                mat.set(a, a, ds);
+            }
         }
         for (a, (&ja, &ka)) in set.iter().zip(&steps).enumerate() {
             for (b, (&jb, &kb)) in set.iter().zip(&steps).enumerate().take(a) {
-                let corner = |sa: f64, sb: f64| -> Result<f64, Failure> {
+                let corner = |sa: f64, sb: f64| -> Result<Evaluation, Failure> {
                     let x = Self::moved(&Self::moved(&centre, ja, sa * ka), jb, sb * kb);
-                    f(&x)
+                    self.eval(&x, warm)
                 };
-                let fpp = corner(1.0, 1.0)?;
-                let fpm = corner(1.0, -1.0)?;
-                let fmp = corner(-1.0, 1.0)?;
-                let fmm = corner(-1.0, -1.0)?;
-                let d = (fpp - fpm - fmp + fmm) / (4.0 * ka * kb);
+                let epp = corner(1.0, 1.0)?;
+                let epm = corner(1.0, -1.0)?;
+                let emp = corner(-1.0, 1.0)?;
+                let emm = corner(-1.0, -1.0)?;
+                let d = (epp.core - epm.core - emp.core + emm.core) / (4.0 * ka * kb);
                 r.set(a, b, d);
                 r.set(b, a, d);
+                for (s, mat) in per_subject.iter_mut().enumerate() {
+                    let ds = (subj(&epp, s) - subj(&epm, s) - subj(&emp, s) + subj(&emm, s))
+                        / (4.0 * ka * kb);
+                    mat.set(a, b, ds);
+                    mat.set(b, a, ds);
+                }
             }
         }
         for a in 0..n {
             for b in 0..n {
-                if !r.at(a, b).is_finite() {
+                if !r.at(a, b).is_finite() || per_subject.iter().any(|m| !m.at(a, b).is_finite()) {
                     return Err(Failure::Covariance(String::new()));
                 }
             }
         }
-        Ok(r)
+        Ok((r, per_subject))
     }
 
     /// The backtracking of FIT-ML-07 along `d` from `phi`: ν = 1 halved down to 2⁻¹⁰ while the
