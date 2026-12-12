@@ -48,6 +48,7 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
     analysis::FIT_EVALUATE,
     analysis::FIT_RUN,
     pop::POP_FIT,
+    pop::POP_INFLUENCE,
     analysis::MODEL_SIMULATE,
     plot::PLOT_XY,
     analysis::ANALYSIS_RUN,

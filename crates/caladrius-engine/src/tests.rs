@@ -64,6 +64,7 @@ fn the_commands_are_the_documented_ones() {
             "fit.evaluate",
             "fit.run",
             "pop.fit",
+            "pop.influence",
             "model.simulate",
             "plot.xy",
             "analysis.run",
@@ -129,19 +130,31 @@ fn every_reference_in_a_schema_is_defined() {
     }
 }
 
+/// Commands whose example is a correct call that the one-subject worksheet of the `data.import`
+/// example refuses with `too_few_subjects` (a converged population fit needs two subjects).
+const NEEDS_SEVERAL_SUBJECTS: [&str; 1] = ["pop.influence"];
+
 #[test]
 fn every_command_dispatches_and_its_example_and_result_match_the_schemas() {
     // The examples are a script: each succeeds against the state the previous ones left.
     let mut engine = Engine::new();
     for c in describe() {
         assert_valid(&c.id, &c.params_schema, &c.example);
+        if NEEDS_SEVERAL_SUBJECTS.contains(&c.id.as_str()) {
+            let e = err(&mut engine, &c.id, c.example.clone());
+            assert_eq!(e.code, "too_few_subjects", "{}: {e}", c.id);
+            assert!(!e.message.is_empty(), "{}", c.id);
+            continue;
+        }
         let result = engine
             .execute(&c.id, c.example.clone())
             .unwrap_or_else(|e| panic!("example of {} failed: {e}", c.id));
         assert_valid(&c.id, &c.result_schema, &result);
     }
+    // The refusals of the examples that need several subjects are recorded as failed commands.
     assert_eq!(engine.history().len(), describe().len());
-    assert!(engine.history().entries().iter().all(|e| e.ok));
+    let failed = engine.history().entries().iter().filter(|e| !e.ok).count();
+    assert_eq!(failed, NEEDS_SEVERAL_SUBJECTS.len());
 }
 
 #[test]
@@ -1380,9 +1393,13 @@ fn every_property_and_value_of_every_parameter_schema_is_known_to_the_command() 
                 tried += 1;
             }
         }
-        engine
-            .execute(&c.id, c.example.clone())
-            .unwrap_or_else(|e| panic!("example of {} failed: {e}", c.id));
+        let outcome = engine.execute(&c.id, c.example.clone());
+        if NEEDS_SEVERAL_SUBJECTS.contains(&c.id.as_str()) {
+            let e = outcome.expect_err("the example needs several subjects");
+            assert_eq!(e.code, "too_few_subjects", "{}: {e}", c.id);
+        } else if let Err(e) = outcome {
+            panic!("example of {} failed: {e}", c.id);
+        }
     }
     assert!(tried > 150, "{tried}");
 }

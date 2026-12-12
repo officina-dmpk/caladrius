@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use caladrius_fit::pop::PopRequest;
+use caladrius_testkit::AbsoluteTolerance;
 use serde_json::{Value, json};
 
 use crate::replay::{Report, Verdict};
@@ -632,5 +633,480 @@ fn a_population_fit_is_an_analysis_like_the_others() {
         let e = err(&mut engine, command, params);
         assert_ne!(e.code, "invalid_parameters", "{command}: {e}");
         assert!(!e.message.is_empty());
+    }
+}
+
+/// The request of the Theoph fit by FO, which is quick and converges on this data.
+fn theoph_fo() -> Value {
+    with(theoph_request(), json!({ "options": { "method": "fo" } }))
+}
+
+/// The direct request that restarts `theoph_fo` at the estimates stored in the answer `fitted`:
+/// what `pop.influence` with `analysis` builds from the stored fit.
+fn restarted_at(fitted: &Value) -> Value {
+    let estimate = &fitted["estimate"];
+    let mut initial = serde_json::Map::new();
+    for name in ["cl", "v", "ka"] {
+        initial.insert(name.to_owned(), estimate[name].clone());
+    }
+    with(
+        theoph_fo(),
+        json!({
+            "worksheet": 1,
+            "initial": initial,
+            "omega": estimate["omega_full"],
+            "error_init": [estimate["xi"]["a"]],
+        }),
+    )
+}
+
+fn fo_fit(engine: &mut Engine) -> Value {
+    let fitted = ok(
+        engine,
+        "pop.fit",
+        with(theoph_fo(), json!({ "worksheet": 1 })),
+    );
+    assert!(
+        ["converged", "at_bound"].contains(&fitted["status"].as_str().unwrap_or("")),
+        "the FO fit of Theoph must converge for these tests: {}",
+        fitted["status"]
+    );
+    fitted
+}
+
+#[test]
+fn pop_influence_of_a_stored_fit_starts_from_its_estimates_and_agrees_with_the_direct_call() {
+    let mut engine = engine_with(&theoph_csv());
+    let nca = ok(
+        &mut engine,
+        "nca.run",
+        json!({ "worksheet": 1, "route": "extravascular" }),
+    );
+    let nca_id = nca["id"].clone();
+    let fitted = fo_fit(&mut engine);
+    let fit_id = fitted["analysis"].clone();
+    let rev_before = engine.revision();
+
+    let groups = json!({
+        "half_a": ["1", "2", "3", "4", "5", "6"],
+        "half_b": ["7", "8", "9", "10", "11", "12"]
+    });
+    let by_analysis = ok(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fit_id, "groups": groups }),
+    );
+    assert_valid("pop.influence", &by_analysis);
+    assert_eq!(by_analysis["analysis"], fit_id);
+    assert_eq!(engine.revision(), rev_before, "pop.influence is read-only");
+    assert_eq!(by_analysis["n_subjects"], 12);
+
+    // The stored path is the direct call that starts at the stored estimates, to the bit.
+    let directly = ok(
+        &mut engine,
+        "pop.influence",
+        with(restarted_at(&fitted), json!({ "groups": groups })),
+    );
+    assert_valid("pop.influence", &directly);
+    assert_eq!(engine.revision(), rev_before);
+    same_bits(
+        &without(by_analysis.clone(), &["analysis"]),
+        &directly,
+        "pop.influence analysis vs direct from the stored estimates",
+    );
+    // The refit from the optimum lands on the stored OFV: nothing to say about it.
+    let (new, old) = (
+        by_analysis["ofv"].as_f64().unwrap(),
+        fitted["ofv"].as_f64().unwrap(),
+    );
+    assert!(
+        (new - old).abs() <= 1e-6 * old.abs().max(1.0),
+        "refit OFV {new}, stored {old}"
+    );
+    let notes = by_analysis["notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.as_str().is_some_and(|n| n.contains("refit"))),
+        "{notes:?}"
+    );
+
+    // The direct call with the starting values of the fit is another fit, and says what it is.
+    let from_scratch = ok(
+        &mut engine,
+        "pop.influence",
+        with(theoph_fo(), json!({ "worksheet": 1 })),
+    );
+    assert_valid("pop.influence", &from_scratch);
+    assert!(from_scratch.get("analysis").is_none());
+
+    // Wrong analysis kind and mixed parameters fail cleanly.
+    let e = err(&mut engine, "pop.influence", json!({ "analysis": nca_id }));
+    assert_eq!(e.code, "wrong_analysis_kind", "{e}");
+    let e = err(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fit_id, "worksheet": 1 }),
+    );
+    assert_eq!(e.code, "invalid_parameters", "{e}");
+
+    // Sealed history reproduces identically under `project.replay`.
+    let bytes = engine.save_bytes().unwrap();
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    let report = replay_of(&doc);
+    assert_eq!(report.verdict, Verdict::Verified, "{}", report.summary);
+}
+
+#[test]
+fn pop_influence_refuses_an_evaluation_and_a_fit_without_estimates() {
+    let mut engine = engine_with(&theoph_csv());
+    // Directly: `evaluate_only` is refused by the influence itself.
+    let e = err(
+        &mut engine,
+        "pop.influence",
+        with(
+            theoph_fo(),
+            json!({ "worksheet": 1, "options": { "method": "fo", "evaluate_only": true } }),
+        ),
+    );
+    assert_eq!(e.code, "invalid_option", "{e}");
+    assert!(e.message.contains("evaluate_only"), "{e}");
+    // From a stored evaluation: it holds no estimates.
+    let evaluated = ok(
+        &mut engine,
+        "pop.fit",
+        with(evaluation(), json!({ "name": "evaluation" })),
+    );
+    let e = err(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": evaluated["analysis"] }),
+    );
+    assert_eq!(e.code, "not_converged", "{e}");
+    assert!(e.message.contains("converged fit"), "{e}");
+}
+
+#[test]
+fn pop_influence_refuses_an_analysis_never_run_or_stale() {
+    let mut engine = engine_with(&theoph_csv());
+    let fitted = fo_fit(&mut engine);
+    let fit_id = fitted["analysis"].clone();
+
+    // Never run: the same spec in a second analysis, made through the project, holds no result.
+    let mut project = engine.project().clone();
+    let spec = project
+        .analyses()
+        .iter()
+        .map(|a| a.spec().clone())
+        .next()
+        .unwrap();
+    let never = project.add_analysis(spec, Some("never run")).unwrap();
+    let mut other = Engine::with_project(project);
+    let e = err(&mut other, "pop.influence", json!({ "analysis": never }));
+    assert_eq!(e.code, "no_result", "{e}");
+    assert!(e.message.contains("run the population fit"), "{e}");
+
+    // Stale: the data changed after the fit.
+    ok(
+        &mut engine,
+        "data.set_cell",
+        json!({ "worksheet": 1, "column": "DV", "row": 3, "value": 2.9 }),
+    );
+    let e = err(&mut engine, "pop.influence", json!({ "analysis": fit_id }));
+    assert_eq!(e.code, "stale_analysis", "{e}");
+    assert!(e.message.contains("analysis.run"), "{e}");
+    // Run again: the result is fresh, and the influence is computed from it.
+    ok(&mut engine, "analysis.run", json!({ "analysis": fit_id }));
+    let again = ok(&mut engine, "pop.influence", json!({ "analysis": fit_id }));
+    assert_valid("pop.influence", &again);
+}
+
+/// The engine of `engine`'s project, with the stored population fit of its only analysis edited
+/// (the result is stored again, so it stays fresh).
+fn with_edited_fit(
+    engine: &Engine,
+    edit: impl FnOnce(&mut caladrius_project::PopFitRun),
+) -> (Engine, caladrius_project::AnalysisId) {
+    let mut project = engine.project().clone();
+    let analysis = project.analyses().first().unwrap();
+    let id = analysis.id();
+    let Some(caladrius_project::AnalysisResult::PopFit(run)) = analysis.result() else {
+        panic!("the analysis holds no population fit");
+    };
+    let mut run = run.clone();
+    edit(&mut run);
+    project
+        .set_result(id, caladrius_project::AnalysisResult::PopFit(run))
+        .unwrap();
+    (Engine::with_project(project), id)
+}
+
+#[test]
+fn pop_influence_refuses_a_stored_fit_that_did_not_converge() {
+    let mut engine = engine_with(&theoph_csv());
+    fo_fit(&mut engine);
+    for status in ["max_iterations", "singular", "no_decrease", "inner_failed"] {
+        let (mut edited, id) =
+            with_edited_fit(&engine, |run| run.answer.status = status.to_owned());
+        // The estimates are there, and are not enough.
+        let view = ok(&mut edited, "analysis.get", json!({ "analysis": id }));
+        assert_eq!(view["status"]["state"], "fresh");
+        let e = err(&mut edited, "pop.influence", json!({ "analysis": id }));
+        assert_eq!(e.code, "not_converged", "{status}: {e}");
+        assert!(e.message.contains(status), "{e}");
+    }
+    // At a bound is an optimum.
+    let (mut edited, id) =
+        with_edited_fit(&engine, |run| run.answer.status = "at_bound".to_owned());
+    ok(&mut edited, "pop.influence", json!({ "analysis": id }));
+}
+
+#[test]
+fn the_refit_note_says_when_the_refit_reaches_another_ofv_than_the_stored_fit() {
+    let mut engine = engine_with(&theoph_csv());
+    let fitted = fo_fit(&mut engine);
+    let stored_ofv = fitted["ofv"].as_f64().unwrap();
+    // A stored fit whose OFV is not the optimum of its own data (stored again, so still fresh).
+    let (mut edited, id) = with_edited_fit(&engine, |run| run.answer.ofv += 1.0);
+    let answer = ok(&mut edited, "pop.influence", json!({ "analysis": id }));
+    assert_valid("pop.influence", &answer);
+    let notes: Vec<&str> = answer["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let note = notes
+        .iter()
+        .find(|n| n.contains("the refit from the stored estimates reached OFV"))
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    assert!(
+        note.contains(&format!("the stored fit {}", stored_ofv + 1.0)),
+        "{note}"
+    );
+    assert!(
+        note.contains("the diagnostics describe the refit"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_block_omega_held_whole_is_influenced_from_its_stored_fit_to_the_bit() {
+    let mut engine = engine_with(&theoph_csv());
+    let request = with(
+        theoph_fo(),
+        json!({
+            "worksheet": 1,
+            "omega": [[0.1, 0.03, 0.0], [0.03, 0.1, 0.0], [0.0, 0.0, 0.3]],
+            "omega_shape": "block",
+            "fixed": { "omega.cl": 0.1, "omega.v": 0.1, "omega.ka": 0.3 },
+        }),
+    );
+    let fitted = ok(&mut engine, "pop.fit", request.clone());
+    assert!(
+        ["converged", "at_bound"].contains(&fitted["status"].as_str().unwrap_or("")),
+        "{}",
+        fitted["status"]
+    );
+    let by_analysis = ok(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fitted["analysis"] }),
+    );
+    assert_valid("pop.influence", &by_analysis);
+    // The direct call: the stored block as given, the other starting values at the estimates.
+    let estimate = &fitted["estimate"];
+    let mut initial = serde_json::Map::new();
+    for name in ["cl", "v", "ka"] {
+        initial.insert(name.to_owned(), estimate[name].clone());
+    }
+    let directly = ok(
+        &mut engine,
+        "pop.influence",
+        with(
+            request,
+            json!({ "initial": initial, "error_init": [estimate["xi"]["a"]] }),
+        ),
+    );
+    same_bits(
+        &without(by_analysis, &["analysis"]),
+        &directly,
+        "block omega held whole",
+    );
+}
+
+#[test]
+fn pop_influence_refuses_a_wrong_refit_option_with_the_sentence_of_an_option() {
+    let mut engine = engine_with(&theoph_csv());
+    let request = with(theoph_fo(), json!({ "worksheet": 1 }));
+    for value in [json!(-1), json!(1.5), json!("3"), json!(true), json!([3])] {
+        let e = err(
+            &mut engine,
+            "pop.influence",
+            with(request.clone(), json!({ "refit_top": value })),
+        );
+        assert_eq!(e.code, "invalid_option", "{value}: {e}");
+        assert!(
+            e.message.starts_with(&format!(
+                "option `refit_top`: {value} is not a whole number"
+            )),
+            "{e}"
+        );
+        assert!(e.message.contains("give an integer from 0"), "{e}");
+    }
+    for value in [json!(1), json!("yes"), json!({})] {
+        let e = err(
+            &mut engine,
+            "pop.influence",
+            with(request.clone(), json!({ "refit_groups": value })),
+        );
+        assert_eq!(e.code, "invalid_option", "{value}: {e}");
+        assert!(
+            e.message.starts_with(&format!(
+                "option `refit_groups`: {value} is not true or false"
+            )),
+            "{e}"
+        );
+    }
+    // A wrong option is refused before anything is fitted, with `analysis` too, and the options
+    // may come with `analysis`.
+    let fitted = fo_fit(&mut engine);
+    let e = err(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fitted["analysis"], "refit_top": -2 }),
+    );
+    assert_eq!(e.code, "invalid_option", "{e}");
+}
+
+#[test]
+fn pop_influence_refits_the_subjects_the_screen_ranks_first_and_every_group() {
+    let mut engine = engine_with(&theoph_csv());
+    let fitted = fo_fit(&mut engine);
+    let fit_id = fitted["analysis"].clone();
+    let groups = json!({
+        "first_half": ["1", "2", "3", "4", "5", "6"],
+        "all_but_one": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+        "empty": [],
+    });
+    let answer = ok(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fit_id, "groups": groups }),
+    );
+    assert_valid("pop.influence", &answer);
+    let ofv = answer["ofv"].as_f64().unwrap();
+    let subjects = answer["subjects"].as_array().unwrap();
+    let ranking: Vec<&str> = answer["refit_ranking"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    // The default: three subjects, by the screen's predicted change of the remaining OFV, most
+    // negative first; every other subject has no refit, and the three have one.
+    assert_eq!(ranking.len(), 3, "{ranking:?}");
+    let drop_of = |id: &str| -> f64 {
+        let s = subjects.iter().find(|s| s["id"] == id).unwrap();
+        s["screen"]["delta_ofv"].as_f64().unwrap()
+    };
+    let mut screen: Vec<(f64, usize, &str)> = subjects
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let id = s["id"].as_str().unwrap();
+            (drop_of(id), i, id)
+        })
+        .collect();
+    screen.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let expected: Vec<&str> = screen.iter().take(3).map(|t| t.2).collect();
+    assert_eq!(ranking, expected);
+    for s in subjects {
+        let id = s["id"].as_str().unwrap();
+        let refit = &s["refit"];
+        if !ranking.contains(&id) {
+            assert!(refit.is_null(), "{id}: {refit}");
+            continue;
+        }
+        assert!(
+            ["converged", "at_bound"].contains(&refit["status"].as_str().unwrap()),
+            "{id}: {refit}"
+        );
+        assert!(refit["iterations"].as_u64().is_some(), "{id}");
+        // The refit starts at the full estimate and does not raise the remaining OFV, which it
+        // starts from: OFV minus the subject's own contribution.
+        let delta = refit["delta_ofv"].as_f64().unwrap();
+        let after = refit["ofv"].as_f64().unwrap();
+        let before = ofv - s["ofv"].as_f64().unwrap();
+        assert!(delta <= 0.0, "{id}: {delta}");
+        // An objective at fixed parameters whose modes the engine re-solves: `POP_OFV`.
+        assert!(
+            AbsoluteTolerance::POP_OFV.accepts(after - delta, before),
+            "{id}: {after} - {delta} against {before}"
+        );
+        assert!(refit["cook_distance"].as_f64().unwrap() >= 0.0, "{id}");
+        let dfbeta = refit["dfbeta"].as_object().unwrap();
+        let parameters = answer["parameters"].as_object().unwrap();
+        assert_eq!(
+            dfbeta.keys().collect::<Vec<_>>(),
+            parameters.keys().collect::<Vec<_>>()
+        );
+    }
+    // Groups: a converged refit, a refit refused for the one subject it leaves (a status with null
+    // numbers, not an error of the command), and no refit for an empty group.
+    let first = &answer["groups"]["first_half"]["refit"];
+    assert!(
+        ["converged", "at_bound"].contains(&first["status"].as_str().unwrap()),
+        "{first}"
+    );
+    let one_left = &answer["groups"]["all_but_one"]["refit"];
+    assert_eq!(one_left["status"], "too_few_subjects", "{one_left}");
+    assert_eq!(one_left["iterations"], 0);
+    for key in ["dfbeta", "cook_distance", "delta_ofv", "ofv"] {
+        assert!(one_left[key].is_null(), "{key}: {one_left}");
+    }
+    assert!(answer["groups"]["empty"]["refit"].is_null());
+
+    // `refit_top` 0 and `refit_groups` false: the screen alone, the same screen to the bit.
+    let screen_only = ok(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fit_id, "groups": groups, "refit_top": 0, "refit_groups": false }),
+    );
+    assert_valid("pop.influence", &screen_only);
+    assert_eq!(screen_only["refit_ranking"], json!([]));
+    for (a, b) in subjects
+        .iter()
+        .zip(screen_only["subjects"].as_array().unwrap())
+    {
+        assert!(b["refit"].is_null());
+        same_bits(&a["screen"], &b["screen"], "screen with and without refits");
+    }
+    for name in ["first_half", "all_but_one", "empty"] {
+        assert!(screen_only["groups"][name]["refit"].is_null(), "{name}");
+    }
+
+    // 3.0 is the integer 3 (JSON Schema's `integer`): the same answer to the bit.
+    let as_float = ok(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": fit_id, "groups": groups, "refit_top": 3.0, "refit_groups": true }),
+    );
+    same_bits(&as_float, &answer, "refit_top 3.0 against the default");
+}
+
+#[test]
+fn pop_influence_caps_refit_top_at_the_number_of_subjects() {
+    let mut engine = engine_with(&theoph_csv());
+    let request = with(theoph_fo(), json!({ "worksheet": 1 }));
+    let answer = ok(
+        &mut engine,
+        "pop.influence",
+        with(request, json!({ "refit_top": u64::MAX })),
+    );
+    assert_valid("pop.influence", &answer);
+    assert_eq!(answer["refit_ranking"].as_array().unwrap().len(), 12);
+    for s in answer["subjects"].as_array().unwrap() {
+        assert!(!s["refit"].is_null(), "{}", s["id"]);
     }
 }

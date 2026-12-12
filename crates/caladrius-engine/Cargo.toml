@@ -17,5 +17,9 @@ serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 # Pinned: another version may round another way, and every digest would change.
 libm = "=0.2.16"
 
+[dev-dependencies]
+# The tolerances of the tests (`AGENTS.md` section 5: defined once in the testkit).
+caladrius-testkit = { path = "../caladrius-testkit" }
+
 [lints]
 workspace = true

@@ -1000,3 +1000,420 @@ fn the_hessian_does_not_use_the_bubble_start() {
     };
     assert_eq!(with_bubble, plain);
 }
+
+pub(super) fn mubble_cohort() -> PopRequest {
+    let times = vec![0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0];
+    let subject_y = |idx: usize, id: &str, cl: f64, v: f64, ka: f64| -> SubjectInput {
+        let dose = 320.0;
+        let out = caladrius_models::run(&caladrius_models::ModelInput {
+            model: ModelId::Oral1,
+            dose,
+            params: [
+                ("cl".to_string(), cl),
+                ("v".to_string(), v),
+                ("ka".to_string(), ka),
+            ]
+            .into_iter()
+            .collect(),
+            times: times.clone(),
+        })
+        .unwrap();
+        let y: Vec<Option<f64>> = out
+            .conc()
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let phase = ((idx * 17 + i * 31) % 19) as f64 - 9.0;
+                let rel = 1.0 + 0.008 * phase;
+                Some((c * rel + 0.04 * phase).max(0.05))
+            })
+            .collect();
+        SubjectInput {
+            id: id.to_string(),
+            dose,
+            time: times.clone(),
+            y,
+            duration: None,
+        }
+    };
+    PopRequest {
+        model: Some("pk1.oral_1".to_string()),
+        initial: [
+            ("cl".to_string(), 2.5),
+            ("v".to_string(), 32.0),
+            ("ka".to_string(), 1.4),
+        ]
+        .into_iter()
+        .collect(),
+        random_effects: Some(vec!["cl".into(), "v".into(), "ka".into()]),
+        omega: Some(vec![
+            vec![0.12, 0.0, 0.0],
+            vec![0.0, 0.09, 0.0],
+            vec![0.0, 0.0, 0.16],
+        ]),
+        omega_shape: Some("diagonal".to_string()),
+        error_model: Some("combined_sd".to_string()),
+        error_init: Some(vec![0.4, 0.08]),
+        subjects: Some(vec![
+            subject_y(0, "S1", 2.1, 29.0, 1.5),
+            subject_y(1, "S2", 2.4, 34.0, 1.2),
+            subject_y(2, "S3", 2.2, 27.0, 1.8),
+            subject_y(3, "S4", 2.6, 33.0, 1.1),
+            subject_y(4, "S5", 2.3, 36.0, 1.6),
+            subject_y(5, "S6", 1.9, 30.0, 1.3),
+            subject_y(6, "S7", 2.5, 31.0, 1.4),
+            // High-clearance outlier subject to test leave-one-out ranking.
+            subject_y(7, "S8", 5.8, 32.0, 1.5),
+        ]),
+        ..PopRequest::default()
+    }
+}
+
+/// The largest `|H_ab - sum_i H_i,ab| / sqrt(H_aa * H_bb)` of the outer Hessian at the estimate of
+/// `request`: the total-core matrix of `Problem::hessian_with_subjects` against the sum of its
+/// per-subject matrices, which is what ties the leverages of `pop.influence` to the fit.
+fn hessian_partition_gap(request: &PopRequest) -> f64 {
+    let setup = Setup::new(request).unwrap();
+    let layout = setup.layout();
+    let (_, phi, eval) = influence::resolve_point(&setup, &layout).unwrap();
+    let free: Vec<usize> = (0..layout.len())
+        .filter(|&j| !layout.on_bound(&phi, j))
+        .collect();
+    let (h, h_subjects) = outer::Problem {
+        setup: &setup,
+        layout: &layout,
+    }
+    .hessian_with_subjects(&phi, &free, &eval.warm(setup.random_effects.len()))
+    .unwrap();
+    let mut worst = 0.0_f64;
+    for a in 0..free.len() {
+        for b in 0..free.len() {
+            let sum: f64 = h_subjects.iter().map(|m| m.at(a, b)).sum();
+            let scale = (h.at(a, a) * h.at(b, b)).sqrt();
+            worst = worst.max((h.at(a, b) - sum).abs() / scale);
+        }
+    }
+    eprintln!("worst scaled gap between the total-core Hessian and the sum of the H_i: {worst:e}");
+    worst
+}
+
+#[test]
+fn mubble_influence_partitions_ofv_leverage_and_tracks_leave_one_out_refits() {
+    let request = mubble_cohort();
+    let groups = BTreeMap::from([
+        (
+            "site_a".to_string(),
+            vec!["S1".into(), "S2".into(), "S3".into()],
+        ),
+        (
+            "site_b".to_string(),
+            vec![
+                "S4".into(),
+                "S5".into(),
+                "S6".into(),
+                "S7".into(),
+                "S8".into(),
+            ],
+        ),
+        (
+            "everyone".to_string(),
+            (1..=8).map(|k| format!("S{k}")).collect(),
+        ),
+    ]);
+    let answer = influence(&InfluenceRequest {
+        request: request.clone(),
+        groups,
+    })
+    .unwrap();
+    assert_eq!(answer.status, "converged");
+    assert_eq!(answer.n_subjects, 8);
+    assert_eq!(answer.subjects.len(), 8);
+
+    // Exact additive OFV and trace identity for leverage.
+    let ofv_sum: f64 = answer.subjects.iter().map(|s| s.ofv).sum();
+    assert!((ofv_sum - answer.ofv).abs() < 1e-11);
+    let total_lev = answer.total_leverage.unwrap();
+    assert!((total_lev - answer.free_parameters as f64).abs() < 1e-8);
+
+    // The total-core Hessian is the sum of the subject Hessians, entry by entry (the leverages
+    // are traces against the inverse of that sum), under FOCEI and under FO.
+    let bound = caladrius_testkit::pop::POP_HESSIAN_PARTITION_SCALED;
+    let focei_gap = hessian_partition_gap(&request);
+    assert!(focei_gap <= bound, "FOCEI: {focei_gap:e} against {bound:e}");
+    let mut fo = request.clone();
+    fo.options.method = Some("fo".to_string());
+    let fo_gap = hessian_partition_gap(&fo);
+    assert!(fo_gap <= bound, "FO: {fo_gap:e} against {bound:e}");
+
+    // Disjoint group receipts partition both OFV and free parameter dimensions.
+    let ga = answer.groups.get("site_a").unwrap();
+    let gb = answer.groups.get("site_b").unwrap();
+    assert!((ga.ofv + gb.ofv - answer.ofv).abs() < 1e-11);
+    assert!((ga.ofv_share.unwrap() + gb.ofv_share.unwrap() - 1.0).abs() < 1e-11);
+    assert!((ga.leverage.unwrap() + gb.leverage.unwrap() - total_lev).abs() < 1e-8);
+    assert!((ga.dimension_share.unwrap() + gb.dimension_share.unwrap() - 1.0).abs() < 1e-8);
+    assert!(ga.screen.dfbeta.is_some() && gb.screen.dfbeta.is_some());
+    // A group of every fitted subject leaves nothing to downdate: its leverage is d, no shift.
+    let all = answer.groups.get("everyone").unwrap();
+    assert!((all.leverage.unwrap() - answer.free_parameters as f64).abs() < 1e-8);
+    assert!(all.screen.dfbeta.is_none());
+    assert!(all.screen.cook_distance.is_none());
+    assert!(all.screen.delta_ofv.is_none());
+
+    // Compare zero-refit Mubble DFBETA for `cl` against brute-force LOO refits.
+    let full_cl = *answer.parameters.get("cl").unwrap();
+    let mut mubble_cl = Vec::new();
+    let mut exact_cl = Vec::new();
+    for s in &answer.subjects {
+        let mut loo_req = request.clone();
+        loo_req.options.exclude_subjects = vec![s.id.clone()];
+        let loo_fit = run(&loo_req).unwrap();
+        let loo_cl = *loo_fit.estimate.unwrap().theta.get("cl").unwrap();
+        exact_cl.push((s.id.clone(), loo_cl - full_cl));
+        mubble_cl.push((
+            s.id.clone(),
+            *s.screen.dfbeta.as_ref().unwrap().get("cl").unwrap(),
+        ));
+    }
+    let top_mubble = mubble_cl
+        .iter()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .unwrap()
+        .0
+        .clone();
+    let top_exact = exact_cl
+        .iter()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(top_mubble, "S8");
+    assert_eq!(top_exact, "S8");
+
+    let mean_m = mubble_cl.iter().map(|(_, v)| *v).sum::<f64>() / 8.0;
+    let mean_e = exact_cl.iter().map(|(_, v)| *v).sum::<f64>() / 8.0;
+    let cov: f64 = mubble_cl
+        .iter()
+        .zip(&exact_cl)
+        .map(|((_, m), (_, e))| (m - mean_m) * (e - mean_e))
+        .sum();
+    let var_m: f64 = mubble_cl
+        .iter()
+        .map(|(_, m)| (m - mean_m) * (m - mean_m))
+        .sum();
+    let var_e: f64 = exact_cl
+        .iter()
+        .map(|(_, e)| (e - mean_e) * (e - mean_e))
+        .sum();
+    let corr = cov / (var_m * var_e).sqrt();
+    assert!(
+        corr > 0.90,
+        "expected high correlation with brute-force LOO refits, got {corr}"
+    );
+}
+
+#[test]
+fn mubble_influence_refuses_bad_groups_and_a_single_subject() {
+    let mut request = bolus_request();
+    request.options.evaluate_only = false;
+
+    let unknown = influence(&InfluenceRequest {
+        request: request.clone(),
+        groups: BTreeMap::from([("bad".to_string(), vec!["NO_SUCH".to_string()])]),
+    })
+    .unwrap_err();
+    assert_eq!(unknown.code, PopErrorCode::InvalidOption);
+    assert!(
+        unknown
+            .message
+            .starts_with("option `groups`: group `bad` names subject `NO_SUCH`")
+    );
+
+    let dup = influence(&InfluenceRequest {
+        request: request.clone(),
+        groups: BTreeMap::from([("dup".to_string(), vec!["S1".to_string(), "S1".to_string()])]),
+    })
+    .unwrap_err();
+    assert_eq!(dup.code, PopErrorCode::InvalidOption);
+    assert!(
+        dup.message
+            .starts_with("option `groups`: group `dup` lists subject `S1` more than once")
+    );
+
+    // One subject cannot be fitted, so it has no influence answer either.
+    let mut single = request;
+    single.subjects = Some(vec![single.subjects.unwrap().into_iter().next().unwrap()]);
+    let alone = influence(&InfluenceRequest {
+        request: single,
+        groups: BTreeMap::new(),
+    })
+    .unwrap_err();
+    assert_eq!(alone.code, PopErrorCode::TooFewSubjects);
+}
+
+#[test]
+fn mubble_influence_refuses_an_evaluation_at_the_starting_values() {
+    // `bolus_request` sets `evaluate_only`; the setup and the groups are valid, so only the flag
+    // can refuse it.
+    let request = bolus_request();
+    assert!(request.options.evaluate_only);
+    let error = influence(&InfluenceRequest {
+        request,
+        groups: BTreeMap::new(),
+    })
+    .unwrap_err();
+    assert_eq!(error.code, PopErrorCode::InvalidOption);
+    assert_eq!(error.code.id(), "invalid_option");
+    assert_eq!(
+        error.message,
+        "option `evaluate_only`: the influence diagnostics need a converged fit, not an evaluation at the starting values; leave `evaluate_only` out"
+    );
+}
+
+#[test]
+fn mubble_influence_refuses_every_status_but_converged_and_at_bound() {
+    // No request option caps the outer iterations (K_MAX is a constant), so no request reaches a
+    // non-converged status on demand: the mapping applied after `minimise` is tested directly.
+    use super::influence::require_converged;
+    use super::outer::Status;
+    assert!(require_converged(Status::Converged).is_ok());
+    assert!(require_converged(Status::AtBound).is_ok());
+    for (status, id) in [
+        (Status::MaxIterations, "max_iterations"),
+        (Status::NoDecrease, "no_decrease"),
+        (Status::Singular, "singular"),
+        (Status::NonFinite, "non_finite"),
+        (Status::InnerFailed, "inner_failed"),
+    ] {
+        let error = require_converged(status).unwrap_err();
+        assert_eq!(error.code, PopErrorCode::NotConverged);
+        assert_eq!(error.code.id(), "not_converged");
+        assert_eq!(
+            error.message,
+            format!(
+                "the influence diagnostics need a converged fit; the fit ended with status `{id}`; check the starting values, the model and the data, then run the fit again"
+            )
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("not_converged: {}", error.message)
+        );
+    }
+}
+
+/// Solves `a·x = b` by Gaussian elimination with partial pivoting (test only, independent of the
+/// Cholesky inverse the engine uses).
+fn gauss_solve(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
+    let n = b.len();
+    let mut m: Vec<Vec<f64>> = a
+        .iter()
+        .zip(b)
+        .map(|(row, &bi)| row.iter().copied().chain([bi]).collect())
+        .collect();
+    for col in 0..n {
+        let pivot = (col..n)
+            .max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))
+            .unwrap();
+        m.swap(col, pivot);
+        let pivot_row = m[col].clone();
+        for row in m.iter_mut().skip(col + 1) {
+            let f = row[col] / pivot_row[col];
+            for (x, p) in row.iter_mut().zip(&pivot_row).skip(col) {
+                *x -= f * p;
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for r in (0..n).rev() {
+        let tail: f64 = (r + 1..n).map(|c| m[r][c] * x[c]).sum();
+        x[r] = (m[r][n] - tail) / m[r][r];
+    }
+    x
+}
+
+#[test]
+fn mubble_influence_cook_distance_matches_an_independent_recomputation() {
+    use super::influence::resolve_point;
+    use super::outer::Problem;
+
+    let request = mubble_cohort();
+    let answer = influence(&InfluenceRequest {
+        request: request.clone(),
+        groups: BTreeMap::new(),
+    })
+    .unwrap();
+
+    // The same fit again, then the pieces of the downdate rebuilt in the test.
+    let setup = Setup::new(&request).unwrap();
+    let layout = setup.layout();
+    let (status, phi, eval) = resolve_point(&setup, &layout).unwrap();
+    assert_eq!(status, answer.status);
+    let names = layout.user_names(&setup.random_effects, error_keys(setup.error_model));
+    let values = layout.user_values(&layout.params(&phi));
+    for (name, value) in names.iter().zip(&values) {
+        assert_eq!(answer.parameters.get(name), Some(value), "{name}");
+    }
+    let problem = Problem {
+        setup: &setup,
+        layout: &layout,
+    };
+    let free: Vec<usize> = (0..layout.len())
+        .filter(|&j| !layout.on_bound(&phi, j))
+        .collect();
+    let d = free.len();
+    assert_eq!(d, answer.free_parameters);
+    let grad = problem.gradient(&phi, &eval).unwrap();
+    let (h, h_subjects) = problem
+        .hessian_with_subjects(&phi, &free, &eval.warm(setup.random_effects.len()))
+        .unwrap();
+    let dense = |m: &crate::linalg::Mat| -> Vec<Vec<f64>> {
+        (0..d)
+            .map(|i| (0..d).map(|j| m.at(i, j)).collect())
+            .collect()
+    };
+    let h = dense(&h);
+
+    // Subject S8 (index 7), the outlier: δ solves (H − H_8)·δ = −(g − g_8).
+    let k = 7;
+    let s8 = &answer.subjects[k];
+    assert_eq!(s8.id, "S8");
+    assert!(!s8.screen.regularized);
+    let h8 = dense(&h_subjects[k]);
+    let h_minus: Vec<Vec<f64>> = (0..d)
+        .map(|i| (0..d).map(|j| h[i][j] - h8[i][j]).collect())
+        .collect();
+    let g_minus: Vec<f64> = free
+        .iter()
+        .map(|&j| -(grad.total[j] - grad.per_subject[k][j]))
+        .collect();
+    let delta = gauss_solve(&h_minus, &g_minus);
+
+    // Cook's distance from its definition: δᵀ·Cov⁻¹·δ / d with Cov = 2·H⁻¹. Cov⁻¹ is obtained by
+    // inverting Cov column by column, not by halving H.
+    let h_inv_cols: Vec<Vec<f64>> = (0..d)
+        .map(|c| {
+            gauss_solve(
+                &h,
+                &(0..d)
+                    .map(|r| f64::from(u8::from(r == c)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let cov: Vec<Vec<f64>> = (0..d)
+        .map(|i| (0..d).map(|j| 2.0 * h_inv_cols[j][i]).collect())
+        .collect();
+    let cov_inv_delta = gauss_solve(&cov, &delta);
+    let cook: f64 = delta
+        .iter()
+        .zip(&cov_inv_delta)
+        .map(|(a, b)| a * b)
+        .sum::<f64>()
+        / d as f64;
+    let got = s8.screen.cook_distance.unwrap();
+    assert!(cook > 0.0);
+    assert!(
+        (got - cook).abs() <= 1e-9 * cook,
+        "cook_distance {got} against the recomputation {cook}"
+    );
+}
