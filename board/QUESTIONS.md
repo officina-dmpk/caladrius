@@ -371,3 +371,19 @@ T-174 (verdict (a), reviewed): on the 200 sealed replicates of `accurate`, an in
 
 After the demo of 2026-11-16, the orchestrator proposed a cleanup: (1) the board (RESUME rewritten, obsolete messages archived) and (2) deletions: the worktrees `demo-engine`, `demo-popui` and `demo-ui` with their branches `demo/pop-fit`, `demo/pop-ui` and `demo/ui-quick` (all three are ancestors of `demo/egui-pop`, nothing is lost), the build directories (`target/`) of the worktrees kept, the two demo Linux archives and the demo logs under `C:\Users\abdou\caladrius-iter3\`, and the ignored caches of `..\agent` (`torchinductor_abdou/`, `unsloth_compiled_cache/`, `huggingface_abdou/`).
 - **Answer (Abdou, 2026-11-16, in chat):** yes to (1) and (2). Pushes, the merge of T-189 into `main`, the `iter2/*` branches and the old questions stay open.
+
+## Q-033 (2026-12-12, orchestrator): PR #25, the Bubble warm start moves the printed standard errors by up to 0.23 %
+
+PR #25 starts each inner problem from a first-order prediction of how its mode moves, instead of from the last mode (`specs/population.md`, POP-INN-02). On 24 complete FOCEI fits (sealed replicates 1 to 12 of `limits` and `accurate`), measured on one machine against `main` at `f3e29e1`:
+- the time falls from 41.0 s to 35.4 s;
+- status and iteration counts are identical on all 24;
+- estimates move by at most 8.8e-7 relative (`accurate#2`, ξ a) and the OFV by at most 4.3e-11;
+- the printed (sandwich) standard errors move by up to 0.23 % relative (`limits#1`, ξ a).
+
+The outer Hessian R keeps the plain warm start, so R is the same function of φ and of the warm start as on `main`. The first version of the PR moved the SEs by up to 0.43 %. Measured by kind on the same 24 fits, the remaining drift is in R: the `r` SEs move by up to 0.115 % (`limits#1`, ξ a), the `s` SEs by at most 6.4e-7, and the sandwich R⁻¹·S·R⁻¹ roughly doubles the `r` drift. R is evaluated at an estimate that differs by up to 8.8e-7 and at inner modes that differ inside their tolerance, and its second differences amplify that. So neither set of SEs is "the right one": the finite differences of R do not meet the noise condition of POP-COV-02. The engine already asserts a population SE tolerance, `Tolerance::POP_SE` = 1e-4 (`caladrius-testkit`, T-188, Q-026), and 0.23 % is 23 times that. The exact SE oracle (`oracle_pop_review`) cannot see the change: its cases use `identity_linear`, where the predicted start falls back to the plain one.
+- Option (a): accept the drift as a method difference in `specs/differences.md` and keep the speed-up. This is not a tolerance to widen (`AGENTS.md` section 5).
+- Option (b): make the covariance step meet POP-COV-02, with tighter inner solves for the difference quotients of R and S, so that the SEs no longer depend on the start. About one engine card. It touches `main` as much as this PR, and the 0.115 % says `main`'s SEs are that noisy too.
+- Option (c): drop the predicted start until (b) is done.
+- Decision meanwhile: the PR keeps the plain start for R only, the drift is recorded, and nothing merges before the answer. Recommendation: (b), then merge this PR on top of it.
+- **Answer (Abdou, 2026-12-12): option (b), then merge.**
+- **Done (orchestrator, 2026-12-12).** PR #27 fixed the covariance R. The drift was rounding divided by k² in the ξ second difference; tighter inner solves would not have helped. Each R entry in a ξ row is now recomputed with a relative step of 1e-2·|ξ| and Richardson extrapolation. The stop is unchanged bit for bit. PR #25 was rebased on it and the same 24 fits measured again: status and iterations identical, estimates within 8.8e-7, OFV within 4.3e-11, and every SE kind within 8.5e-7 relative, below `POP_SE`.
