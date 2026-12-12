@@ -13,10 +13,12 @@
 
 mod checks;
 mod covariance;
+mod curvature;
 mod data;
 mod dense;
 mod diagnostics;
 mod evaluation;
+mod influence;
 mod inner;
 #[cfg(test)]
 mod measure;
@@ -26,6 +28,8 @@ mod start;
 mod structure;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_influence;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -44,6 +48,10 @@ use phi::{Holds, Layout, Params};
 use structure::{Structure, SubjectModel};
 
 pub use covariance::{CovarianceBlock, Kind as CovarianceKind};
+pub use influence::{
+    DEFAULT_REFIT_TOP, GroupReceipt, InfluenceAnswer, InfluenceRequest, LeaveOutRefit,
+    OneStepScreen, RefitPlan, SubjectInfluence, influence, influence_with,
+};
 
 // ---------------------------------------------------------------- the request
 
@@ -410,6 +418,8 @@ pub enum PopErrorCode {
     TooFewSubjects,
     TooFewObservations,
     InnerFailed,
+    /// The influence diagnostics were asked of a fit that did not converge.
+    NotConverged,
 }
 
 impl PopErrorCode {
@@ -423,6 +433,7 @@ impl PopErrorCode {
             PopErrorCode::TooFewSubjects => "too_few_subjects",
             PopErrorCode::TooFewObservations => "too_few_observations",
             PopErrorCode::InnerFailed => "inner_failed",
+            PopErrorCode::NotConverged => "not_converged",
         }
     }
 }
@@ -454,6 +465,16 @@ fn invalid_plain(message: String) -> PopError {
     PopError {
         code: PopErrorCode::InvalidOption,
         message,
+    }
+}
+
+/// The influence diagnostics need a converged fit; `status` is the id of the status it ended with.
+pub(crate) fn not_converged(status: &str) -> PopError {
+    PopError {
+        code: PopErrorCode::NotConverged,
+        message: format!(
+            "the influence diagnostics need a converged fit; the fit ended with status `{status}`; check the starting values, the model and the data, then run the fit again"
+        ),
     }
 }
 
@@ -552,7 +573,9 @@ pub(crate) fn fit_failing_final(
     Setup::new(request)?.fit(&|_| false, fail_final)
 }
 
-/// Everything the evaluation and the fit need, checked.
+/// Everything the evaluation and the fit need, checked. `Clone` for the leave-out refits of
+/// `pop.influence`, which fit the same setup on fewer subjects (POP-INF-12).
+#[derive(Clone)]
 pub(crate) struct Setup {
     pub(crate) method: Method,
     pub(crate) convention: OfvConvention,
@@ -1152,7 +1175,7 @@ fn bounds_of(
 }
 
 impl Setup {
-    fn new(request: &PopRequest) -> Result<Self, PopError> {
+    pub(crate) fn new(request: &PopRequest) -> Result<Self, PopError> {
         let fit = !request.options.evaluate_only;
         let method = method_of(request.options.method.as_deref())?;
         let convention = convention_of(request.options.ofv_convention.as_deref())?;
@@ -1373,7 +1396,7 @@ impl Setup {
     }
 
     /// The free coordinates of φ and their bounds.
-    fn layout(&self) -> Layout {
+    pub(crate) fn layout(&self) -> Layout {
         let with_random_effect: Vec<String> = match self.structure {
             Structure::Catalogue(_) => self.random_effects.clone(),
             Structure::IdentityLinear { .. } => Vec::new(),
@@ -1392,10 +1415,20 @@ impl Setup {
         )
     }
 
+    /// Contribution of `core` and `n_obs` observations under [`Self::convention`].
+    pub(crate) fn ofv_of(&self, n_obs: usize, core: f64) -> f64 {
+        if n_obs == 0 {
+            return 0.0;
+        }
+        match self.convention {
+            OfvConvention::Full => n_obs as f64 * libm::log(std::f64::consts::TAU) + core,
+            OfvConvention::No2Pi => core,
+        }
+    }
+
     /// The answers of the subjects and the total OFV, in the convention of the answer, the
     /// per-subject values summed in dataset order, with the diagnostics of POP-DIA-01 at `p`.
     fn subject_answers(&self, p: &Params, evaluation: &Evaluation) -> (Vec<SubjectAnswer>, f64) {
-        let ln_2pi = libm::log(std::f64::consts::TAU);
         let mut total = 0.0;
         let mut out = Vec::with_capacity(self.subjects.len());
         for (s, v) in self.subjects.iter().zip(&evaluation.subjects) {
@@ -1416,10 +1449,7 @@ impl Setup {
                 });
                 continue;
             }
-            let ofv = match self.convention {
-                OfvConvention::Full => n as f64 * ln_2pi + v.core,
-                OfvConvention::No2Pi => v.core,
-            };
+            let ofv = self.ofv_of(n, v.core);
             total += ofv;
             let d = diagnostics::subject_diagnostics(self.method, self.error_model, &p.xi, s, v);
             out.push(SubjectAnswer {

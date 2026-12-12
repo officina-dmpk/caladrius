@@ -18,7 +18,7 @@ use crate::ErrorModel;
 use crate::engine::{LAMBDA_FACTOR, LAMBDA_MAX, LAMBDA_START, MIN_STEP, damped};
 use crate::linalg::{Mat, least_squares};
 
-use super::dense::{cholesky, solve};
+use super::dense::{cholesky, lower_inverse, solve};
 use super::structure::{Evaluation, SubjectModel};
 
 /// ε_in: the default ε of FIT-ML-08, on the decrement in the convention of H37.
@@ -85,6 +85,70 @@ pub(crate) struct Point {
     delta: Vec<f64>,
     /// Δ = g·δ.
     pub decrement: f64,
+    /// ½∇²h from the last Newton step of the polish, used only for the Bubble warm start
+    /// ([`Point::posterior_covariance`]). It is computed by `newton_point` at the point *before*
+    /// that step and attached to the point after it, so it lags one Newton step behind this
+    /// point. Recomputing it here would cost 2q more evaluations of the subject's model per
+    /// subject and per outer evaluation, the very cost the warm start saves; the lag is
+    /// acceptable for a warm start only: the matrix chooses where the next inner problem starts,
+    /// which is then solved to the same ε. `None` when the polish took no step.
+    obs_hess: Option<Mat>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the number of points η at which an inner problem evaluated its subject's model
+    /// on this thread, the cost the Bubble warm start is meant to lower.
+    pub(crate) static POINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn invert_spd(m: &Mat) -> Option<Mat> {
+    let q = m.rows();
+    let factor = cholesky(m)?;
+    let l_inv = lower_inverse(&factor);
+    let mut inv = Mat::zeros(q, q);
+    for i in 0..q {
+        for j in 0..=i {
+            let mut s = 0.0;
+            for k in i..q {
+                s += l_inv.at(k, i) * l_inv.at(k, j);
+            }
+            inv.set(i, j, s);
+            inv.set(j, i, s);
+        }
+    }
+    Some(inv)
+}
+
+impl Point {
+    /// Approximate posterior covariance P_i = (F_i + Ω⁻¹)⁻¹ at the mode, for the Bubble warm
+    /// start only. Uses the observed Hessian of the last Newton step of the polish when there is
+    /// one and it is SPD (one step behind the mode, see `obs_hess`), otherwise (𝒥ᵀ𝒥)⁻¹ of the
+    /// scoring at the mode (𝒥 includes the rows of the prior, so this is F_i + Ω⁻¹ in its
+    /// expected-information form).
+    pub(crate) fn posterior_covariance(&self) -> Option<Mat> {
+        let q = self.eta.len();
+        if q == 0 {
+            return Some(Mat::zeros(0, 0));
+        }
+        if let Some(obs) = &self.obs_hess
+            && let Some(cov) = invert_spd(obs)
+        {
+            return Some(cov);
+        }
+        let mut ata = Mat::zeros(q, q);
+        for r in 0..q {
+            for c in 0..=r {
+                let mut s = 0.0;
+                for row in 0..self.a.rows() {
+                    s += self.a.at(row, r) * self.a.at(row, c);
+                }
+                ata.set(r, c, s);
+                ata.set(c, r, s);
+            }
+        }
+        invert_spd(&ata)
+    }
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -119,6 +183,8 @@ impl InnerProblem<'_> {
 
     /// The point η, or `None` when the model or σ is not usable there (a rejected trial).
     pub fn point(&self, eta: Vec<f64>) -> Option<Point> {
+        #[cfg(test)]
+        POINTS.with(|n| n.set(n.get() + 1));
         let ev = self.model.evaluate(&eta)?;
         let n = self.y.len();
         let q = self.q();
@@ -213,6 +279,7 @@ impl InnerProblem<'_> {
             g,
             delta,
             decrement,
+            obs_hess: None,
         })
     }
 
@@ -269,12 +336,18 @@ impl InnerProblem<'_> {
         (polished.decrement <= self.eps).then_some(polished)
     }
 
-    /// The conditional mode, from the warm start then down the ladder (POP-INN-02 requirement 3).
-    pub fn solve(&self, warm: &[f64]) -> Option<Point> {
+    /// The conditional mode, from the warm start (and an optional unshifted fallback) then down
+    /// the ladder (POP-INN-02 requirement 3).
+    pub fn solve(&self, warm: &[f64], fallback: Option<&[f64]>) -> Option<Point> {
         let q = self.q();
         let zero = vec![0.0; q];
         let mut starts: Vec<Vec<f64>> = vec![warm.to_vec()];
-        if warm != zero.as_slice() {
+        if let Some(fb) = fallback
+            && fb != warm
+        {
+            starts.push(fb.to_vec());
+        }
+        if warm != zero.as_slice() && fallback != Some(zero.as_slice()) {
             starts.push(zero.clone());
         }
         for k in 0..q {
@@ -340,6 +413,14 @@ impl InnerProblem<'_> {
         if s.iter().any(|x| !x.is_finite()) {
             return None;
         }
-        self.point(Self::moved(&current.eta, &s, 1.0))
+        let mut obs = Mat::zeros(q, q);
+        for a in 0..q {
+            for b in 0..q {
+                obs.set(a, b, 0.5 * sym.at(a, b));
+            }
+        }
+        let mut pt = self.point(Self::moved(&current.eta, &s, 1.0))?;
+        pt.obs_hess = Some(obs);
+        Some(pt)
     }
 }

@@ -68,11 +68,13 @@ pub use pk3::{
     load_pk3_errors, load_pk3_md_case, pk3_dir,
 };
 pub use pop::{
-    POP_FORMS, POP_SEALED_DESIGNS, PopControl, PopErrorCase, PopExactCase, PopExpectedError,
-    PopFitBasis, PopFitCase, PopFitDesign, PopFitExpected, PopFitStart, PopModel, PopOfvCase,
-    PopSealed, PopSubject, list_pop_exact_cases, list_pop_fit_cases, list_pop_ofv_cases,
-    load_pop_errors, load_pop_exact_case, load_pop_fit_case, load_pop_ofv_case, load_pop_sealed,
-    load_pop_sealed_replicate, pop_data_dir, pop_dir, sha256_hex, verify_pop_sealed,
+    POP_FORMS, POP_INFLUENCE_FO_DIAGONAL, POP_INFLUENCE_FOCEI_BLOCK, POP_INFLUENCE_FOCEI_DIAGONAL,
+    POP_SEALED_DESIGNS, PopControl, PopErrorCase, PopExactCase, PopExpectedError, PopFitBasis,
+    PopFitCase, PopFitDesign, PopFitExpected, PopFitStart, PopInfluenceBounds,
+    PopInfluenceFamilies, PopModel, PopOfvCase, PopSealed, PopSubject, list_pop_exact_cases,
+    list_pop_fit_cases, list_pop_ofv_cases, load_pop_errors, load_pop_exact_case,
+    load_pop_fit_case, load_pop_ofv_case, load_pop_sealed, load_pop_sealed_replicate, pop_data_dir,
+    pop_dir, sha256_hex, verify_pop_sealed,
 };
 pub use step3::{
     FitCase, FitCaseOptions, GaussNewtonStep, ModelCase, Observations, list_fit_cases,

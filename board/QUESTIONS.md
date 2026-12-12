@@ -371,3 +371,41 @@ T-174 (verdict (a), reviewed): on the 200 sealed replicates of `accurate`, an in
 
 After the demo of 2026-11-16, the orchestrator proposed a cleanup: (1) the board (RESUME rewritten, obsolete messages archived) and (2) deletions: the worktrees `demo-engine`, `demo-popui` and `demo-ui` with their branches `demo/pop-fit`, `demo/pop-ui` and `demo/ui-quick` (all three are ancestors of `demo/egui-pop`, nothing is lost), the build directories (`target/`) of the worktrees kept, the two demo Linux archives and the demo logs under `C:\Users\abdou\caladrius-iter3\`, and the ignored caches of `..\agent` (`torchinductor_abdou/`, `unsloth_compiled_cache/`, `huggingface_abdou/`).
 - **Answer (Abdou, 2026-11-16, in chat):** yes to (1) and (2). Pushes, the merge of T-189 into `main`, the `iter2/*` branches and the old questions stay open.
+
+## Q-033 (2026-12-12, orchestrator): PR #25, the Bubble warm start moves the printed standard errors by up to 0.23 %
+
+PR #25 starts each inner problem from a first-order prediction of how its mode moves, instead of from the last mode (`specs/population.md`, POP-INN-02). On 24 complete FOCEI fits (sealed replicates 1 to 12 of `limits` and `accurate`), measured on one machine against `main` at `f3e29e1`:
+- the time falls from 41.0 s to 35.4 s;
+- status and iteration counts are identical on all 24;
+- estimates move by at most 8.8e-7 relative (`accurate#2`, ξ a) and the OFV by at most 4.3e-11;
+- the printed (sandwich) standard errors move by up to 0.23 % relative (`limits#1`, ξ a).
+
+The outer Hessian R keeps the plain warm start, so R is the same function of φ and of the warm start as on `main`. The first version of the PR moved the SEs by up to 0.43 %. Measured by kind on the same 24 fits, the remaining drift is in R: the `r` SEs move by up to 0.115 % (`limits#1`, ξ a), the `s` SEs by at most 6.4e-7, and the sandwich R⁻¹·S·R⁻¹ roughly doubles the `r` drift. R is evaluated at an estimate that differs by up to 8.8e-7 and at inner modes that differ inside their tolerance, and its second differences amplify that. So neither set of SEs is "the right one": the finite differences of R do not meet the noise condition of POP-COV-02. The engine already asserts a population SE tolerance, `Tolerance::POP_SE` = 1e-4 (`caladrius-testkit`, T-188, Q-026), and 0.23 % is 23 times that. The exact SE oracle (`oracle_pop_review`) cannot see the change: its cases use `identity_linear`, where the predicted start falls back to the plain one.
+- Option (a): accept the drift as a method difference in `specs/differences.md` and keep the speed-up. This is not a tolerance to widen (`AGENTS.md` section 5).
+- Option (b): make the covariance step meet POP-COV-02, with tighter inner solves for the difference quotients of R and S, so that the SEs no longer depend on the start. About one engine card. It touches `main` as much as this PR, and the 0.115 % says `main`'s SEs are that noisy too.
+- Option (c): drop the predicted start until (b) is done.
+- Decision meanwhile: the PR keeps the plain start for R only, the drift is recorded, and nothing merges before the answer. Recommendation: (b), then merge this PR on top of it.
+- **Answer (Abdou, 2026-12-12): option (b), then merge.**
+- **Done (orchestrator, 2026-12-12).** PR #27 fixed the covariance R. The drift was rounding divided by k² in the ξ second difference; tighter inner solves would not have helped. Each R entry in a ξ row is now recomputed with a relative step of 1e-2·|ξ| and Richardson extrapolation. The stop is unchanged bit for bit. PR #25 was rebased on it and the same 24 fits measured again: status and iterations identical, estimates within 8.8e-7, OFV within 4.3e-11, and every SE kind within 8.5e-7 relative, below `POP_SE`.
+
+## Q-034 (2026-12-12, orchestrator): PR #26, the one-step leave-one-out is wrong for the most influential subject
+
+`pop.influence` (PR #26) estimates each subject's leave-one-out effect by one Newton step from the full fit (POP-INF-04). The oracle role compared it with refits without each subject. There were 23 refits (8 FOCEI and 8 FO on one 8-subject cohort, 7 FOCEI on a 7-subject cohort with a block Ω), all converged; see `crates/caladrius-fit/src/pop/tests_influence.rs` and `specs/population.md` POP-INF-11. The refits use the engine's own fit, so this is a measurement, not an oracle. The error is |one-step − real| / max(|real|, SE).
+- **Ordinary subjects:** median errors of 1 % to 7 % of max(|real|, SE) per parameter family. Measured against the real shift alone, the medians are 11 % to 18 % on θ, 17 % to 30 % on Ω and 9 % to 130 % on ξ.
+- **The most influential subject is wrong by large factors.**
+  - On θ: −2.37 against a real −0.30 for S8's cl, a worst error of 6.5 on the 8-subject cohort and 15.7 on the block cohort.
+  - On the block cohort, B7's ω_v shift is +275 against a real −0.031, and the shift of ω_cl has the wrong sign.
+  - Cook's distance is overestimated up to 87× and 542×.
+  - On the 8-subject cohort, the one-step top subject by Cook's distance is not the top subject of the refits. Part of this is the measure: the refit of S3 sends ω_ka to 0, which is a shift of −8.8 in the log scale where the real Cook's distance is computed. The one-step does predict the shift on the user scale (−7.9e-3 against −9.5e-3).
+- **What is exact and good:** the OFV partition, the leverage tr(H⁻¹Hᵢ) and the group receipts.
+
+The tests now hold bounds at about 1.5× these measurements (`caladrius-testkit`, `PopInfluenceBounds`). They are a snapshot of the engine's error, not accuracy claims. The worst-case bounds assert little; the median and ranking checks carry the test. Per `AGENTS.md` section 5 they wait on this answer.
+
+- **Option (a):** ship the exact part only (the partition, leverage and receipts). Drop `dfbeta`, `cook_distance` and `predicted_delta_ofv` until a better method exists.
+- **Option (b):** keep the one-step values as a screen only. Rename them (`dfbeta_one_step`…), and add real refits for the top k subjects by leverage or score norm. Refits are what an open tool such as PsN `cdd` does (S-90).
+- **Option (c):** a guarded one-step. Re-solve the modes at φ̂+δ, take a second step, and flag a subject when a variance would cross its bound or H−Hᵢ is nearly singular. More engine work, and still not a refit.
+
+Decision meanwhile: the PR keeps the three fields, documented as approximate with these measurements, and nothing merges before the answer. Recommendation: (b), with (a) as the minimal safe merge.
+- **Answer (Abdou, 2026-12-12): option (b).**
+- **Done (orchestrator, 2026-12-12), in PR #26 before merging.** The three one-step values move under a `screen` object (`screen.dfbeta`, `screen.cook_distance`, `screen.delta_ofv`, `screen.regularized`) and each subject and group gains a `refit` block from a real refit without it. The refitted subjects are the top `refit_top` (default 3) by the screen's `delta_ofv`, most negative first, because that statistic found the real top subject on all three measured cohorts and Cook's distance did not. Every group is refitted unless `refit_groups` is false (POP-INF-12). The refit blocks are tested against independent fits through `exclude_subjects`.
+- **Decision taken meanwhile (orchestrator, not asked before use as section 5 requires; reversible by Abdou):** four test-only bounds for refits where a variance collapses to about 1e-10 (`POP_REFIT_COLLAPSE_PHI_SHIFT` = 5, `POP_REFIT_COLLAPSED_VARIANCE` = 1e-6, `POP_REFIT_COLLAPSED_GAP` = 1e-9, `POP_REFIT_COLLAPSED_COOK_REL` = 2e-3, in `caladrius-testkit`, with their measurements). There, `FIT_PARAMETERS` cannot hold on a parameter near 0, while the OFV still agrees to 1.4e-12. They compare the engine with itself and are not accuracy claims. Same status for a fifth bound, `POP_HESSIAN_PARTITION_SCALED` = 1e-7. It is the entrywise gap between the total-core H and Σ_i H_i on the √(H_aa·H_bb) scale; the measured gap is 5.1e-9 to 5.5e-9.
