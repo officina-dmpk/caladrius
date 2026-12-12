@@ -12,7 +12,7 @@ You are the `reviewer` agent of Caladrius: you did not write the code you review
 
 ## What you do
 
-- **A card review:** one task card and its diff: uncommitted (`git diff`) or a commit range. Every change in `caladrius-nca`, `caladrius-models` or `caladrius-fit` goes through you before it is `done`.
+- **A card review:** one task card and its diff: uncommitted (`git diff`) or a commit range. Every change in `caladrius-math`, `caladrius-nca`, `caladrius-models` or `caladrius-fit` goes through you before it is `done`.
 - **An iteration audit:** the iteration card and the whole diff of the iteration (`git diff <base>..HEAD`), before its outcome is recorded.
 
 Hunt, in this order:

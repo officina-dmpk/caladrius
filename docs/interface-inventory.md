@@ -123,8 +123,8 @@ because they pass typed Rust values, not JSON.
   parse.
 - `nca.rs` 957: the λz line is drawn from `(intercept - lambda_z * t).exp()` over 60 steps, with the
   standard `exp`, in the UI. It is the only curve the UI computes itself; the engine does not return it.
-- `fmt.rs`: number display (section 2). It uses the standard `log10` and `floor`, not the `libm` the engine
-  uses (the UI crate opts out of `libm`), so the last digit of a display could in principle differ between
+- `fmt.rs`: number display (section 2). It uses the standard `log10` and `floor`, not the `caladrius-math` the engine
+  uses (the UI crate opts out of `caladrius-math`), so the last digit of a display could in principle differ between
   platforms. No test covers this.
 
 ## 2. Shell, top bar, status bar, welcome, and the shared files

@@ -116,7 +116,7 @@ margin of caution, not that the fit statistics were verified by hand (`specs/fit
   the linter in the four numerical crates (`caladrius-nca`, `-models`, `-fit`, `-project`, library
   targets, test code excepted) by a clippy step of `cargo xtask lint` (`xtask/src/lint/indexing.rs`),
   and checked in review in the other crates.
-- **Review.** Every change in `caladrius-nca`, `caladrius-models` or `caladrius-fit` goes through a
+- **Review.** Every change in `caladrius-math`, `caladrius-nca`, `caladrius-models` or `caladrius-fit` goes through a
   reviewer that did not write it, and whoever writes an oracle test does not write the code under
   test (`AGENTS.md` section 8).
 - **CI.** `.github/workflows/ci.yml` runs `cargo fmt --all --check`,

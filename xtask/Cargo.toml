@@ -18,7 +18,7 @@ caladrius-engine = { path = "../crates/caladrius-engine" }
 caladrius-digest = { path = "../crates/caladrius-digest" }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 # The same pure Rust exp and log as the engine, for the formulas the conformance table re-checks.
-libm = "=0.2.16"
+caladrius-math = { path = "../crates/caladrius-math" }
 toml = { version = "1.1.7", default-features = false, features = ["std", "serde", "parse"] }
 
 [lints]

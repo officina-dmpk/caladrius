@@ -15,7 +15,7 @@ whether it obtains the same seals and the same project.
 ### 1. The same digits on four kinds of machine
 
 For one version of Caladrius, built with the Rust compiler pinned in `rust-toolchain.toml` (1.99.1) and
-the maths library pinned in the manifests (`libm` 0.2.16), the engine returns the same answer, every digit
+the maths library of the workspace (`caladrius-math`, a copy of `libm` 0.2.16 tested bit for bit against it), the engine returns the same answer, every digit
 of every number, on:
 
 - Linux, x86-64;
@@ -148,7 +148,7 @@ or a validated audit trail.
   workload has no negative zero, so the digest cannot see it.
 - **Very large options.** `usize` is 32 bits in WebAssembly: an option above 4 294 967 295
   (`max_iterations`, `n_curve`, `min_points`) is refused there with another message.
-- **Another compiler or library version.** The promise is for the pinned ones. A new `libm` can round a
+- **Another compiler or library version.** The promise is for the pinned ones. A change in `caladrius-math` (or a new `libm` copied into it) can round a
   function another way and changes the digest, so it is upgraded on purpose, with `docs/conformance.md`
   regenerated. When the engine that replays is not the one that sealed, the report says both versions and
   the replay can say "does not reproduce" at the first step whose numbers moved.

@@ -69,6 +69,7 @@ impl fmt::Display for Layer {
 
 /// The layer table: every workspace crate is registered here, in the same commit that creates it.
 pub const LAYER_TABLE: &[(&str, Layer)] = &[
+    ("caladrius-math", Layer::L0),
     ("caladrius-nca", Layer::L0),
     ("caladrius-models", Layer::L0),
     ("caladrius-fit", Layer::L0),
@@ -362,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_registers_each_crate_once_and_six_crates_compile_to_wasm() {
+    fn the_table_registers_each_crate_once_and_seven_crates_compile_to_wasm() {
         let mut names: Vec<&str> = LAYER_TABLE.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
@@ -371,7 +372,7 @@ mod tests {
             .iter()
             .filter(|(_, layer)| layer.compiles_to_wasm())
             .count();
-        assert_eq!(wasm, 6);
+        assert_eq!(wasm, 7);
     }
 
     #[test]

@@ -140,7 +140,7 @@ pub(crate) fn two_stage(
                     ),
                 ));
             }
-            libm::exp(column.iter().map(|x| libm::log(*x)).sum::<f64>() / n2)
+            caladrius_math::exp(column.iter().map(|x| caladrius_math::log(*x)).sum::<f64>() / n2)
         } else {
             column.iter().sum::<f64>() / n2
         };
@@ -157,7 +157,7 @@ pub(crate) fn two_stage(
                     names
                         .iter()
                         .position(|n| n == re)
-                        .map_or(f64::NAN, |j| libm::log(at(r, j)))
+                        .map_or(f64::NAN, |j| caladrius_math::log(at(r, j)))
                 })
                 .collect()
         })

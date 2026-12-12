@@ -102,7 +102,7 @@ fn nice_ticks(lo: f64, hi: f64) -> (Vec<f64>, f64) {
         return (vec![lo], 1.0);
     }
     let raw = span / 5.0;
-    let power = pow10(libm::log10(raw).floor() as i32);
+    let power = pow10(caladrius_math::log10(raw).floor() as i32);
     let step = [1.0, 2.0, 5.0, 10.0]
         .iter()
         .map(|m| m * power)
@@ -129,7 +129,7 @@ fn tick_label(v: f64, step: f64) -> String {
     if v.abs() >= 1e6 || v.abs() < 1e-4 {
         return format!("{v:e}");
     }
-    let decimals = (-libm::log10(step).floor()).clamp(0.0, 8.0) as usize;
+    let decimals = (-caladrius_math::log10(step).floor()).clamp(0.0, 8.0) as usize;
     format!("{v:.decimals$}")
 }
 
@@ -144,7 +144,7 @@ fn decade_label(k: i32) -> String {
 
 /// 10^k, the double nearest to it, for any `k` (zero or infinity beyond about 300 decades): the text
 /// `1e{k}` read by the standard library's parser, which rounds correctly and the same on every
-/// machine. A power function does not give that for every `k` (`libm::pow(10, -5)` is one bit away
+/// machine. A power function does not give that for every `k` (`caladrius_math::pow(10, -5)` is one bit away
 /// from 1e-5, and a platform's `powf` may be too), nor does a loop of products beyond 10^22.
 fn pow10(k: i32) -> f64 {
     format!("1e{}", k.clamp(-400, 400))
@@ -167,7 +167,7 @@ impl Scale {
     /// The position of a data value, `None` when a log axis cannot show it.
     fn value(&self, v: f64) -> Option<f64> {
         if self.log {
-            (v > 0.0 && v.is_finite()).then(|| libm::log10(v))
+            (v > 0.0 && v.is_finite()).then(|| caladrius_math::log10(v))
         } else {
             v.is_finite().then_some(v)
         }
@@ -218,7 +218,7 @@ fn logarithmic(values: &[f64]) -> Option<Scale> {
     let logs: Vec<f64> = values
         .iter()
         .filter(|v| **v > 0.0 && v.is_finite())
-        .map(|v| libm::log10(*v))
+        .map(|v| caladrius_math::log10(*v))
         .collect();
     let (lo, hi) = range(&logs)?;
     let mut d_lo = lo.floor();
@@ -738,7 +738,7 @@ mod tests {
         assert!(logarithmic(&[0.0, -1.0]).is_none());
         // One value: a decade around it.
         let one = logarithmic(&[5.0]).unwrap();
-        assert!(one.lo < libm::log10(5f64) && libm::log10(5f64) < one.hi);
+        assert!(one.lo < caladrius_math::log10(5f64) && caladrius_math::log10(5f64) < one.hi);
     }
 
     #[test]

@@ -427,9 +427,9 @@ fn check_least_squares_forms(case_name: &str) {
         if !Tolerance::FIT_WEIGHTED_SS.accepts(wrss, rss) {
             problems.push(format!("[{subject}] wrss: expected {rss:e}, got {wrss:e}"));
         }
-        for (name, penalty) in [("aic", 2.0 * p), ("sbc", p * libm::log(n))] {
+        for (name, penalty) in [("aic", 2.0 * p), ("sbc", p * caladrius_math::log(n))] {
             checked += 1;
-            let formula = n * libm::log(wrss) + penalty;
+            let formula = n * caladrius_math::log(wrss) + penalty;
             let actual = need(&result, name);
             if (actual - formula).abs() > ML_LS_FORMULA_RELATIVE * formula.abs().max(1.0) {
                 problems.push(format!(
@@ -618,7 +618,7 @@ fn additive_theta_is_ols_and_a_is_rss_over_n() {
             a * a,
             rss / n
         );
-        let m2ll = n * (libm::log(2.0 * std::f64::consts::PI * rss / n) + 1.0);
+        let m2ll = n * (caladrius_math::log(2.0 * std::f64::consts::PI * rss / n) + 1.0);
         assert!(
             AbsoluteTolerance::FIT_M2LL.accepts(need(&ml, "m2ll"), m2ll),
             "{prefix} subject {subject}: -2LL {} against N (ln(2 pi RSS/N) + 1) = {m2ll}",
@@ -635,10 +635,10 @@ fn additive_information_criteria_differ_by_a_constant() {
         let case = hand_case(prefix, "additive");
         let r = fit_case(&case, subject);
         let n = need(&r, "n");
-        let k = n * (1.0 + libm::log(2.0 * std::f64::consts::PI / n));
+        let k = n * (1.0 + caladrius_math::log(2.0 * std::f64::consts::PI / n));
         for (ml, ls, extra, label) in [
             ("aic_ml", "aic", 2.0, "AIC"),
-            ("bic_ml", "sbc", libm::log(n), "BIC"),
+            ("bic_ml", "sbc", caladrius_math::log(n), "BIC"),
         ] {
             let difference = need(&r, ml) - need(&r, ls);
             assert!(
@@ -983,7 +983,7 @@ fn scaling_y_and_dose_shifts_m2ll_by_two_n_ln_c() {
             }
             let scaled = fit_value(&format!("{name} subject {subject} scaled"), &value);
             let n = need(&base, "n");
-            let want = need(&base, "m2ll") + 2.0 * n * libm::log(c);
+            let want = need(&base, "m2ll") + 2.0 * n * caladrius_math::log(c);
             assert!(
                 AbsoluteTolerance::FIT_M2LL.accepts(need(&scaled, "m2ll"), want),
                 "{name} subject {subject}: -2LL {} against {want} (base + 2 N ln c)",

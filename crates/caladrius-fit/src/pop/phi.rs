@@ -139,12 +139,12 @@ impl Layout {
                 .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
             let (lo, hi) = if log {
                 let lo = if lo > 0.0 {
-                    libm::log(lo)
+                    caladrius_math::log(lo)
                 } else {
                     f64::NEG_INFINITY
                 };
                 let hi = if hi.is_finite() && hi > 0.0 {
-                    libm::log(hi)
+                    caladrius_math::log(hi)
                 } else if hi <= 0.0 {
                     f64::NEG_INFINITY
                 } else {
@@ -206,9 +206,9 @@ impl Layout {
             .map(|c| match c {
                 Coord::Theta { name, log } => {
                     let x = p.theta.get(name).copied().unwrap_or(f64::NAN);
-                    if *log { libm::log(x) } else { x }
+                    if *log { caladrius_math::log(x) } else { x }
                 }
-                Coord::OmegaLog(k) => libm::log(p.l.at(*k, *k)),
+                Coord::OmegaLog(k) => caladrius_math::log(p.l.at(*k, *k)),
                 Coord::OmegaOff(i, j) => p.l.at(*i, *j),
                 Coord::Xi(k) => at(&p.xi, *k),
             })
@@ -221,12 +221,12 @@ impl Layout {
         for (c, &x) in self.coords.iter().zip(phi) {
             match c {
                 Coord::Theta { name, log } => {
-                    let v = if *log { libm::exp(x) } else { x };
+                    let v = if *log { caladrius_math::exp(x) } else { x };
                     if let Some(slot) = p.theta.get_mut(name) {
                         *slot = v;
                     }
                 }
-                Coord::OmegaLog(k) => p.l.set(*k, *k, libm::exp(x)),
+                Coord::OmegaLog(k) => p.l.set(*k, *k, caladrius_math::exp(x)),
                 Coord::OmegaOff(i, j) => p.l.set(*i, *j, x),
                 Coord::Xi(k) => put(&mut p.xi, *k, x),
             }

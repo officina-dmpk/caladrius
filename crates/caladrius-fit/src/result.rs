@@ -284,8 +284,11 @@ pub(crate) fn build<M: FitModel>(
         // Not for an exact fit: ln(WRSS) of rounding noise means nothing.
         if wrss > EXACT_FIT * ss_weighted {
             let nf = n as f64;
-            v.put("aic", nf * libm::log(wrss) + 2.0 * p as f64);
-            v.put("sbc", nf * libm::log(wrss) + p as f64 * libm::log(nf));
+            v.put("aic", nf * caladrius_math::log(wrss) + 2.0 * p as f64);
+            v.put(
+                "sbc",
+                nf * caladrius_math::log(wrss) + p as f64 * caladrius_math::log(nf),
+            );
         }
     }
 

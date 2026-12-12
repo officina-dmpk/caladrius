@@ -1421,7 +1421,7 @@ impl Setup {
             return 0.0;
         }
         match self.convention {
-            OfvConvention::Full => n_obs as f64 * libm::log(std::f64::consts::TAU) + core,
+            OfvConvention::Full => n_obs as f64 * caladrius_math::log(std::f64::consts::TAU) + core,
             OfvConvention::No2Pi => core,
         }
     }

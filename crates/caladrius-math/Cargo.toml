@@ -1,0 +1,17 @@
+[package]
+name = "caladrius-math"
+description = "Layer L0: the elementary functions of the numerical crates (exp, log, pow...), adapted from libm 0.2.16 and tested to return the same bits, and double-double arithmetic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+# The reference the copied functions are checked against, bit for bit (tests/bits_against_libm.rs).
+# Pinned: the copy is of this version; upgrading it is a deliberate change of every digest.
+libm = "=0.2.16"
+
+[lints]
+workspace = true
