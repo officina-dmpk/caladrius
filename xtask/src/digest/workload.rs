@@ -71,6 +71,7 @@ pub fn build() -> Result<Workload> {
     sessions.extend(refusal_sessions()?);
     sessions.push(plots()?);
     sessions.push(pop_theoph()?);
+    sessions.push(population()?);
     sessions.extend(replay_sessions()?);
     Ok(Workload { sessions })
 }
@@ -326,6 +327,45 @@ fn pop_theoph() -> Result<Session> {
     })
 }
 
+/// A population fit of Theoph by FO (the starting values of the oracle case `theoph_additive`), then
+/// the influence of its stored fit with two groups of subjects: the answer of `pop.influence`
+/// (scores, leverage, the one-step screen, the group receipts, and the real refits of its default
+/// options: the three subjects the screen ranks first and both groups) is compared across machines.
+fn population() -> Result<Session> {
+    let csv = read_oracle_file("data/population/event_theoph.csv")?;
+    // The worksheet is object 1 and the fit object 2.
+    Ok(Session {
+        name: "population/theoph_fo".to_owned(),
+        steps: vec![
+            step("data.import", json!({ "name": "theoph", "csv": csv })),
+            step(
+                "pop.fit",
+                json!({
+                    "worksheet": 1,
+                    "model": "pk1.oral_1",
+                    "initial": { "v": 32.0, "cl": 2.8, "ka": 1.5 },
+                    "random_effects": ["cl", "v", "ka"],
+                    "omega": [[0.09, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.25]],
+                    "omega_shape": "diagonal",
+                    "error_model": "additive",
+                    "error_init": [0.7],
+                    "options": { "method": "fo" },
+                }),
+            ),
+            step(
+                "pop.influence",
+                json!({
+                    "analysis": 2,
+                    "groups": {
+                        "first_half": ["1", "2", "3", "4", "5", "6"],
+                        "second_half": ["7", "8", "9", "10", "11", "12"],
+                    },
+                }),
+            ),
+        ],
+    })
+}
+
 /// The Theoph profiles of some subjects, as a CSV: a short file keeps the saved project small.
 fn theoph_subjects(subjects: &[&str]) -> Result<String> {
     let csv = read_oracle_file("data/theoph.csv")?;
@@ -512,6 +552,7 @@ mod tests {
             "fit/fit_theoph_uniform",
             "plots/theoph",
             "pop/theoph",
+            "population/theoph_fo",
             "replay/saved",
         ] {
             assert!(session(&workload, name).is_some(), "{name}");
@@ -545,6 +586,43 @@ mod tests {
             .map(|s| s.steps.iter().filter(|st| st.id == "fit.run").count())
             .sum::<usize>();
         assert!(indometh >= 30, "{indometh}");
+    }
+
+    #[test]
+    fn the_population_session_fits_theoph_and_takes_the_influence_of_the_stored_fit() {
+        let workload = build().unwrap();
+        let run = caladrius_digest::run(&workload);
+        let done = run
+            .sessions()
+            .iter()
+            .find(|s| s.name == "population/theoph_fo")
+            .unwrap();
+        assert_eq!(done.refused, 0);
+        let lines: Vec<Value> = done
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let [_, fit, influence] = lines.as_slice() else {
+            panic!("three steps expected, got {}", lines.len());
+        };
+        assert_eq!(fit["id"], "pop.fit");
+        assert!(
+            ["converged", "at_bound"].contains(&fit["result"]["status"].as_str().unwrap_or("")),
+            "{}",
+            fit["result"]["status"]
+        );
+        let result = &influence["result"];
+        assert_eq!(influence["id"], "pop.influence");
+        assert_eq!(result["analysis"], fit["result"]["analysis"]);
+        assert_eq!(result["n_subjects"], 12);
+        let groups = result["groups"].as_object().unwrap();
+        assert_eq!(groups.len(), 2);
+        // The default refits are in the answer, so their arithmetic is in the digest too.
+        assert_eq!(result["refit_ranking"].as_array().unwrap().len(), 3);
+        for group in groups.values() {
+            assert!(group["refit"]["status"].is_string(), "{group}");
+        }
     }
 
     #[test]
@@ -643,8 +721,31 @@ mod tests {
                     done.name
                 );
             } else {
-                let failed = done.lines.iter().find(|line| line.contains("\"ok\":false"));
-                assert_eq!(done.refused, 0, "{} was refused: {failed:?}", done.name);
+                // The one correct request the example worksheet must refuse: the influence of a
+                // fit needs a converged fit, which needs two subjects, and the worksheet of the
+                // examples has one. Every other step is accepted. A line is one step's JSON; its
+                // own `ok` is read, not the ones inside a saved project or a history.
+                let steps: Vec<Value> = done
+                    .lines
+                    .iter()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let mut refused = 0;
+                for step in &steps {
+                    if step["ok"] == json!(true) {
+                        continue;
+                    }
+                    refused += 1;
+                    assert!(
+                        done.name == "examples"
+                            && step["id"] == json!("pop.influence")
+                            && step["ok"] == json!(false)
+                            && step["error"]["code"] == json!("too_few_subjects"),
+                        "{} was refused: {step}",
+                        done.name
+                    );
+                }
+                assert_eq!(done.refused, refused, "{}", done.name);
             }
         }
         assert!(run.steps() > 700, "{}", run.steps());

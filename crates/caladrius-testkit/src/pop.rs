@@ -118,6 +118,175 @@ impl AbsoluteTolerance {
     pub const NAIVE_POP_OFV: AbsoluteTolerance = AbsoluteTolerance { abs: 1e-9 };
 }
 
+// ---------------------------------------------------------------- one-step leave-one-out accuracy
+
+/// The total-core outer Hessian of a population fit (differenced from the total objective) against the sum of
+/// its per-subject Hessians `H_i` (differenced from each subject's core), entry by entry: the largest
+/// `|H_ab - sum_i H_i,ab| / sqrt(H_aa * H_bb)` at most this. The two are equal in exact arithmetic; the total
+/// core is the rounded sum of the subject cores and its second difference divides that rounding by k^2, so
+/// the gap is about 1e-8 where k is small. Measured on the 8-subject cohort of
+/// `pop::tests::mubble_influence_partitions_ofv_leverage_and_tracks_leave_one_out_refits`: 5.1e-9 under FOCEI,
+/// 5.5e-9 under FO (the reviewer measured 5.1e-9 to 1.5e-8); the bound is about 7 times the reviewer's worst.
+pub const POP_HESSIAN_PARTITION_SCALED: f64 = 1e-7;
+
+/// A refit has collapsed when a free coordinate of phi moved by more than this (log scale: a factor of about
+/// 150): a variance of Omega, or a diagonal of its Cholesky factor, sent to the boundary 0. Measured on the
+/// refits of PR #26 (two cohorts of 8 subjects, one of 7, subject and group refits): the collapsed ones moved a
+/// coordinate by 8.8, 10.1, 10.4, 11.0 and 12.0; every other refit by at most 1.35.
+pub const POP_REFIT_COLLAPSE_PHI_SHIFT: f64 = 5.0;
+
+/// In a collapsed refit, a parameter whose value is below this fraction of its full-data value is a variance
+/// that went to 0. Two minimisers that stop at such a flat boundary agree on the objective (to `FIT_WEIGHTED_SS`,
+/// measured 1.4e-12) and not on the digits of a value near 1e-10: the relative gap of the value is 1e-2 at
+/// worst (2.0e-10 against 2.0e-10, 1.4e-11 against 1.4e-11), its gap on the scale of the full-data value
+/// 6.3e-11 at worst. Both fits must have collapsed, and the gap is at most `POP_REFIT_COLLAPSED_GAP`
+/// of the full-data value. The refit tests (POP-INF-12) compare every other parameter of every refit with `FIT_PARAMETERS` on its own scale
+/// (worst measured 5.3e-9, S4, omega[ka,ka]).
+pub const POP_REFIT_COLLAPSED_VARIANCE: f64 = 1e-6;
+
+/// The largest gap between the two collapsed values of a variance, as a fraction of its full-data value.
+/// Measured 6.3e-11 (S3, omega[ka,ka]), 1.6e-11 (group of S1 to S3, omega[v,v]) and 2e-17 under FO; the
+/// bound is about 16 times the worst.
+pub const POP_REFIT_COLLAPSED_GAP: f64 = 1e-9;
+
+/// Cook's distance of a collapsed refit (`POP_REFIT_COLLAPSE_PHI_SHIFT`) against the same formula on the
+/// independent fit's shift: relative gap at most this. The shift of phi of a variance that went to 0 is a
+/// logarithm of a number near 1e-10, so a relative gap of 1e-3 in that number is a gap of 1e-3 in phi, which
+/// the curvature turns into a gap of Cook's distance. Measured worst 9.8e-4 (a group of three subjects), 3.2e-4
+/// (S3), 1.6e-4 (B7); about twice the worst, rounded up. A refit that has not collapsed uses `FIT_PARAMETERS`
+/// (worst measured 5.3e-9, S4).
+pub const POP_REFIT_COLLAPSED_COOK_REL: f64 = 2e-3;
+
+/// One bound per family of user parameters.
+#[derive(Debug, Clone, Copy)]
+pub struct PopInfluenceFamilies {
+    /// On the typical values.
+    pub theta: f64,
+    /// On the elements of Omega.
+    pub omega: f64,
+    /// On the error parameters.
+    pub xi: f64,
+}
+
+/// Bounds on how far the one-step leave-one-out shift of `pop.influence` (POP-INF-04 to -07) is from a real
+/// refit without the subject, started at the full-data estimates (POP-INF-11). The error of parameter `k` of a
+/// subject is `|one-step - real| / max(|real shift|, SE_k)`, on the user scale, with the standard error of the
+/// full-data fit (covariance kind `r`). Each bound of each case below is the measured value times about 1.5
+/// (never above 2), rounded up, and its comment carries the measurement. They were measured on PR #26 (branch
+/// `feat/pop-mubble-influence`), 2026-12-12, by `pop::tests_influence::print_the_measurements` in
+/// `caladrius-fit`; every refit ended `converged`. They are proposed with that test, not agreed with the human,
+/// and wait on Q-034. These bounds are a snapshot of the engine's own error against the engine's own refits, not
+/// an accuracy tolerance, and the "worst" bounds (Omega 13 500, Cook factor 810) assert little; the median, bulk
+/// and ranking asserts carry the test.
+///
+/// The bounds are wide where the one-step formula is wrong, and that is the finding, not a tolerance chosen to
+/// pass: the approximation is a few percent of an SE for an ordinary subject and off by a large factor for the
+/// influential one (an outlier, or a subject that alone carries a variance), the only one a user looks at.
+#[derive(Debug, Clone, Copy)]
+pub struct PopInfluenceBounds {
+    /// Worst error over every subject.
+    pub worst: PopInfluenceFamilies,
+    /// Worst error over every subject but the one with the largest one-step Cook's distance: the ordinary regime.
+    pub bulk: PopInfluenceFamilies,
+    /// Median error over the subjects and parameters of one family.
+    pub median: PopInfluenceFamilies,
+    /// Largest factor, up or down, between the one-step and the real Cook's distance of a subject (the real one
+    /// is the same formula, δᵀHδ/(2d), on the refit's shift of phi).
+    pub cook_ratio: f64,
+    /// Median of the same factor over the subjects.
+    pub cook_ratio_median: f64,
+    /// Largest factor, up or down, between the predicted and the real change of the remaining cohort's OFV.
+    pub delta_ofv_ratio: f64,
+    /// Median of the same factor over the subjects.
+    pub delta_ofv_ratio_median: f64,
+}
+
+/// The 8-subject oral cohort of `mubble_cohort`, FOCEI, diagonal Omega on (cl, v, ka), combined error.
+///
+/// Measured. Worst: theta 6.497 (S8, cl: one-step -2.366 against real -0.303, SE 0.318), Omega 0.2837, xi 0.2959.
+/// Bulk (without S8): theta 0.9735 (S3, v), Omega 0.2837, xi 0.1890. Median: theta 0.02530, Omega 0.05976, xi
+/// 0.01177. Cook factor: worst 86.5 (S8: 227.0 against 2.62; S3 the other way: 2.35 against 27.1, its refit
+/// sending omega[ka,ka] to 0), median 1.260. Predicted-OFV factor: worst 7.64 (S8: -65.1 against -8.52),
+/// median 1.064.
+pub const POP_INFLUENCE_FOCEI_DIAGONAL: PopInfluenceBounds = PopInfluenceBounds {
+    worst: PopInfluenceFamilies {
+        theta: 10.0,
+        omega: 0.45,
+        xi: 0.45,
+    },
+    bulk: PopInfluenceFamilies {
+        theta: 1.5,
+        omega: 0.45,
+        xi: 0.3,
+    },
+    median: PopInfluenceFamilies {
+        theta: 0.04,
+        omega: 0.09,
+        xi: 0.02,
+    },
+    cook_ratio: 130.0,
+    cook_ratio_median: 1.9,
+    delta_ofv_ratio: 12.0,
+    delta_ofv_ratio_median: 1.6,
+};
+
+/// A 7-subject oral cohort, FOCEI, 2 x 2 block Omega on (cl, v), proportional error, sparse unequal sampling,
+/// B7 with a high volume.
+///
+/// Measured. Worst: theta 15.74 (B7, cl: -2.23 against -0.0085), Omega 8986 (B7, omega[v,v]: +275.0 against
+/// -0.0306, SE 0.0279; the sign of omega[cl,cl] is wrong too, -0.023 against +0.0046), xi 6.762 (B7). Bulk
+/// (without B7): theta 1.700, Omega 2.7995 (B5, omega[v,v]), xi 0.3498. Median: theta 0.05663, Omega 0.03126, xi
+/// 0.07433. Cook factor: worst 542 (B7: 67 915 against 125.3), median 1.403. Predicted-OFV factor: worst
+/// 103.5 (B7: -1018 against -9.84), median 1.108.
+pub const POP_INFLUENCE_FOCEI_BLOCK: PopInfluenceBounds = PopInfluenceBounds {
+    worst: PopInfluenceFamilies {
+        theta: 24.0,
+        omega: 13_500.0,
+        xi: 10.5,
+    },
+    bulk: PopInfluenceFamilies {
+        theta: 2.6,
+        omega: 4.2,
+        xi: 0.55,
+    },
+    median: PopInfluenceFamilies {
+        theta: 0.09,
+        omega: 0.05,
+        xi: 0.12,
+    },
+    cook_ratio: 810.0,
+    cook_ratio_median: 2.1,
+    delta_ofv_ratio: 155.0,
+    delta_ofv_ratio_median: 1.7,
+};
+
+/// The cohort of `POP_INFLUENCE_FOCEI_DIAGONAL` under FO.
+///
+/// Measured. Worst: theta 1.455 (S3), Omega 0.5164, xi 0.4270. Bulk (without S3): theta 0.2270, Omega 0.5164,
+/// xi 0.4270. Median: theta 0.04674, Omega 0.06942, xi 0.02221. Cook factor: worst 3.26 (S8: 0.620 against
+/// 2.02), median 1.209. Predicted-OFV factor: worst 1.57, median 1.025.
+pub const POP_INFLUENCE_FO_DIAGONAL: PopInfluenceBounds = PopInfluenceBounds {
+    worst: PopInfluenceFamilies {
+        theta: 2.2,
+        omega: 0.78,
+        xi: 0.65,
+    },
+    bulk: PopInfluenceFamilies {
+        theta: 0.35,
+        omega: 0.78,
+        xi: 0.65,
+    },
+    median: PopInfluenceFamilies {
+        theta: 0.07,
+        omega: 0.11,
+        xi: 0.04,
+    },
+    cook_ratio: 5.0,
+    cook_ratio_median: 1.9,
+    delta_ofv_ratio: 2.4,
+    delta_ofv_ratio_median: 1.6,
+};
+
 // ---------------------------------------------------------------- data of the cases
 
 /// A model as written in the case files (every number a decimal string, so that 256-bit inputs are exact).

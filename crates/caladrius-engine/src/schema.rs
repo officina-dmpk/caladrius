@@ -666,6 +666,91 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
             ),
             "One subject of the answer. time, y, pred, ipred and iwres are its diagnostics at the point of the answer, one element per observation used, in the order of the subject: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat) and IWRES = (y - IPRED)/sd(IPRED). ipred and iwres are null when eta_hat is null (after fo, or for a subject with no observation used); an element of iwres is null where it is not a finite number. For a subject that diagnostics_note lists as having no PRED, IPRED or IWRES, every one of these arrays that is not null is empty.",
         ),
+        "PopSubjectInfluence" => object(
+            vec![
+                ("id", string()),
+                ("n_observations", integer()),
+                ("ofv", number()),
+                ("score_norm", number()),
+                ("leverage", nullable(number())),
+                ("screen", reference("PopInfluenceScreen")),
+                ("refit", nullable(reference("PopInfluenceRefit"))),
+            ],
+            &[
+                "id",
+                "n_observations",
+                "ofv",
+                "score_norm",
+                "leverage",
+                "screen",
+                "refit",
+            ],
+        ),
+        "PopInfluenceScreen" => described(
+            object(
+                vec![
+                    (
+                        "dfbeta",
+                        nullable(json!({ "type": "object", "additionalProperties": number() })),
+                    ),
+                    ("cook_distance", nullable(number())),
+                    ("delta_ofv", nullable(number())),
+                    ("regularized", boolean()),
+                ],
+                &["dfbeta", "cook_distance", "delta_ofv", "regularized"],
+            ),
+            "The one-step screen of leaving a subject or a group out: one Newton step from the full-data fit, with no refit (POP-INF-04 to -07). It is an approximation used to decide what to refit, not an estimate of what a refit gives. dfbeta is the shifted estimate minus the full estimate on the user parameters; cook_distance is delta' H delta / (2 d); delta_ofv is the predicted change of the remaining cohort's OFV (not positive unless regularized); regularized says that H minus the removed curvature was not positive definite and the full H was used. Every number is null when no parameter is free or the removed set is empty or holds every subject.",
+        ),
+        "PopInfluenceRefit" => described(
+            object(
+                vec![
+                    ("status", string()),
+                    ("iterations", integer()),
+                    (
+                        "dfbeta",
+                        nullable(json!({ "type": "object", "additionalProperties": number() })),
+                    ),
+                    ("cook_distance", nullable(number())),
+                    ("delta_ofv", nullable(number())),
+                    ("ofv", nullable(number())),
+                ],
+                &[
+                    "status",
+                    "iterations",
+                    "dfbeta",
+                    "cook_distance",
+                    "delta_ofv",
+                    "ofv",
+                ],
+            ),
+            "A real leave-out refit (POP-INF-12): the model fitted again without the subject or the group, from the full-data estimate and modes, with the same method, options, fixed values and bounds. status is a status of the fit (converged, at_bound, max_iterations, no_decrease, singular, non_finite, inner_failed) or the code of the refusal of the remaining cohort (too_few_subjects, too_few_observations); the numbers are null unless it is converged or at_bound. dfbeta is the refit estimate minus the full estimate; cook_distance is the screen's formula on the real shift of phi over the free coordinates of the full fit; delta_ofv is the remaining cohort's OFV at the refit minus at the full estimate; ofv is the remaining cohort's OFV at the refit.",
+        ),
+        "PopGroupReceipt" => object(
+            vec![
+                ("subjects", array_of(string())),
+                ("n_subjects", integer()),
+                ("n_observations", integer()),
+                ("ofv", number()),
+                ("ofv_share", nullable(number())),
+                ("score_norm", number()),
+                ("leverage", nullable(number())),
+                ("dimension_share", nullable(number())),
+                ("screen", reference("PopInfluenceScreen")),
+                ("refit", nullable(reference("PopInfluenceRefit"))),
+            ],
+            &[
+                "subjects",
+                "n_subjects",
+                "n_observations",
+                "ofv",
+                "ofv_share",
+                "score_norm",
+                "leverage",
+                "dimension_share",
+                "screen",
+                "refit",
+            ],
+        ),
         "UnitWarning" => object(
             vec![("code", string()), ("message", string())],
             &["code", "message"],
@@ -842,6 +927,63 @@ pub(crate) fn pop_fit_result(extra: Vec<(&str, Value)>, extra_required: &[&str])
     ];
     required.extend(extra_required);
     object(properties, &required)
+}
+
+/// The result of `pop.influence`: exact additive OFV/leverage receipts, the one-step screen of each
+/// leave-out (DFBETA, Cook's distance, predicted OFV change; no refit) and the real refits of the
+/// subjects in `refit_ranking` and of the groups (POP-INF-12).
+pub(crate) fn pop_influence_result() -> Value {
+    object(
+        vec![
+            ("analysis", reference("Id")),
+            ("status", one_of_strings(&["converged", "at_bound"])),
+            ("method", one_of_strings(&["foce_i", "foce", "fo"])),
+            ("ofv_convention", one_of_strings(&["full", "no_2pi"])),
+            ("ofv", number()),
+            ("n_subjects", integer()),
+            ("n_observations", integer()),
+            ("free_parameters", integer()),
+            ("total_leverage", nullable(number())),
+            (
+                "parameters",
+                json!({ "type": "object", "additionalProperties": number() }),
+            ),
+            ("subjects", array_of(reference("PopSubjectInfluence"))),
+            (
+                "groups",
+                json!({ "type": "object", "additionalProperties": reference("PopGroupReceipt") }),
+            ),
+            (
+                "refit_ranking",
+                described(
+                    array_of(string()),
+                    "The ids of the subjects that were refitted, in the order of the screen's predicted drop of the remaining cohort's OFV (largest first).",
+                ),
+            ),
+            (
+                "refused_subjects",
+                array_of(object(
+                    vec![("subject", string()), ("message", string())],
+                    &["subject", "message"],
+                )),
+            ),
+            ("notes", array_of(string())),
+        ],
+        &[
+            "status",
+            "method",
+            "ofv_convention",
+            "ofv",
+            "n_subjects",
+            "n_observations",
+            "free_parameters",
+            "total_leverage",
+            "parameters",
+            "subjects",
+            "groups",
+            "refit_ranking",
+        ],
+    )
 }
 
 // ---- a minimal validator, for the tests ---------------------------------------------------
