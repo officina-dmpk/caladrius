@@ -20,7 +20,7 @@ fn subject(id: &str, time: &[f64], y: &[f64]) -> SubjectInput {
     }
 }
 
-fn linear_request() -> PopRequest {
+pub(super) fn linear_request() -> PopRequest {
     PopRequest {
         model: Some("identity_linear".to_string()),
         initial: [("theta1".to_string(), 1.0), ("theta2".to_string(), 0.5)]

@@ -13,6 +13,7 @@
 
 mod checks;
 mod covariance;
+mod curvature;
 mod data;
 mod dense;
 mod diagnostics;

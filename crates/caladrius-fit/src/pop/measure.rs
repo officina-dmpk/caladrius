@@ -67,7 +67,7 @@ fn request_of(case: &PopFitCase, model: &PopModel, subjects: &[PopSubject]) -> P
 
 /// The request of `oracle_pop.rs::check_sealed_recovery` for one replicate (the start of
 /// `sealed_start`: θ × 1.25, Ω × 1.5, ξ × 1.25).
-fn sealed_request(sealed: &PopSealed, rep: usize) -> PopRequest {
+pub(super) fn sealed_request(sealed: &PopSealed, rep: usize) -> PopRequest {
     let mut m = sealed.model.clone();
     let t = &sealed.truth;
     m.theta = t
@@ -576,6 +576,221 @@ fn measure_the_subject_jumps() {
                 b.eta,
                 c.eta
             );
+        }
+    }
+}
+
+/// R written apart from the engine, as a reference: the second differences at k, 2k and 4k
+/// (fractions `fr_t` of max(|φ|, 1) and `fr_x` of |ξ|), extrapolated twice (Richardson), so that
+/// the truncation is of order k⁶.
+fn reference_hessian(
+    problem: &outer::Problem<'_>,
+    phi: &[f64],
+    free: &[usize],
+    warm: &[Vec<f64>],
+    (fr_t, fr_x): (f64, f64),
+) -> crate::linalg::Mat {
+    let layout = problem.layout;
+    let f = |x: &[f64]| problem.eval(x, warm).unwrap().core;
+    let f0 = f(phi);
+    let step = |j: usize| match layout.coords[j].part() {
+        phi::Part::Xi => fr_x * phi[j].abs(),
+        _ => fr_t * phi[j].abs().max(1.0),
+    };
+    let d = |a: usize, b: usize, m: f64| -> f64 {
+        let (ka, kb) = (m * step(a), m * step(b));
+        let shifted = |sa: f64, sb: f64| {
+            let mut x = phi.to_vec();
+            x[a] += sa * ka;
+            x[b] += sb * kb;
+            f(&x)
+        };
+        if a == b {
+            (shifted(0.5, 0.5) - 2.0 * f0 + shifted(-0.5, -0.5)) / (ka * ka)
+        } else {
+            let corners =
+                shifted(1.0, 1.0) - shifted(1.0, -1.0) - shifted(-1.0, 1.0) + shifted(-1.0, -1.0);
+            corners / (4.0 * ka * kb)
+        }
+    };
+    let n = free.len();
+    let mut r = crate::linalg::Mat::zeros(n, n);
+    for a in 0..n {
+        for b in 0..=a {
+            let (ja, jb) = (free[a], free[b]);
+            let (d1, d2, d4) = (d(ja, jb, 1.0), d(ja, jb, 2.0), d(ja, jb, 4.0));
+            let v = (16.0 * (4.0 * d1 - d2) / 3.0 - (4.0 * d2 - d4) / 3.0) / 15.0;
+            r.set(a, b, v);
+            r.set(b, a, v);
+        }
+    }
+    r
+}
+
+/// SE of `r` (√ of the diagonal of 2·R⁻¹) and of the sandwich (R⁻¹·S·R⁻¹) over φ.
+fn standard_errors_over_phi(
+    r: &crate::linalg::Mat,
+    s: &crate::linalg::Mat,
+) -> (Vec<f64>, Vec<f64>) {
+    let ri = outer::spd_inverse(r).unwrap();
+    let n = r.rows();
+    let se_r = (0..n).map(|i| (2.0 * ri.at(i, i)).sqrt()).collect();
+    let se_sandwich = (0..n)
+        .map(|i| {
+            let mut v = 0.0;
+            for k in 0..n {
+                for l in 0..n {
+                    v += ri.at(i, k) * s.at(k, l) * ri.at(l, i);
+                }
+            }
+            v.sqrt()
+        })
+        .collect();
+    (se_r, se_sandwich)
+}
+
+fn largest_relative_gap(a: &[f64], b: &[f64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs() / x.abs())
+        .fold(0.0, f64::max)
+}
+
+/// The largest |a_ij − b_ij| / √(b_ii·b_jj), an entry's error on the scale of the curvature: over
+/// every entry, and over the entries in the row or the column of a coordinate flagged in `xi`.
+fn largest_entry_gaps(a: &crate::linalg::Mat, b: &crate::linalg::Mat, xi: &[bool]) -> (f64, f64) {
+    let n = a.rows();
+    let (mut all, mut of_xi) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        for j in 0..n {
+            let scale = (b.at(i, i) * b.at(j, j)).abs().sqrt();
+            let gap = (a.at(i, j) - b.at(i, j)).abs() / scale;
+            all = all.max(gap);
+            if xi[i] || xi[j] {
+                of_xi = of_xi.max(gap);
+            }
+        }
+    }
+    (all, of_xi)
+}
+
+/// The covariance R against the confirmation Hessian (Q-033, `curvature::H_COVARIANCE_XI`): at the
+/// end of each fit, the second difference in each ξ for a range of steps, then, for each R, the
+/// largest change of the SE of `r` and of the sandwich over φ when only the starts of the inner
+/// problems change (warm, cold η = 0, warm + 1e-3), and the distance to a reference extrapolated
+/// twice from three levels, itself compared with a second reference at smaller steps.
+/// `T154_CASES` = a comma-separated list of `design:replicate`, `case=<name>@<start>` (an exact fit
+/// case), default `limits:1,accurate:1,accurate:2,limits:2`.
+#[test]
+#[ignore = "a measurement for the covariance steps of Q-033"]
+fn measure_the_covariance_steps() {
+    let cases = std::env::var("T154_CASES")
+        .unwrap_or_else(|_| "limits:1,accurate:1,accurate:2,limits:2".to_string());
+    for item in cases.split(',') {
+        let request = if let Some(rest) = item.strip_prefix("case=") {
+            let (name, start) = rest.split_once('@').unwrap();
+            let case = load_pop_fit_case(name).unwrap();
+            let st = case.starts.iter().find(|s| s.name == start).unwrap();
+            request_of(&case, &st.model, &case.subjects)
+        } else {
+            let (design, rep) = item.split_once(':').unwrap();
+            sealed_request(&load_pop_sealed(design).unwrap(), rep.parse().unwrap())
+        };
+        let setup = Setup::new(&request).unwrap();
+        let layout = setup.layout();
+        let q = setup.random_effects.len();
+        let settings = Settings {
+            eps: inner::EPS_IN,
+            keep: false,
+            fail_inner: &|_| false,
+        };
+        let first = setup.evaluate_params(&setup.start, &[], settings).unwrap();
+        let problem = outer::Problem {
+            setup: &setup,
+            layout: &layout,
+        };
+        let outcome = problem.minimise(layout.phi(&setup.start), first);
+        let phi = outcome.phi.clone();
+        let free: Vec<usize> = (0..phi.len())
+            .filter(|&j| !layout.on_bound(&phi, j))
+            .collect();
+        println!(
+            "{item}: {:?} after {} iterations, free {free:?}, phi {phi:?}",
+            outcome.status, outcome.iterations
+        );
+        let warm = outcome.evaluation.warm(q);
+        let f = |x: &[f64]| problem.eval(x, &warm).unwrap().core;
+        let f0 = f(&phi);
+        for &j in free
+            .iter()
+            .filter(|&&j| layout.coords[j].part() == phi::Part::Xi)
+        {
+            print!("  second difference in phi[{j}]:");
+            for frac in [1e-1, 3e-2, 1e-2, 3e-3, 1e-3, 1e-4] {
+                let k = frac * phi[j].abs();
+                let mut x = phi.clone();
+                x[j] += k;
+                let fp = f(&x);
+                x[j] = phi[j] - k;
+                let fm = f(&x);
+                print!(" [{frac:.0e}: {:.9e}]", (fp - 2.0 * f0 + fm) / (k * k));
+            }
+            println!();
+        }
+        let pf = free.len();
+        let mut s = crate::linalg::Mat::zeros(pf, pf);
+        for g in &outcome.gradient.as_ref().unwrap().per_subject {
+            for a in 0..pf {
+                for b in 0..pf {
+                    s.set(a, b, s.at(a, b) + g[free[a]] * g[free[b]]);
+                }
+            }
+        }
+        let shifted: Vec<Vec<f64>> = warm
+            .iter()
+            .map(|e| e.iter().map(|x| x + 1e-3).collect())
+            .collect();
+        let starts: [&[Vec<f64>]; 3] = [&warm, &[], &shifted];
+        let reference = reference_hessian(&problem, &phi, &free, &warm, (2e-3, 3e-3));
+        let second = reference_hessian(&problem, &phi, &free, &warm, (5e-4, 1e-3));
+        let (ref_r, ref_sw) = standard_errors_over_phi(&reference, &s);
+        let (sec_r, sec_sw) = standard_errors_over_phi(&second, &s);
+        let xi: Vec<bool> = free
+            .iter()
+            .map(|&j| layout.coords[j].part() == phi::Part::Xi)
+            .collect();
+        let (all, of_xi) = largest_entry_gaps(&second, &reference, &xi);
+        println!(
+            "  reference against the second: entries {all:.1e} (of xi {of_xi:.1e}), SE r {:.1e}, sandwich {:.1e}",
+            largest_relative_gap(&ref_r, &sec_r),
+            largest_relative_gap(&ref_sw, &sec_sw)
+        );
+        let plain: Vec<crate::linalg::Mat> = starts
+            .iter()
+            .map(|w| problem.hessian(&phi, &free, w).unwrap())
+            .collect();
+        let report = |label: &str, rs: &[crate::linalg::Mat]| {
+            let se: Vec<(Vec<f64>, Vec<f64>)> =
+                rs.iter().map(|r| standard_errors_over_phi(r, &s)).collect();
+            let spread_r = largest_relative_gap(&se[0].0, &se[1].0)
+                .max(largest_relative_gap(&se[0].0, &se[2].0));
+            let spread_sw = largest_relative_gap(&se[0].1, &se[1].1)
+                .max(largest_relative_gap(&se[0].1, &se[2].1));
+            let (all, of_xi) = largest_entry_gaps(&rs[0], &reference, &xi);
+            println!(
+                "  {label}: spread over the inner starts SE r {spread_r:.1e} sandwich {spread_sw:.1e} | against the reference: entries {all:.1e} (of xi {of_xi:.1e}), SE r {:.1e}, sandwich {:.1e}",
+                largest_relative_gap(&se[0].0, &ref_r),
+                largest_relative_gap(&se[0].1, &ref_sw),
+            );
+        };
+        report("confirmation Hessian", &plain);
+        for fr in [3e-3, 5e-3, 1e-2, 3e-2] {
+            let rs: Vec<crate::linalg::Mat> = starts
+                .iter()
+                .zip(&plain)
+                .map(|(w, p)| problem.extrapolated_hessian(&phi, &free, w, p, fr))
+                .collect();
+            report(&format!("covariance R, fraction {fr:.0e} on xi"), &rs);
         }
     }
 }

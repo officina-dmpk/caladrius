@@ -1,7 +1,8 @@
 //! The covariance of the estimates (POP-COV-01 to POP-COV-04) and the flags of POP-EST-04.
 //!
 //! On the free coordinates of φ that are not on a bound: R, the Hessian of the OFV by second
-//! differences (the confirmation Hessian of the stop when it was taken there), and S = Σ_i g_i·g_iᵀ
+//! differences (the confirmation Hessian of the stop when it was taken there, with the entries of
+//! the error parameters recomputed by [`Problem::covariance_hessian`], Q-033), and S = Σ_i g_i·g_iᵀ
 //! from the per-subject central differences, summed in subject order. Then `sandwich` = R⁻¹·S·R⁻¹,
 //! `r` = 2·R⁻¹ and `s` = 4·S⁻¹, each with its own NC reasons, carried to the user's scale by the
 //! delta method (the Jacobian of [`Layout::user_jacobian`]).
@@ -230,17 +231,15 @@ pub(crate) fn covariance(
     let Some(gradient) = &outcome.gradient else {
         return empty("non_finite");
     };
-    let r = match &outcome.hessian {
+    let warm = outcome.evaluation.warm(problem.setup.random_effects.len());
+    let plain = match &outcome.hessian {
         Some((set, r)) if *set == free => Ok(r.clone()),
-        _ => problem.hessian(
-            &outcome.phi,
-            &free,
-            &outcome.evaluation.warm(problem.setup.random_effects.len()),
-        ),
+        _ => problem.hessian(&outcome.phi, &free, &warm),
     };
-    let Ok(r) = r else {
+    let Ok(plain) = plain else {
         return empty("non_finite");
     };
+    let r = problem.covariance_hessian(&outcome.phi, &free, &warm, &plain);
     // S over the free set, in subject order (POP-DET-01).
     let mut s = Mat::zeros(pf, pf);
     for g in &gradient.per_subject {
