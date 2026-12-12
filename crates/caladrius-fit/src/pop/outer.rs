@@ -213,6 +213,13 @@ enum Search {
     },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: when set, [`Problem::eval_from`] starts from the unshifted modes, as before the
+    /// Bubble start, so that a test can run the same fit both ways on one thread.
+    pub(crate) static PLAIN_WARM_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Problem<'_> {
     fn q(&self) -> usize {
         self.setup.random_effects.len()
@@ -230,6 +237,26 @@ impl Problem<'_> {
     pub fn eval(&self, phi: &[f64], warm: &[Vec<f64>]) -> Result<Evaluation, Failure> {
         self.setup
             .evaluate_params(&self.layout.params(phi), warm, self.settings())
+    }
+
+    /// The objective at `phi`, started from the implicit first-order Bubble shift of `base`
+    /// (evaluated at `from_phi`) with unshifted `base` modes as fallback.
+    pub fn eval_from(
+        &self,
+        phi: &[f64],
+        from_phi: &[f64],
+        base: &Evaluation,
+    ) -> Result<Evaluation, Failure> {
+        #[cfg(test)]
+        if PLAIN_WARM_START.with(std::cell::Cell::get) {
+            return self.eval(phi, &base.warm(self.q()));
+        }
+        let from = self.layout.params(from_phi);
+        let to = self.layout.params(phi);
+        let primary = base.warm_for(self.setup, &from, &to);
+        let fallback = base.warm(self.q());
+        self.setup
+            .evaluate_params_with_fallback(&to, &primary, Some(&fallback), self.settings())
     }
 
     /// OFV in the convention of the answer, from the `no_2pi` sum.
@@ -293,7 +320,6 @@ impl Problem<'_> {
     pub fn gradient(&self, phi: &[f64], base: &Evaluation) -> Result<Gradient, Failure> {
         let p = phi.len();
         let m = base.subjects.len();
-        let warm = base.warm(self.q());
         let mut total = vec![0.0; p];
         let mut per_subject = vec![vec![0.0; p]; m];
         for j in 0..p {
@@ -304,12 +330,12 @@ impl Problem<'_> {
             let room_down = x - h >= lo;
             let room_up = x + h <= hi;
             let up = if room_up {
-                Some(self.eval(&Self::moved(phi, j, h), &warm))
+                Some(self.eval_from(&Self::moved(phi, j, h), phi, base))
             } else {
                 None
             };
             let down = if room_down {
-                Some(self.eval(&Self::moved(phi, j, -h), &warm))
+                Some(self.eval_from(&Self::moved(phi, j, -h), phi, base))
             } else {
                 None
             };
@@ -326,7 +352,7 @@ impl Problem<'_> {
                         _ => None,
                     };
                     let far = if x + 2.0 * h <= hi {
-                        self.eval(&Self::moved(phi, j, 2.0 * h), &warm)
+                        self.eval_from(&Self::moved(phi, j, 2.0 * h), phi, base)
                     } else {
                         Err(failure.unwrap_or(Failure::Covariance(String::new())))
                     }?;
@@ -338,7 +364,7 @@ impl Problem<'_> {
                         _ => None,
                     };
                     let far = if x - 2.0 * h >= lo {
-                        self.eval(&Self::moved(phi, j, -2.0 * h), &warm)
+                        self.eval_from(&Self::moved(phi, j, -2.0 * h), phi, base)
                     } else {
                         Err(failure.unwrap_or(Failure::Covariance(String::new())))
                     }?;
@@ -367,6 +393,19 @@ impl Problem<'_> {
     /// steps of [`H_HESSIAN`] and [`H_HESSIAN_XI`]. Where a bound is closer than the step, the
     /// centre is moved inside by the step on that coordinate (decision taken meanwhile, 2026-11-08,
     /// reversible by Abdou).
+    ///
+    /// Every point of the stencil starts its inner problems from the plain `warm` modes, not from
+    /// the Bubble shift of [`Problem::eval_from`]. A second difference divides by k², so it
+    /// amplifies where the inner modes stop inside their tolerance. With the Bubble start here too,
+    /// the printed standard errors of 24 sealed FOCEI fits moved by up to 0.43 % relative, while the
+    /// estimates moved by at most 3.1e-7. With this stencil kept plain, the printed SEs still move
+    /// by up to 0.23 % and the estimates by up to 8.8e-7, and the drift is in R itself (`r` up to
+    /// 0.115 %, `s` at most 6.4e-7): R is the same function of φ and `warm`, but it is evaluated at
+    /// a slightly different estimate and modes, and its second differences amplify that. That drift
+    /// was the rounding of the ξ second difference, fixed in the covariance R by
+    /// [`Problem::covariance_hessian`] (Q-033, option (b)); after it the same 24 fits give
+    /// SEs within 8.5e-7 of the plain start. This stencil, which decides the stop, stays what it
+    /// was before the Bubble start, bit for bit for a given φ and `warm`.
     pub fn hessian(&self, phi: &[f64], set: &[usize], warm: &[Vec<f64>]) -> Result<Mat, Failure> {
         let n = set.len();
         let steps = self.hessian_steps(phi, set);
@@ -412,7 +451,6 @@ impl Problem<'_> {
     /// trial does not lower the OFV. A trial outside the bounds is projected onto them; a trial
     /// whose inner problem fails or whose OFV is not finite is rejected.
     fn search(&self, phi: &[f64], current: &Evaluation, d: &[f64]) -> Search {
-        let warm = current.warm(self.q());
         let mut all_inner = true;
         let mut all_non_finite = true;
         let mut tried = false;
@@ -424,7 +462,7 @@ impl Problem<'_> {
                 break;
             }
             tried = true;
-            match self.eval(&trial, &warm) {
+            match self.eval_from(&trial, phi, current) {
                 Ok(e) if e.core < current.core => {
                     return Search::Accepted {
                         phi: trial,
