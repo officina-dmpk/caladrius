@@ -69,7 +69,10 @@ pub(crate) const H_HESSIAN: f64 = 1e-3;
 /// is at most 7e-4 (ξ = 8.5e-5: noise 1.2e4 on R = 1.8e7). With steps of 1e-5 of max(|ξ|, 1) on
 /// the gradient and the Hessian, the gradient in ξ = 8.5e-5 came out as −0.68 where smaller steps
 /// gave +1.42 to +1.45, and the fit of that replicate ended in `no_decrease` after 14 iterations;
-/// with the relative steps it converges in 15.
+/// with the relative steps it converges in 15. This step serves the stop only: the covariance
+/// recomputes the entries of ξ with a larger step and an extrapolation
+/// (`curvature::H_COVARIANCE_XI`, Q-033), because there the noise of 7e-4 reaches the standard
+/// errors.
 pub(crate) const H_HESSIAN_XI: f64 = 1e-4;
 
 /// The smallest scale of a step on ξ, for an error parameter at or very near its bound 0, where a
@@ -241,7 +244,7 @@ impl Problem<'_> {
 
     /// The difference step on coordinate j: `fraction · max(|φ_j|, 1)` for θ and Ω, and
     /// `fraction · max(|ξ|, XI_STEP_FLOOR)` for an error parameter (see [`H_GRADIENT`]).
-    fn step_of(&self, phi: &[f64], j: usize, fraction: f64) -> f64 {
+    pub(super) fn step_of(&self, phi: &[f64], j: usize, fraction: f64) -> f64 {
         let x = at(phi, j).abs();
         match self.layout.coords.get(j).map(|c| c.part()) {
             Some(Part::Xi) => fraction * x.max(XI_STEP_FLOOR),
@@ -256,7 +259,29 @@ impl Problem<'_> {
         }
     }
 
-    fn moved(phi: &[f64], j: usize, by: f64) -> Vec<f64> {
+    /// The steps of [`Problem::hessian`] over `set`.
+    fn hessian_steps(&self, phi: &[f64], set: &[usize]) -> Vec<f64> {
+        set.iter()
+            .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
+            .collect()
+    }
+
+    /// The point at which [`Problem::hessian`] differences: `phi`, moved inside by the step on a
+    /// coordinate whose bound is closer than the step.
+    pub(super) fn hessian_centre(&self, phi: &[f64], set: &[usize]) -> Vec<f64> {
+        let mut centre = phi.to_vec();
+        for (&j, &k) in set.iter().zip(&self.hessian_steps(phi, set)) {
+            let lo = at(&self.layout.lower, j);
+            let hi = at(&self.layout.upper, j);
+            let x = at(phi, j);
+            if hi - lo > 2.0 * k {
+                put(&mut centre, j, x.max(lo + k).min(hi - k));
+            }
+        }
+        centre
+    }
+
+    pub(super) fn moved(phi: &[f64], j: usize, by: f64) -> Vec<f64> {
         let mut x = phi.to_vec();
         put(&mut x, j, at(phi, j) + by);
         x
@@ -344,19 +369,8 @@ impl Problem<'_> {
     /// reversible by Abdou).
     pub fn hessian(&self, phi: &[f64], set: &[usize], warm: &[Vec<f64>]) -> Result<Mat, Failure> {
         let n = set.len();
-        let mut centre = phi.to_vec();
-        let steps: Vec<f64> = set
-            .iter()
-            .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
-            .collect();
-        for (&j, &k) in set.iter().zip(&steps) {
-            let lo = at(&self.layout.lower, j);
-            let hi = at(&self.layout.upper, j);
-            let x = at(phi, j);
-            if hi - lo > 2.0 * k {
-                put(&mut centre, j, x.max(lo + k).min(hi - k));
-            }
-        }
+        let steps = self.hessian_steps(phi, set);
+        let centre = self.hessian_centre(phi, set);
         let f = |x: &[f64]| -> Result<f64, Failure> { Ok(self.eval(x, warm)?.core) };
         let f0 = f(&centre)?;
         let mut r = Mat::zeros(n, n);
