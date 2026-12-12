@@ -311,8 +311,8 @@ fn measure_the_difference_steps() {
                     4.0 * noise / (h * h)
                 );
             }
-            let h_star = libm::cbrt(3.0 * noise / d3.abs()) / scale;
-            let k_star = libm::pow(48.0 * noise / d4.abs(), 0.25) / scale;
+            let h_star = caladrius_math::cbrt(3.0 * noise / d3.abs()) / scale;
+            let k_star = caladrius_math::pow(48.0 * noise / d4.abs(), 0.25) / scale;
             println!("    optimum fraction: gradient {h_star:.1e}, Hessian {k_star:.1e}");
         }
     }

@@ -106,7 +106,7 @@ fn the_squared_iwres_sum_to_n_and_the_least_squares_forms_are_kept() {
         .map(|o| o.residual * o.residual)
         .sum();
     near(&r, "wrss", wrss, 1e-12);
-    near(&r, "aic", 5.0 * libm::log(wrss) + 4.0, 1e-12);
+    near(&r, "aic", 5.0 * caladrius_math::log(wrss) + 4.0, 1e-12);
     // The ML estimate is not the least-squares one for a proportional error.
     assert!(r.get("start.v").is_some());
     assert_ne!(r.get("start.v"), r.get("estimate.v"));
@@ -211,7 +211,10 @@ fn an_exact_fit_has_no_maximum_likelihood() {
         ErrorModel::CombinedSd,
     ] {
         let mut i = f_data(model);
-        i.conc = T.iter().map(|t| 10.0 * libm::exp(-0.2 * t)).collect();
+        i.conc = T
+            .iter()
+            .map(|t| 10.0 * caladrius_math::exp(-0.2 * t))
+            .collect();
         assert_eq!(refusal(&i), FitError::ExactFit, "{model:?}");
     }
 }

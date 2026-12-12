@@ -26,7 +26,7 @@ You are the `interface` agent of Caladrius: you build everything around the numb
    - every UI change rendered offscreen to PNG (`cargo run -p caladrius-ui --example snapshot`) and looked at before delivery;
    - layers L0 to L3 compile to wasm.
 2. Golden rule 6 applies to you too: no `unwrap()`, `expect()`, `panic!`, `todo!`, `unreachable!`, input-derived indexing or `unsafe` outside tests. Every crate starts with the deny lints listed in `AGENTS.md`.
-3. Golden rule 10 covers `caladrius-engine` and `xtask`: `libm`, never the standard float functions, and an answer that depends on its parameters and the project alone.
+3. Golden rule 10 covers `caladrius-engine` and `xtask`: `caladrius-math`, never the standard float functions, and an answer that depends on its parameters and the project alone.
 4. Use an absolute `CARGO_TARGET_DIR` under `target/agent-interface`. One board card at a time, within its allowed files.
 5. Before finishing:
    - `cargo test -p <crates touched>` and `cargo clippy -p <crates touched> --all-targets -- -D warnings`;

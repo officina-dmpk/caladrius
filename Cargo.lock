@@ -580,11 +580,11 @@ name = "caladrius-engine"
 version = "0.3.2"
 dependencies = [
  "caladrius-fit",
+ "caladrius-math",
  "caladrius-models",
  "caladrius-nca",
  "caladrius-project",
  "caladrius-testkit",
- "libm",
  "serde",
  "serde_json",
 ]
@@ -593,12 +593,19 @@ dependencies = [
 name = "caladrius-fit"
 version = "0.3.2"
 dependencies = [
+ "caladrius-math",
  "caladrius-models",
  "caladrius-nca",
  "caladrius-testkit",
- "libm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "caladrius-math"
+version = "0.3.2"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -614,8 +621,8 @@ dependencies = [
 name = "caladrius-models"
 version = "0.3.2"
 dependencies = [
+ "caladrius-math",
  "caladrius-testkit",
- "libm",
  "serde",
  "serde_json",
 ]
@@ -624,8 +631,8 @@ dependencies = [
 name = "caladrius-nca"
 version = "0.3.2"
 dependencies = [
+ "caladrius-math",
  "caladrius-testkit",
- "libm",
  "serde",
  "serde_json",
 ]
@@ -4253,10 +4260,10 @@ dependencies = [
  "caladrius-digest",
  "caladrius-engine",
  "caladrius-fit",
+ "caladrius-math",
  "caladrius-models",
  "caladrius-nca",
  "caladrius-testkit",
- "libm",
  "serde_json",
  "toml",
 ]

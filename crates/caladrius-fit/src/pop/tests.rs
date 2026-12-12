@@ -99,8 +99,8 @@ fn foce_i_on_a_linear_model_with_additive_error_is_the_marginal_likelihood() {
             .collect();
         let l = dense::cholesky(&c).unwrap();
         let w = dense::forward(&l, &e);
-        let log_det: f64 = (0..n).map(|i| 2.0 * libm::log(l.at(i, i))).sum();
-        let want = n as f64 * libm::log(std::f64::consts::TAU)
+        let log_det: f64 = (0..n).map(|i| 2.0 * caladrius_math::log(l.at(i, i))).sum();
+        let want = n as f64 * caladrius_math::log(std::f64::consts::TAU)
             + log_det
             + w.iter().map(|x| x * x).sum::<f64>();
         assert!((out.ofv - want).abs() < 1e-11, "{} {}", out.ofv, want);
@@ -129,7 +129,9 @@ fn foce_i_on_a_linear_model_with_additive_error_is_the_marginal_likelihood() {
         ..request
     })
     .unwrap();
-    assert!((answer.ofv - no_2pi.ofv - 9.0 * libm::log(std::f64::consts::TAU)).abs() < 1e-10);
+    assert!(
+        (answer.ofv - no_2pi.ofv - 9.0 * caladrius_math::log(std::f64::consts::TAU)).abs() < 1e-10
+    );
 }
 
 #[test]

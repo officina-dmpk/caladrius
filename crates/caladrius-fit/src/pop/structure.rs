@@ -54,7 +54,7 @@ impl SubjectModel<'_> {
         let mut p = self.theta.clone();
         for (name, e) in self.random_effects.iter().zip(eta) {
             let slot = p.get_mut(name)?;
-            *slot *= libm::exp(*e);
+            *slot *= caladrius_math::exp(*e);
         }
         Some(p)
     }

@@ -11,7 +11,7 @@ next step (proposed to Abdou, never started on its own) and the learning page li
 - **One agent.** In a cloud session you are the only agent: the roles of `AGENTS.md` section 8 and
   `.claude/agents/*.md` say how work is split, they are not subagents to start. Keep the separations
   that matter: whoever writes an oracle test does not write the code under test, and a change in
-  `caladrius-nca`, `caladrius-models` or `caladrius-fit` gets an independent review before it is done.
+  `caladrius-math`, `caladrius-nca`, `caladrius-models` or `caladrius-fit` gets an independent review before it is done.
 - **Board.** `board/RESUME.md`, `board/INDEX.md`, `board/tasks/T-xxx.md`, `board/LOG.md`,
   `board/QUESTIONS.md`. One card per task; the commit message starts with the task id. Q-013 covers
   pushes of this repository (`AGENTS.md` section 11).

@@ -15,7 +15,7 @@ You are the `oracle` agent of Caladrius: you build the ground truth that the eng
 - Public datasets in `oracle/` (theophylline, indomethacin, textbook worked examples with page references), with expected results produced by a versioned R script using `PKNCA`.
 - The comparison helpers and the tolerances in `caladrius-testkit`. Tolerances are defined once there and never loosened in a test.
 - For a case with no reference, a second, naive implementation in `caladrius-testkit`, never the function under test itself.
-- Tests that fail first. You never modify `caladrius-nca`, `caladrius-models` or `caladrius-fit` to make a test pass. If a test seems wrong, say so in the card and in your report.
+- Tests that fail first. You never modify `caladrius-math`, `caladrius-nca`, `caladrius-models` or `caladrius-fit` to make a test pass. If a test seems wrong, say so in the card and in your report.
 
 ## How
 

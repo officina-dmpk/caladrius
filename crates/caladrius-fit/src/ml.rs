@@ -118,7 +118,7 @@ pub(crate) fn evaluate<M: FitModel>(
 ) -> Option<Eval> {
     let (theta, xi) = zeta.split_at(problem.names.len().min(zeta.len()));
     let pred = problem.predict(theta)?;
-    let ln_2pi = libm::log(2.0 * std::f64::consts::PI);
+    let ln_2pi = caladrius_math::log(2.0 * std::f64::consts::PI);
     let mut sigma = Vec::with_capacity(pred.len());
     let mut m2ll = 0.0;
     for (&y, &f) in problem.y.iter().zip(&pred) {
@@ -126,7 +126,7 @@ pub(crate) fn evaluate<M: FitModel>(
         if !(s.is_finite() && s > 0.0) {
             return None;
         }
-        m2ll += ln_2pi + 2.0 * libm::log(s) + sq((y - f) / s);
+        m2ll += ln_2pi + 2.0 * caladrius_math::log(s) + sq((y - f) / s);
         sigma.push(s);
     }
     m2ll.is_finite().then(|| Eval {

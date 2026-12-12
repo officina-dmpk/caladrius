@@ -51,7 +51,7 @@ pub(crate) fn segment(log: bool, a: &ProfilePoint, b: &ProfilePoint) -> (f64, f6
     // ln C1 - ln C2 rather than ln(C1/C2): the ratio itself may overflow. A difference that
     // rounds to 0 (C1, C2 adjacent floats) falls back to the linear limit.
     let ln_ratio = if log {
-        libm::log(c1) - libm::log(c2)
+        caladrius_math::log(c1) - caladrius_math::log(c2)
     } else {
         0.0
     };
