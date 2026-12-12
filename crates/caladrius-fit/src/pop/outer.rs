@@ -69,7 +69,10 @@ pub(crate) const H_HESSIAN: f64 = 1e-3;
 /// is at most 7e-4 (ξ = 8.5e-5: noise 1.2e4 on R = 1.8e7). With steps of 1e-5 of max(|ξ|, 1) on
 /// the gradient and the Hessian, the gradient in ξ = 8.5e-5 came out as −0.68 where smaller steps
 /// gave +1.42 to +1.45, and the fit of that replicate ended in `no_decrease` after 14 iterations;
-/// with the relative steps it converges in 15.
+/// with the relative steps it converges in 15. This step serves the stop only: the covariance
+/// recomputes the entries of ξ with a larger step and an extrapolation
+/// (`curvature::H_COVARIANCE_XI`, Q-033), because there the noise of 7e-4 reaches the standard
+/// errors.
 pub(crate) const H_HESSIAN_XI: f64 = 1e-4;
 
 /// The smallest scale of a step on ξ, for an error parameter at or very near its bound 0, where a
@@ -210,6 +213,13 @@ enum Search {
     },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: when set, [`Problem::eval_from`] starts from the unshifted modes, as before the
+    /// Bubble start, so that a test can run the same fit both ways on one thread.
+    pub(crate) static PLAIN_WARM_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Problem<'_> {
     fn q(&self) -> usize {
         self.setup.random_effects.len()
@@ -229,6 +239,26 @@ impl Problem<'_> {
             .evaluate_params(&self.layout.params(phi), warm, self.settings())
     }
 
+    /// The objective at `phi`, started from the implicit first-order Bubble shift of `base`
+    /// (evaluated at `from_phi`) with unshifted `base` modes as fallback.
+    pub fn eval_from(
+        &self,
+        phi: &[f64],
+        from_phi: &[f64],
+        base: &Evaluation,
+    ) -> Result<Evaluation, Failure> {
+        #[cfg(test)]
+        if PLAIN_WARM_START.with(std::cell::Cell::get) {
+            return self.eval(phi, &base.warm(self.q()));
+        }
+        let from = self.layout.params(from_phi);
+        let to = self.layout.params(phi);
+        let primary = base.warm_for(self.setup, &from, &to);
+        let fallback = base.warm(self.q());
+        self.setup
+            .evaluate_params_with_fallback(&to, &primary, Some(&fallback), self.settings())
+    }
+
     /// OFV in the convention of the answer, from the `no_2pi` sum.
     pub fn ofv(&self, core: f64) -> f64 {
         match self.setup.convention {
@@ -241,7 +271,7 @@ impl Problem<'_> {
 
     /// The difference step on coordinate j: `fraction · max(|φ_j|, 1)` for θ and Ω, and
     /// `fraction · max(|ξ|, XI_STEP_FLOOR)` for an error parameter (see [`H_GRADIENT`]).
-    fn step_of(&self, phi: &[f64], j: usize, fraction: f64) -> f64 {
+    pub(super) fn step_of(&self, phi: &[f64], j: usize, fraction: f64) -> f64 {
         let x = at(phi, j).abs();
         match self.layout.coords.get(j).map(|c| c.part()) {
             Some(Part::Xi) => fraction * x.max(XI_STEP_FLOOR),
@@ -256,7 +286,29 @@ impl Problem<'_> {
         }
     }
 
-    fn moved(phi: &[f64], j: usize, by: f64) -> Vec<f64> {
+    /// The steps of [`Problem::hessian`] over `set`.
+    fn hessian_steps(&self, phi: &[f64], set: &[usize]) -> Vec<f64> {
+        set.iter()
+            .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
+            .collect()
+    }
+
+    /// The point at which [`Problem::hessian`] differences: `phi`, moved inside by the step on a
+    /// coordinate whose bound is closer than the step.
+    pub(super) fn hessian_centre(&self, phi: &[f64], set: &[usize]) -> Vec<f64> {
+        let mut centre = phi.to_vec();
+        for (&j, &k) in set.iter().zip(&self.hessian_steps(phi, set)) {
+            let lo = at(&self.layout.lower, j);
+            let hi = at(&self.layout.upper, j);
+            let x = at(phi, j);
+            if hi - lo > 2.0 * k {
+                put(&mut centre, j, x.max(lo + k).min(hi - k));
+            }
+        }
+        centre
+    }
+
+    pub(super) fn moved(phi: &[f64], j: usize, by: f64) -> Vec<f64> {
         let mut x = phi.to_vec();
         put(&mut x, j, at(phi, j) + by);
         x
@@ -268,7 +320,6 @@ impl Problem<'_> {
     pub fn gradient(&self, phi: &[f64], base: &Evaluation) -> Result<Gradient, Failure> {
         let p = phi.len();
         let m = base.subjects.len();
-        let warm = base.warm(self.q());
         let mut total = vec![0.0; p];
         let mut per_subject = vec![vec![0.0; p]; m];
         for j in 0..p {
@@ -279,12 +330,12 @@ impl Problem<'_> {
             let room_down = x - h >= lo;
             let room_up = x + h <= hi;
             let up = if room_up {
-                Some(self.eval(&Self::moved(phi, j, h), &warm))
+                Some(self.eval_from(&Self::moved(phi, j, h), phi, base))
             } else {
                 None
             };
             let down = if room_down {
-                Some(self.eval(&Self::moved(phi, j, -h), &warm))
+                Some(self.eval_from(&Self::moved(phi, j, -h), phi, base))
             } else {
                 None
             };
@@ -301,7 +352,7 @@ impl Problem<'_> {
                         _ => None,
                     };
                     let far = if x + 2.0 * h <= hi {
-                        self.eval(&Self::moved(phi, j, 2.0 * h), &warm)
+                        self.eval_from(&Self::moved(phi, j, 2.0 * h), phi, base)
                     } else {
                         Err(failure.unwrap_or(Failure::Covariance(String::new())))
                     }?;
@@ -313,7 +364,7 @@ impl Problem<'_> {
                         _ => None,
                     };
                     let far = if x - 2.0 * h >= lo {
-                        self.eval(&Self::moved(phi, j, -2.0 * h), &warm)
+                        self.eval_from(&Self::moved(phi, j, -2.0 * h), phi, base)
                     } else {
                         Err(failure.unwrap_or(Failure::Covariance(String::new())))
                     }?;
@@ -342,21 +393,23 @@ impl Problem<'_> {
     /// steps of [`H_HESSIAN`] and [`H_HESSIAN_XI`]. Where a bound is closer than the step, the
     /// centre is moved inside by the step on that coordinate (decision taken meanwhile, 2026-11-08,
     /// reversible by Abdou).
+    ///
+    /// Every point of the stencil starts its inner problems from the plain `warm` modes, not from
+    /// the Bubble shift of [`Problem::eval_from`]. A second difference divides by k², so it
+    /// amplifies where the inner modes stop inside their tolerance. With the Bubble start here too,
+    /// the printed standard errors of 24 sealed FOCEI fits moved by up to 0.43 % relative, while the
+    /// estimates moved by at most 3.1e-7. With this stencil kept plain, the printed SEs still move
+    /// by up to 0.23 % and the estimates by up to 8.8e-7, and the drift is in R itself (`r` up to
+    /// 0.115 %, `s` at most 6.4e-7): R is the same function of φ and `warm`, but it is evaluated at
+    /// a slightly different estimate and modes, and its second differences amplify that. That drift
+    /// was the rounding of the ξ second difference, fixed in the covariance R by
+    /// [`Problem::covariance_hessian`] (Q-033, option (b)); after it the same 24 fits give
+    /// SEs within 8.5e-7 of the plain start. This stencil, which decides the stop, stays what it
+    /// was before the Bubble start, bit for bit for a given φ and `warm`.
     pub fn hessian(&self, phi: &[f64], set: &[usize], warm: &[Vec<f64>]) -> Result<Mat, Failure> {
         let n = set.len();
-        let mut centre = phi.to_vec();
-        let steps: Vec<f64> = set
-            .iter()
-            .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
-            .collect();
-        for (&j, &k) in set.iter().zip(&steps) {
-            let lo = at(&self.layout.lower, j);
-            let hi = at(&self.layout.upper, j);
-            let x = at(phi, j);
-            if hi - lo > 2.0 * k {
-                put(&mut centre, j, x.max(lo + k).min(hi - k));
-            }
-        }
+        let steps = self.hessian_steps(phi, set);
+        let centre = self.hessian_centre(phi, set);
         let f = |x: &[f64]| -> Result<f64, Failure> { Ok(self.eval(x, warm)?.core) };
         let f0 = f(&centre)?;
         let mut r = Mat::zeros(n, n);
@@ -398,7 +451,6 @@ impl Problem<'_> {
     /// trial does not lower the OFV. A trial outside the bounds is projected onto them; a trial
     /// whose inner problem fails or whose OFV is not finite is rejected.
     fn search(&self, phi: &[f64], current: &Evaluation, d: &[f64]) -> Search {
-        let warm = current.warm(self.q());
         let mut all_inner = true;
         let mut all_non_finite = true;
         let mut tried = false;
@@ -410,7 +462,7 @@ impl Problem<'_> {
                 break;
             }
             tried = true;
-            match self.eval(&trial, &warm) {
+            match self.eval_from(&trial, phi, current) {
                 Ok(e) if e.core < current.core => {
                     return Search::Accepted {
                         phi: trial,

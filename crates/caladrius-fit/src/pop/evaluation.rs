@@ -12,7 +12,7 @@ use crate::linalg::Mat;
 use super::dense;
 use super::inner::{self, InnerProblem};
 use super::phi::{Layout, Params};
-use super::structure::SubjectModel;
+use super::structure::{Structure, SubjectModel};
 use super::{Method, PopError, Setup, covariance_failed, fo_derivatives_failed, inner_failed};
 
 /// The linearisation of one subject at its conditional mode (at η = 0 for FO), POP-OBJ-02 and
@@ -44,6 +44,8 @@ pub(crate) struct SubjectValue {
     pub eta: Option<Vec<f64>>,
     /// The Newton decrement of η̂_i.
     pub decrement: Option<f64>,
+    /// Posterior covariance P_i = (F_i + Ω⁻¹)⁻¹ at η̂_i for Bubble implicit warm-starts.
+    pub posterior_cov: Option<Mat>,
     /// Kept when asked for.
     pub linearisation: Option<Linearisation>,
 }
@@ -65,7 +67,106 @@ impl Evaluation {
             .map(|s| s.eta.clone().unwrap_or_else(|| vec![0.0; q]))
             .collect()
     }
+
+    /// First-order implicit Bubble warm start shifting each mode from `from` to `to`:
+    /// η̂_i(to) ≈ η̂_i(from) − Δμ + P_i·(Ω_from⁻¹·Δμ + Ω_from⁻¹·ΔΩ·Ω_from⁻¹·η̂_i).
+    /// Applies to FOCE and FOCEI on catalogue log-normal random effects; falls back cleanly to
+    /// `self.warm(q)` on FO, linear models, non-positive-definite Ω, or a subject whose predicted
+    /// shift is larger than [`MAX_SHIFT_INF`].
+    pub fn warm_for(&self, setup: &Setup, from: &Params, to: &Params) -> Vec<Vec<f64>> {
+        let q = setup.random_effects.len();
+        let fallback = self.warm(q);
+        if q == 0
+            || !matches!(setup.method, Method::FoceI | Method::Foce)
+            || !matches!(setup.structure, Structure::Catalogue(_))
+        {
+            return fallback;
+        }
+        let mut d_mu = Vec::with_capacity(q);
+        for name in &setup.random_effects {
+            let Some(&t_from) = from.theta.get(name) else {
+                return fallback;
+            };
+            let Some(&t_to) = to.theta.get(name) else {
+                return fallback;
+            };
+            if !(t_from.is_finite() && t_from > 0.0 && t_to.is_finite() && t_to > 0.0) {
+                return fallback;
+            }
+            d_mu.push(libm::log(t_to / t_from));
+        }
+        let omega_from = from.omega();
+        let omega_to = to.omega();
+        let Some(omega_factor) = dense::cholesky(&omega_from) else {
+            return fallback;
+        };
+        let omega_inv_dmu = dense::solve(&omega_factor, &d_mu);
+        if omega_inv_dmu.iter().any(|x| !x.is_finite()) {
+            return fallback;
+        }
+        let omega_changed =
+            (0..q).any(|r| (0..q).any(|c| omega_to.at(r, c) != omega_from.at(r, c)));
+
+        self.subjects
+            .iter()
+            .zip(fallback)
+            .map(|(sv, fb)| {
+                let (Some(eta), Some(p_i)) = (&sv.eta, &sv.posterior_cov) else {
+                    return fb;
+                };
+                if eta.len() != q || p_i.rows() != q || p_i.cols() != q {
+                    return fb;
+                }
+                let rhs = if omega_changed {
+                    let omega_inv_eta = dense::solve(&omega_factor, eta);
+                    let mut dw_eta = vec![0.0; q];
+                    for (r, slot) in dw_eta.iter_mut().enumerate() {
+                        let mut sum = 0.0;
+                        for (c, &w_eta_c) in omega_inv_eta.iter().enumerate() {
+                            sum += (omega_to.at(r, c) - omega_from.at(r, c)) * w_eta_c;
+                        }
+                        *slot = sum;
+                    }
+                    let omega_inv_dw_eta = dense::solve(&omega_factor, &dw_eta);
+                    omega_inv_dmu
+                        .iter()
+                        .zip(&omega_inv_dw_eta)
+                        .map(|(a, b)| a + b)
+                        .collect::<Vec<_>>()
+                } else {
+                    omega_inv_dmu.clone()
+                };
+                let mut candidate = Vec::with_capacity(q);
+                let mut max_shift = 0.0_f64;
+                for (k, &eta_k) in eta.iter().enumerate() {
+                    let p_rhs_k: f64 = (0..q)
+                        .map(|c| p_i.at(k, c) * rhs.get(c).copied().unwrap_or(0.0))
+                        .sum();
+                    let shift_k = -d_mu.get(k).copied().unwrap_or(0.0) + p_rhs_k;
+                    if !shift_k.is_finite() {
+                        return fb;
+                    }
+                    max_shift = max_shift.max(shift_k.abs());
+                    candidate.push(eta_k + shift_k);
+                }
+                if max_shift > MAX_SHIFT_INF || candidate.iter().any(|x| !x.is_finite()) {
+                    fb
+                } else {
+                    candidate
+                }
+            })
+            .collect()
+    }
 }
+
+/// The largest predicted shift of one subject's mode that [`Evaluation::warm_for`] uses: the
+/// ∞-norm of η̂_i(to) − η̂_i(from), the first-order prediction of how far the mode moves. Beyond
+/// it the subject starts from its unshifted mode instead. η is on the log scale of the parameter
+/// (P = θ·exp(η), POP-MOD-01 in `specs/population.md`), so a shift of 3 multiplies an individual
+/// parameter by e³ ≈ 20; that far from where P_i was computed the first-order prediction is not
+/// trusted. Status: `assumed` (no source and no measurement fixes the value). It only chooses a
+/// start: the inner problem is then solved to the same ε.
+const MAX_SHIFT_INF: f64 = 3.0;
 
 /// Why a point has no objective.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +227,18 @@ impl Setup {
         warm: &[Vec<f64>],
         settings: Settings<'_>,
     ) -> Result<Evaluation, Failure> {
+        self.evaluate_params_with_fallback(p, warm, None, settings)
+    }
+
+    /// Evaluates at `p` using primary `warm` starts and an optional `fallback` (typically the
+    /// unshifted previous modes) before falling back to zero and the start ladder.
+    pub(crate) fn evaluate_params_with_fallback(
+        &self,
+        p: &Params,
+        warm: &[Vec<f64>],
+        fallback: Option<&[Vec<f64>]>,
+        settings: Settings<'_>,
+    ) -> Result<Evaluation, Failure> {
         let q = self.random_effects.len();
         let omega = p.omega();
         let l_inv = p.l_inv();
@@ -139,6 +252,7 @@ impl Setup {
                     core: 0.0,
                     eta: None,
                     decrement: None,
+                    posterior_cov: None,
                     linearisation: None,
                 });
                 continue;
@@ -177,6 +291,7 @@ impl Setup {
                         core: lin.core,
                         eta: None,
                         decrement: None,
+                        posterior_cov: None,
                         linearisation: settings.keep.then(|| Linearisation {
                             pred: ev.pred.clone(),
                             ipred: ev.pred.clone(),
@@ -205,12 +320,17 @@ impl Setup {
                         .get(i)
                         .filter(|w| w.len() == q)
                         .map_or(zero.as_slice(), Vec::as_slice);
+                    let fb = fallback
+                        .and_then(|all| all.get(i))
+                        .filter(|w| w.len() == q)
+                        .map(Vec::as_slice);
                     let mode = if (settings.fail_inner)(&s.id) {
                         None
                     } else {
-                        problem.solve(start)
+                        problem.solve(start, fb)
                     };
                     let point = mode.ok_or_else(|| Failure::Inner(s.id.clone()))?;
+                    let posterior_cov = point.posterior_covariance();
                     // POP-OBJ-02: σ̂ at the individual prediction; POP-OBJ-06: σ⁰.
                     let sigma = sigma0.as_ref().unwrap_or(&point.sigma);
                     let lin =
@@ -219,6 +339,7 @@ impl Setup {
                     SubjectValue {
                         core: lin.core,
                         decrement: Some(point.decrement),
+                        posterior_cov,
                         linearisation: settings.keep.then(|| Linearisation {
                             pred: pred.clone().unwrap_or_default(),
                             ipred: point.ev.pred.clone(),

@@ -20,7 +20,7 @@ fn subject(id: &str, time: &[f64], y: &[f64]) -> SubjectInput {
     }
 }
 
-fn linear_request() -> PopRequest {
+pub(super) fn linear_request() -> PopRequest {
     PopRequest {
         model: Some("identity_linear".to_string()),
         initial: [("theta1".to_string(), 1.0), ("theta2".to_string(), 0.5)]
@@ -670,4 +670,333 @@ fn the_note_of_a_failed_final_re_evaluation_names_its_cause() {
         final_note(&Failure::Covariance(id), &missing),
         "the final re-evaluation at the estimate failed: subject S2 has a prediction or an objective that is not finite, or a linearised covariance that is not positive definite; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again; no PRED, IPRED or IWRES for these subjects, whose prediction or linearisation is not finite at the estimate: S2, S4"
     );
+}
+
+fn oral_warm_request(method: &str, omega_shape: &str) -> PopRequest {
+    oral_warm_request_with(method, omega_shape, &[])
+}
+
+/// [`oral_warm_request`] with more subjects (cl, v, ka), after the eight of the base case.
+fn oral_warm_request_with(method: &str, omega_shape: &str, more: &[(f64, f64, f64)]) -> PopRequest {
+    let times = vec![0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0];
+    let subject_y = |idx: usize, id: &str, cl: f64, v: f64, ka: f64| -> SubjectInput {
+        let dose = 320.0;
+        let out = caladrius_models::run(&caladrius_models::ModelInput {
+            model: ModelId::Oral1,
+            dose,
+            params: [
+                ("cl".to_string(), cl),
+                ("v".to_string(), v),
+                ("ka".to_string(), ka),
+            ]
+            .into_iter()
+            .collect(),
+            times: times.clone(),
+        })
+        .unwrap();
+        let y: Vec<Option<f64>> = out
+            .conc()
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let phase = ((idx * 17 + i * 31) % 19) as f64 - 9.0;
+                let rel = 1.0 + 0.008 * phase;
+                Some((c * rel + 0.04 * phase).max(0.05))
+            })
+            .collect();
+        SubjectInput {
+            id: id.to_string(),
+            dose,
+            time: times.clone(),
+            y,
+            duration: None,
+        }
+    };
+    let omega = if omega_shape == "block" {
+        vec![
+            vec![0.12, 0.03, -0.02],
+            vec![0.03, 0.09, 0.02],
+            vec![-0.02, 0.02, 0.16],
+        ]
+    } else {
+        vec![
+            vec![0.12, 0.0, 0.0],
+            vec![0.0, 0.09, 0.0],
+            vec![0.0, 0.0, 0.16],
+        ]
+    };
+    PopRequest {
+        model: Some("pk1.oral_1".to_string()),
+        initial: [
+            ("cl".to_string(), 2.5),
+            ("v".to_string(), 32.0),
+            ("ka".to_string(), 1.4),
+        ]
+        .into_iter()
+        .collect(),
+        random_effects: Some(vec!["cl".into(), "v".into(), "ka".into()]),
+        omega: Some(omega),
+        omega_shape: Some(omega_shape.to_string()),
+        error_model: Some("combined_sd".to_string()),
+        error_init: Some(vec![0.4, 0.08]),
+        options: PopOptions {
+            method: Some(method.to_string()),
+            ..PopOptions::default()
+        },
+        subjects: Some(
+            vec![
+                subject_y(0, "S1", 1.8, 28.0, 1.9),
+                subject_y(1, "S2", 3.4, 38.0, 1.0),
+                subject_y(2, "S3", 2.1, 24.0, 2.3),
+                subject_y(3, "S4", 3.1, 35.0, 0.8),
+                subject_y(4, "S5", 2.4, 41.0, 1.6),
+                subject_y(5, "S6", 1.6, 29.0, 1.2),
+                subject_y(6, "S7", 2.9, 26.0, 1.5),
+                subject_y(7, "S8", 2.2, 34.0, 2.1),
+            ]
+            .into_iter()
+            .chain(
+                more.iter()
+                    .enumerate()
+                    .map(|(k, &(cl, v, ka))| subject_y(8 + k, &format!("S{}", 9 + k), cl, v, ka)),
+            )
+            .collect(),
+        ),
+        ..PopRequest::default()
+    }
+}
+
+/// The number of inner points evaluated on this thread by `f`, and its result.
+fn inner_points<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = inner::POINTS.with(std::cell::Cell::get);
+    let out = f();
+    (out, inner::POINTS.with(std::cell::Cell::get) - before)
+}
+
+#[test]
+fn bubble_warm_start_reduces_inner_points_on_theta_and_omega_shifts() {
+    for (method, shape) in [
+        ("foce_i", "diagonal"),
+        ("foce_i", "block"),
+        ("foce", "diagonal"),
+    ] {
+        let request = oral_warm_request(method, shape);
+        let setup = Setup::new(&request).unwrap();
+        let layout = setup.layout();
+        let problem = outer::Problem {
+            setup: &setup,
+            layout: &layout,
+        };
+        let phi0 = layout.phi(&setup.start);
+        let base = problem.eval(&phi0, &[]).unwrap();
+        assert!(base.subjects.iter().all(|s| s.posterior_cov.is_some()));
+
+        let mut shifted_params = setup.start.clone();
+        *shifted_params.theta.get_mut("cl").unwrap() *= 1.18;
+        *shifted_params.theta.get_mut("v").unwrap() *= 0.88;
+        *shifted_params.theta.get_mut("ka").unwrap() *= 1.22;
+        let shifted_diag = shifted_params.l.at(0, 0) * 1.12;
+        shifted_params.l.set(0, 0, shifted_diag);
+        let phi_shifted = layout.phi(&shifted_params);
+
+        let (naive, naive_points) = inner_points(|| {
+            problem
+                .eval(&phi_shifted, &base.warm(setup.random_effects.len()))
+                .unwrap()
+        });
+        let (bubble, bubble_points) =
+            inner_points(|| problem.eval_from(&phi_shifted, &phi0, &base).unwrap());
+
+        assert!(
+            (naive.core - bubble.core).abs() < 1e-11,
+            "{method}/{shape}: core mismatch {} vs {}",
+            naive.core,
+            bubble.core
+        );
+        assert!(
+            bubble_points < naive_points,
+            "{method}/{shape}: expected fewer inner points with the Bubble warm start (got {bubble_points} vs naive {naive_points})"
+        );
+
+        let grad = problem.gradient(&phi0, &base).unwrap();
+        let free: Vec<usize> = (0..layout.len())
+            .filter(|&j| !layout.on_bound(&phi0, j))
+            .collect();
+        let hess = problem
+            .hessian(&phi0, &free, &base.warm(setup.random_effects.len()))
+            .unwrap();
+        assert!(grad.total.iter().all(|v| v.is_finite()));
+        assert_eq!(hess.rows(), free.len());
+
+        // Large jump (> 3.0 log units) falls back cleanly without breaking convergence.
+        let mut huge = setup.start.clone();
+        *huge.theta.get_mut("cl").unwrap() *= 100.0;
+        let q = setup.random_effects.len();
+        assert_eq!(base.warm_for(&setup, &setup.start, &huge), base.warm(q));
+
+        let fitted = run(&request).unwrap();
+        assert_eq!(
+            fitted.status, "converged",
+            "{method}/{shape}: {}",
+            fitted.status
+        );
+    }
+}
+
+/// Sets [`outer::PLAIN_WARM_START`] for the life of the guard, and clears it even on a panic.
+struct PlainWarmStart;
+
+impl PlainWarmStart {
+    fn on() -> Self {
+        outer::PLAIN_WARM_START.with(|f| f.set(true));
+        PlainWarmStart
+    }
+}
+
+impl Drop for PlainWarmStart {
+    fn drop(&mut self) {
+        outer::PLAIN_WARM_START.with(|f| f.set(false));
+    }
+}
+
+/// Walks two answers of the same shape and returns the largest relative gap |a − b|/|b| over
+/// their numbers; panics, naming the path, where the shapes differ (a null on one side only, a
+/// missing key) or where `tol` refuses a pair.
+fn largest_gap(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    tol: caladrius_testkit::Tolerance,
+    path: &str,
+) -> f64 {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+            assert!(tol.accepts(x, y), "{path}: Bubble {x} vs plain {y}");
+            if y == 0.0 {
+                (x - y).abs()
+            } else {
+                ((x - y) / y).abs()
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            assert_eq!(x.len(), y.len(), "{path}: lengths differ");
+            x.iter()
+                .zip(y)
+                .enumerate()
+                .map(|(i, (x, y))| largest_gap(x, y, tol, &format!("{path}[{i}]")))
+                .fold(0.0, f64::max)
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            assert_eq!(
+                x.keys().collect::<Vec<_>>(),
+                y.keys().collect::<Vec<_>>(),
+                "{path}: keys differ"
+            );
+            x.iter()
+                .map(|(k, v)| largest_gap(v, &y[k], tol, &format!("{path}.{k}")))
+                .fold(0.0, f64::max)
+        }
+        _ => {
+            assert_eq!(a, b, "{path}: values differ");
+            0.0
+        }
+    }
+}
+
+/// Two subjects more than the eight of [`oral_warm_request`]: with eight subjects and eight free
+/// parameters S, a sum of eight rank-one terms whose gradients nearly cancel at the estimate, is
+/// singular and the `s` and `sandwich` standard errors are not computed.
+const MORE_SUBJECTS: &[(f64, f64, f64)] = &[(2.7, 31.0, 1.7), (1.9, 37.0, 1.1)];
+
+/// The complete fit of `request` with the Bubble start of the gradient and the line search, and
+/// with the plain warm start of the modes at the base point (as before the Bubble start): same
+/// status and iterations, estimates within `FIT_PARAMETERS`, OFV within `FIT_WEIGHTED_SS`, and
+/// the three kinds of standard errors within `POP_SE`, now that R is evaluated from the plain
+/// warm start in both. Returns the largest gaps (estimates, OFV, SE by kind).
+fn bubble_and_plain_fits_agree(request: &PopRequest) -> (f64, f64, BTreeMap<String, f64>) {
+    use caladrius_testkit::Tolerance;
+    let (bubble, bubble_points) = inner_points(|| run(request).unwrap());
+    let (plain, plain_points) = inner_points(|| {
+        let _plain = PlainWarmStart::on();
+        run(request).unwrap()
+    });
+    // The switch is wired: the two fits did not take the same inner path.
+    assert_ne!(bubble_points, plain_points);
+    eprintln!("inner points of the fit: Bubble {bubble_points}, plain {plain_points}");
+    assert_eq!(bubble.status, "converged");
+    assert_eq!(bubble.status, plain.status);
+    assert_eq!(bubble.iterations, plain.iterations);
+    let estimates = largest_gap(
+        &json(&bubble.estimate),
+        &json(&plain.estimate),
+        Tolerance::FIT_PARAMETERS,
+        "estimate",
+    );
+    let ofv = largest_gap(
+        &json(&bubble.ofv),
+        &json(&plain.ofv),
+        Tolerance::FIT_WEIGHTED_SS,
+        "ofv",
+    );
+    let by_kind_b = bubble.se_by_kind.as_ref().unwrap();
+    let by_kind_p = plain.se_by_kind.as_ref().unwrap();
+    assert_eq!(by_kind_b.keys().collect::<Vec<_>>(), ["r", "s", "sandwich"]);
+    let mut se = BTreeMap::new();
+    for (kind, b) in by_kind_b {
+        let p = &by_kind_p[kind];
+        // Not a vacuous comparison: every free parameter has a standard error.
+        assert!(b.theta.values().all(Option::is_some), "{kind}: {b:?}");
+        se.insert(
+            kind.clone(),
+            largest_gap(&json(b), &json(p), Tolerance::POP_SE, kind),
+        );
+    }
+    largest_gap(&json(&bubble.se), &json(&plain.se), Tolerance::POP_SE, "se");
+    (estimates, ofv, se)
+}
+
+/// Any part of an answer as a JSON value, for [`largest_gap`].
+fn json<T: serde::Serialize>(x: &T) -> serde_json::Value {
+    serde_json::to_value(x).unwrap()
+}
+
+#[test]
+fn a_focei_fit_with_the_bubble_start_matches_the_plain_warm_start() {
+    let request = oral_warm_request_with("foce_i", "diagonal", MORE_SUBJECTS);
+    let (estimates, ofv, se) = bubble_and_plain_fits_agree(&request);
+    eprintln!("foce_i: largest gaps, estimates {estimates:e}, ofv {ofv:e}, se {se:?}");
+}
+
+#[test]
+fn a_foce_fit_with_the_bubble_start_matches_the_plain_warm_start() {
+    let request = oral_warm_request_with("foce", "diagonal", MORE_SUBJECTS);
+    let (estimates, ofv, se) = bubble_and_plain_fits_agree(&request);
+    eprintln!("foce: largest gaps, estimates {estimates:e}, ofv {ofv:e}, se {se:?}");
+}
+
+#[test]
+fn the_hessian_does_not_use_the_bubble_start() {
+    // R is evaluated from the plain warm start whatever the switch, so it is the R of the warm
+    // start before the Bubble start, bit for bit, for a given φ and warm start. (S comes from the
+    // gradient, which keeps the Bubble start; the complete fits below compare the three kinds.)
+    let request = oral_warm_request("foce_i", "block");
+    let setup = Setup::new(&request).unwrap();
+    let layout = setup.layout();
+    let problem = outer::Problem {
+        setup: &setup,
+        layout: &layout,
+    };
+    let phi0 = layout.phi(&setup.start);
+    let base = problem.eval(&phi0, &[]).unwrap();
+    let warm = base.warm(setup.random_effects.len());
+    let free: Vec<usize> = (0..layout.len())
+        .filter(|&j| !layout.on_bound(&phi0, j))
+        .collect();
+    let with_bubble = problem.hessian(&phi0, &free, &warm).unwrap();
+    let plain = {
+        let _plain = PlainWarmStart::on();
+        problem.hessian(&phi0, &free, &warm).unwrap()
+    };
+    assert_eq!(with_bubble, plain);
 }
