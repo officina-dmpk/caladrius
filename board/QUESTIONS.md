@@ -366,6 +366,7 @@ T-174 (verdict (a), reviewed): on the 200 sealed replicates of `accurate`, an in
 - Option (a): fit the 200 replicates in R with the other FOCEI forms of OP-02 (the three POP-OBJ-04 Laplace forms) and against a fresh draw under a new seed, then decide which form the engine follows. The bias check stays red meanwhile. About one oracle card.
 - Option (b): record the shift as a documented method difference (`specs/differences.md`, D-xx: FOCEI against the exact likelihood on design A) and change the check of cl into a check against the R FOCEI reference, keeping saemix as the second look. Needs your yes, because it changes what the sealed test asserts.
 - Decision meanwhile: nothing changes; the check stays red with its numbers. Recommendation: (a) first, then (b) for the forms that keep a shift.
+- **Answer (Abdou, 2026-12-12, in chat): both, (a) first, then (b) for the forms that keep a shift.** Cards T-195 (a) and T-196 (b), iteration T-192.
 
 ## Q-032 (2026-11-16, orchestrator): post-demo cleanup, deletions outside the repository (T-190)
 
