@@ -1012,18 +1012,54 @@ fn sealed_user_start() -> Value {
 }
 
 /// POP-EST-03: a second-order condition that fails at the candidate (R not positive definite) and a return to the
-/// same point is `singular`. Here theta2 cannot be identified: every time is 0, so the slope column and theta2 have
-/// no effect on the objective and R is singular at every point.
+/// same point is `singular`. The request is valid under the spec (DAT-ORD-01 refuses repeated times of one subject,
+/// not one observation per subject): each subject of `fit_q2_diag` keeps only its first observation, so every row
+/// is at the same time t. In the identity-linear model of POP-MOD-05 the mean theta1 + theta2.t and the design
+/// (1, t) are then the same for all rows, so theta1 and theta2 enter only through theta1 + theta2.t, and omega_1,
+/// omega_2 and sigma^2 only through the single variance omega_1 + omega_2.t^2 + sigma^2: the objective is flat along
+/// several directions at every point, and R is singular there.
 #[test]
 fn an_unidentifiable_slope_ends_with_the_status_singular() {
+    let case = fit_case("fit_q2_diag");
+    let mut req = case_request(&case, "generating_values");
+    for s in req["subjects"].as_array_mut().unwrap() {
+        for k in ["time", "y"] {
+            let first = s[k][0].clone();
+            s[k] = json!([first]);
+        }
+    }
+    let answer = fit_ok(&req, "one observation per subject, all at the same time");
+    check_not_converged(&answer, Some("singular"), "one common time (R singular)");
+}
+
+/// DAT-ORD-01: two observations of one subject at the same time are `duplicate_times`, and the sentence names the
+/// subject (the former way to reach `singular`: every time set to 0).
+#[test]
+fn all_times_zero_is_refused_with_duplicate_times_naming_the_subject() {
     let case = fit_case("fit_q2_diag");
     let mut req = case_request(&case, "generating_values");
     for s in req["subjects"].as_array_mut().unwrap() {
         let n = s["time"].as_array().unwrap().len();
         s["time"] = json!(vec![0.0; n]);
     }
-    let answer = fit_ok(&req, "all times 0");
-    check_not_converged(&answer, Some("singular"), "all times 0 (R singular)");
+    // Every subject is affected, so every subject is named (POP-INN-03 item 6), each followed by `;`
+    // so that `S1` is not matched inside `S10`.
+    let ids: Vec<String> = req["subjects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    match population_fit(&req) {
+        Err(e)
+            if e.code == "duplicate_times"
+                && ids
+                    .iter()
+                    .all(|id| e.message.contains(&format!("of subject {id};"))) => {}
+        other => panic!(
+            "DAT-ORD-01: all times 0 is `duplicate_times` naming every subject ({ids:?}), got {other:?}"
+        ),
+    }
 }
 
 /// POP-EST-03: `inner_failed` when every trial point of the line search has an inner problem that fails. A start
