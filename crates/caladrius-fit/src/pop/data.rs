@@ -1,8 +1,10 @@
 //! The subjects of a population run (POP-DAT-01): from the inline `subjects` of the request or from
 //! a table in the event layout (`ID`, `TIME`, `DV`, `AMT`, `EVID`, optionally `MDV`, `ADDL`, `SS`,
 //! `DUR`), then the exclusions of `exclude_subjects`, then the refusals of the dataset that belong to
-//! a subject (POP-INN-03 items 6 and 7), then the observations that enter the fit: y present and a
-//! time at or after the dose (an observation before the dose is left out, `before_dose`).
+//! a subject (DAT-ORD-01: a time that goes back, two observations at one time; POP-INN-03 items 6
+//! and 7), then the observations that enter the fit: y present and a time at or after the dose (an
+//! observation before the dose is left out, `before_dose`). The rows are never re-sorted: the order
+//! of the observations is the order of the CWRES in the Cholesky form (POP-DIA-02).
 //!
 //! The library reads no file (layer L0): the host reads the table named by `dataset_file` and puts
 //! its text in [`PopRequest::dataset_text`].
@@ -30,9 +32,40 @@ struct Raw {
     /// (time, observation) of each observation row; the time is absolute (the dose row's time is
     /// subtracted later).
     observations: Vec<(f64, Option<f64>)>,
-    /// (row of the subject from 1, column) of each row that asks for additional doses or a steady
-    /// state.
+    /// (data row of the table from 1, column) of each row that asks for additional doses or a
+    /// steady state.
     history: Vec<(usize, String)>,
+    /// Every row of the subject in the order given, dose rows included: (its number, its time,
+    /// whether it is an observation row), for DAT-ORD-01. The number is the data row of the table
+    /// (from 1), or the position (from 1) of the time in the subject's `time` for an inline subject.
+    rows: Vec<(usize, f64, bool)>,
+    /// Where the rows come from, for the sentences of DAT-ORD-01.
+    source: Source,
+}
+
+/// Where a subject was given: the words of its DAT-ORD-01 sentences.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Source {
+    Inline,
+    Table,
+}
+
+impl Source {
+    /// What a row is called.
+    fn row(self) -> &'static str {
+        match self {
+            Source::Inline => "position",
+            Source::Table => "row",
+        }
+    }
+
+    /// What to do about a time that goes back.
+    fn sort(self) -> &'static str {
+        match self {
+            Source::Inline => "give the times of each subject in increasing order",
+            Source::Table => "sort the rows by subject and time",
+        }
+    }
 }
 
 /// The subjects used by the run, in dataset order, after the exclusions and the dataset refusals.
@@ -64,8 +97,7 @@ pub(crate) fn subjects(request: &PopRequest) -> Result<Vec<Subject>, PopError> {
         }
     };
     let raw = exclude(raw, &request.options.exclude_subjects)?;
-    refuse_history(&raw)?;
-    refuse_dose_rows(&raw)?;
+    refuse_subjects(&raw)?;
     Ok(raw.into_iter().filter_map(used).collect())
 }
 
@@ -117,6 +149,8 @@ fn inline(list: &[super::SubjectInput]) -> Result<Vec<Raw>, PopError> {
             doses: vec![(0.0, s.dose, s.duration)],
             observations: s.time.iter().copied().zip(s.y.iter().copied()).collect(),
             history: Vec::new(),
+            rows: (1..).zip(&s.time).map(|(k, &t)| (k, t, true)).collect(),
+            source: Source::Inline,
         });
     }
     Ok(out)
@@ -175,7 +209,7 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
         .filter_map(|n| column(n).map(|c| (c, n.to_ascii_lowercase())))
         .collect();
     let mut out: Vec<Raw> = Vec::new();
-    for (index, line) in lines {
+    for (data_row, (index, line)) in (1..).zip(lines) {
         let line_no = index + 1;
         let fields: Vec<&str> = line
             .split(',')
@@ -225,6 +259,8 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
                     doses: Vec::new(),
                     observations: Vec::new(),
                     history: Vec::new(),
+                    rows: Vec::new(),
+                    source: Source::Table,
                 });
                 out.len() - 1
             }
@@ -232,11 +268,10 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
         let Some(subject) = out.get_mut(position) else {
             continue;
         };
-        let row = subject.doses.len() + subject.observations.len() + 1;
         for (c, name) in &history_cols {
             if let Some(text) = cell(&fields, Some(*c)) {
                 if number(text, line_no, name)? != 0.0 {
-                    subject.history.push((row, name.clone()));
+                    subject.history.push((data_row, name.clone()));
                 }
             }
         }
@@ -253,6 +288,7 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
                 .map(|d| number(d, line_no, "DUR"))
                 .transpose()?;
             subject.doses.push((time, amount, duration));
+            subject.rows.push((data_row, time, false));
         } else {
             let missing = cell(&fields, mdv_col)
                 .map(|m| number(m, line_no, "MDV"))
@@ -266,6 +302,7 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
                     .transpose()?
             };
             subject.observations.push((time, y));
+            subject.rows.push((data_row, time, true));
         }
     }
     Ok(out)
@@ -293,47 +330,86 @@ fn exclude(raw: Vec<Raw>, labels: &[String]) -> Result<Vec<Raw>, PopError> {
         .collect())
 }
 
-/// POP-INN-03 item 6: additional doses or a steady state.
-fn refuse_history(raw: &[Raw]) -> Result<(), PopError> {
-    let sentences: Vec<String> = raw
+/// The refusals of the dataset that belong to a subject, routed as POP-INN-03 item 6 says: one
+/// sentence per affected subject, in dataset order, and the code of the first affected subject.
+/// A subject's refusal is the first of its checks that fails, in this order: DAT-ORD-01 (the rows
+/// as given, the first check of the reading), POP-INN-03 item 6 (additional doses or a steady
+/// state), POP-INN-03 item 7 (one dose row). An excluded subject was removed before.
+fn refuse_subjects(raw: &[Raw]) -> Result<(), PopError> {
+    let refusals: Vec<(PopErrorCode, String)> = raw
         .iter()
-        .flat_map(|r| {
-            r.history.iter().map(move |(row, col)| {
-                format!(
-                    "row {row} of subject {} asks for additional doses or a steady state (`{col}`), which are not supported in this version; give each dose on its own row.",
-                    r.id
-                )
-            })
+        .filter_map(|r| {
+            order_refusal(r)
+                .or_else(|| history_refusal(r))
+                .or_else(|| dose_rows_refusal(r))
         })
         .collect();
-    if sentences.is_empty() {
+    let Some(&(code, _)) = refusals.first() else {
         return Ok(());
-    }
+    };
+    let sentences: Vec<String> = refusals.into_iter().map(|(_, s)| s).collect();
     Err(PopError {
-        code: PopErrorCode::UnsupportedHistory,
+        code,
         message: sentences.join(" "),
     })
 }
 
+/// DAT-ORD-01 for one subject, at its first row in fault: within a subject the rows are in
+/// non-decreasing time (every row, dose rows included: DAT-ERR-01, `time_not_increasing`), and two
+/// observation rows never share a time (`duplicate_times`; a dose and an observation may).
+/// Checked on the rows as given, before any row is left out; nothing is sorted. A subject with
+/// both problems is refused for the time going back.
+fn order_refusal(r: &Raw) -> Option<(PopErrorCode, String)> {
+    let backwards = r.rows.windows(2).find_map(|pair| match pair {
+        [(_, before, _), (row, time, _)] if time < before => Some(format!(
+            "time goes back at {} {row} of subject {} ({time} after {before}); a profile is listed in time order: {}.",
+            r.source.row(),
+            r.id,
+            r.source.sort()
+        )),
+        _ => None,
+    });
+    if let Some(sentence) = backwards {
+        return Some((PopErrorCode::TimeNotIncreasing, sentence));
+    }
+    let observed: Vec<&(usize, f64, bool)> = r.rows.iter().filter(|x| x.2).collect();
+    observed
+        .windows(2)
+        .find_map(|pair| match pair {
+            [(_, before, _), (row, time, _)] if time == before => Some(format!(
+                "time {time} appears twice at {} {row} of subject {}; two observations of one subject at the same time are refused: keep one of them, or give them to different subjects.",
+                r.source.row(),
+                r.id
+            )),
+            _ => None,
+        })
+        .map(|sentence| (PopErrorCode::DuplicateTimes, sentence))
+}
+
+/// POP-INN-03 item 6: additional doses or a steady state, at the subject's first such row (the
+/// table's data row, as in the sentences of DAT-ORD-01).
+fn history_refusal(r: &Raw) -> Option<(PopErrorCode, String)> {
+    let (row, col) = r.history.first()?;
+    Some((
+        PopErrorCode::UnsupportedHistory,
+        format!(
+            "row {row} of subject {} asks for additional doses or a steady state (`{col}`), which are not supported in this version; give each dose on its own row.",
+            r.id
+        ),
+    ))
+}
+
 /// POP-INN-03 item 7: one dose row per subject.
-fn refuse_dose_rows(raw: &[Raw]) -> Result<(), PopError> {
-    let sentences: Vec<String> = raw
-        .iter()
-        .filter(|r| r.doses.len() != 1)
-        .map(|r| {
+fn dose_rows_refusal(r: &Raw) -> Option<(PopErrorCode, String)> {
+    (r.doses.len() != 1).then(|| {
+        (
+            PopErrorCode::UnsupportedHistory,
             format!(
                 "subject {} has {} dose rows; the population fit of this version analyses a single dose per subject. Give one dose row per subject, or exclude the subject with `exclude_subjects`.",
                 r.id,
                 r.doses.len()
-            )
-        })
-        .collect();
-    if sentences.is_empty() {
-        return Ok(());
-    }
-    Err(PopError {
-        code: PopErrorCode::UnsupportedHistory,
-        message: sentences.join(" "),
+            ),
+        )
     })
 }
 

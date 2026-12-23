@@ -481,6 +481,8 @@ fn a_subject_written_with_one_row_per_observation_reads_into_the_arrays() {
             pred: vec![1.25, 1.5],
             ipred: Some(vec![1.2, 1.6]),
             iwres: Some(vec![Some(0.25), None]),
+            cwres_cholesky: None,
+            cwres_diagonal: None,
         },
         SubjectAnswer {
             id: "S2".to_string(),
@@ -494,6 +496,8 @@ fn a_subject_written_with_one_row_per_observation_reads_into_the_arrays() {
             pred: vec![1.25],
             ipred: None,
             iwres: None,
+            cwres_cholesky: None,
+            cwres_diagonal: None,
         },
         SubjectAnswer {
             id: "S3".to_string(),
@@ -507,6 +511,8 @@ fn a_subject_written_with_one_row_per_observation_reads_into_the_arrays() {
             pred: vec![],
             ipred: None,
             iwres: None,
+            cwres_cholesky: None,
+            cwres_diagonal: None,
         },
     ];
     assert_eq!(subjects, want);
@@ -518,7 +524,7 @@ fn a_subject_written_with_one_row_per_observation_reads_into_the_arrays() {
     }
 }
 
-const FIXED_NOTE: &str = "; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again";
+const FIXED_NOTE: &str = "; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED, IWRES and CWRES are computed at those modes without solving the inner problems again";
 
 #[test]
 fn a_final_re_evaluation_that_fails_keeps_the_diagnostics_and_says_why() {
@@ -670,7 +676,7 @@ fn the_note_of_a_failed_final_re_evaluation_names_its_cause() {
     let missing = ["S2".to_string(), "S4".to_string()];
     assert_eq!(
         final_note(&Failure::Covariance(id), &missing),
-        "the final re-evaluation at the estimate failed: subject S2 has a prediction or an objective that is not finite, or a linearised covariance that is not positive definite; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again; no PRED, IPRED or IWRES for these subjects, whose prediction or linearisation is not finite at the estimate: S2, S4"
+        "the final re-evaluation at the estimate failed: subject S2 has a prediction or an objective that is not finite, or a linearised covariance that is not positive definite; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED, IWRES and CWRES are computed at those modes without solving the inner problems again; no PRED, IPRED, IWRES or CWRES for these subjects, whose prediction or linearisation is not finite at the estimate: S2, S4"
     );
 }
 
@@ -1617,4 +1623,507 @@ fn chord_polish_preserves_hessian_and_cuts_inner_points() {
             "foce_i/{shape}: covariance_hessian gap {cov_gap:e}"
         );
     }
+}
+
+// ---------------------------------------------------------------- CWRES (POP-DIA-02, T-193)
+
+/// C = Z·Ω·Zᵀ + a²·I of the linear model of [`linear_request`] (z_powers 0 and 1, so the row of
+/// observation j is (1, t_j)), written out from the request, not from the engine's linearisation.
+fn linear_c(times: &[f64]) -> Vec<Vec<f64>> {
+    let omega = [[0.3, 0.05], [0.05, 0.2]];
+    let a = 0.4;
+    times
+        .iter()
+        .enumerate()
+        .map(|(i, &ti)| {
+            times
+                .iter()
+                .enumerate()
+                .map(|(j, &tj)| {
+                    let zi = [1.0, ti];
+                    let zj = [1.0, tj];
+                    let mut s = 0.0;
+                    for k in 0..2 {
+                        for l in 0..2 {
+                            s += zi[k] * omega[k][l] * zj[l];
+                        }
+                    }
+                    if i == j { s + a * a } else { s }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn the_cwres_of_a_linear_model_are_its_marginal_residuals() {
+    // On a linear model E_i = PRED (the slope of ŷ in η is G whatever η̂ is) and C_i = Z·Ω·Zᵀ +
+    // a²·I: Σ_j w_ij² = (y − E)ᵀC⁻¹(y − E) by an independent Gaussian elimination, and the diagonal
+    // form is (y_j − E_j)/√C_jj. Additive error, so `foce` and `foce_i` share C. Unitless.
+    for method in [None, Some("foce")] {
+        let mut request = linear_request();
+        request.options.method = method.map(str::to_string);
+        let answer = run(&request).unwrap();
+        for (s, out) in request
+            .subjects
+            .as_ref()
+            .unwrap()
+            .iter()
+            .zip(&answer.subjects)
+        {
+            let ys: Vec<f64> = s.y.iter().map(|y| y.unwrap()).collect();
+            let r: Vec<f64> = s
+                .time
+                .iter()
+                .zip(&ys)
+                .map(|(&t, &y)| y - (1.0 + 0.5 * t))
+                .collect();
+            let c = linear_c(&s.time);
+            let c_inv_r = gauss_solve(&c, &r);
+            let distance: f64 = r.iter().zip(&c_inv_r).map(|(a, b)| a * b).sum();
+            let chol: Vec<f64> = out
+                .cwres_cholesky
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.unwrap())
+                .collect();
+            let diag: Vec<f64> = out
+                .cwres_diagonal
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.unwrap())
+                .collect();
+            assert_eq!(chol.len(), 3);
+            assert_eq!(diag.len(), 3);
+            let sum_w2: f64 = chol.iter().map(|w| w * w).sum();
+            assert!(
+                (sum_w2 - distance).abs() < 1e-12 * distance.max(1.0),
+                "{method:?} {}: {sum_w2} vs {distance}",
+                s.id
+            );
+            // The first element of the Cholesky form is the first diagonal one (L_11 = √C_11).
+            assert!((chol[0] - diag[0]).abs() < 1e-12, "{out:?}");
+            for (j, (&w, &rj)) in diag.iter().zip(&r).enumerate() {
+                let want = rj / c[j][j].sqrt();
+                assert!(
+                    (w - want).abs() < 1e-12,
+                    "{method:?} {} {j}: {w} vs {want}",
+                    s.id
+                );
+            }
+        }
+    }
+    // FO has no η̂: no CWRES (POP-OBJ-03), and both fields are serialized as null.
+    let mut fo = linear_request();
+    fo.options.method = Some("fo".to_string());
+    let answer = run(&fo).unwrap();
+    for out in &answer.subjects {
+        assert!(
+            out.cwres_cholesky.is_none() && out.cwres_diagonal.is_none(),
+            "{out:?}"
+        );
+    }
+    let json = serde_json::to_value(&answer).unwrap();
+    let s0 = json["subjects"][0].as_object().unwrap();
+    assert!(s0.contains_key("cwres_cholesky") && s0["cwres_cholesky"].is_null());
+    assert!(s0.contains_key("cwres_diagonal") && s0["cwres_diagonal"].is_null());
+}
+
+fn hand_linearisation(e: Vec<f64>, l: [[f64; 2]; 2]) -> evaluation::Linearisation {
+    let mut c_factor = crate::linalg::Mat::zeros(2, 2);
+    for (i, row) in l.iter().enumerate() {
+        for (j, &x) in row.iter().enumerate() {
+            c_factor.set(i, j, x);
+        }
+    }
+    evaluation::Linearisation {
+        e,
+        c_factor,
+        g: Vec::new(),
+        sigma: Vec::new(),
+        pred: Vec::new(),
+        ipred: Vec::new(),
+        core: 0.0,
+    }
+}
+
+#[test]
+fn the_cholesky_cwres_square_to_the_distance_term_on_a_hand_case() {
+    // L = [[2, 0], [1, 2]], C = L·Lᵀ = [[4, 2], [2, 5]], y − E = (2, 3): w = L⁻¹(2, 3) = (1, 1), so
+    // Σ w² = 2; and rᵀC⁻¹r with C⁻¹ = [[5, −2], [−2, 4]]/16 is (5·4 − 2·2·2·3 + 4·9)/16 = 2.
+    let lin = hand_linearisation(vec![1.0, -1.0], [[2.0, 0.0], [1.0, 2.0]]);
+    let y = [3.0, 2.0];
+    let (chol, diag) = diagnostics::cwres(&y, &lin).unwrap();
+    assert_eq!(chol, vec![Some(1.0), Some(1.0)]);
+    let r = [2.0, 3.0];
+    let quadratic = (5.0 * r[0] * r[0] - 2.0 * 2.0 * r[0] * r[1] + 4.0 * r[1] * r[1]) / 16.0;
+    let sum_w2: f64 = chol.iter().map(|w| w.unwrap() * w.unwrap()).sum();
+    assert_eq!(sum_w2, quadratic);
+    // (y_j − E_j)/√C_jj: 2/√4 and 3/√5.
+    assert_eq!(diag[0], Some(1.0));
+    assert!((diag[1].unwrap() - 3.0 / 5.0_f64.sqrt()).abs() < 1e-15);
+}
+
+#[test]
+fn a_cwres_that_is_not_finite_is_null_and_a_mismatch_gives_none() {
+    // A NaN observation: its residual and every later element of the Cholesky form are NaN
+    // (forward substitution carries it), the diagonal form only at its own row.
+    let lin = hand_linearisation(vec![1.0, -1.0], [[2.0, 0.0], [1.0, 2.0]]);
+    let (chol, diag) = diagnostics::cwres(&[f64::NAN, 2.0], &lin).unwrap();
+    assert_eq!(chol, vec![None, None]);
+    assert_eq!(diag, vec![None, Some(3.0 / 5.0_f64.sqrt())]);
+    // A zero variance on the diagonal: division by zero, null, never a panic.
+    let flat = hand_linearisation(vec![0.0, 0.0], [[0.0, 0.0], [0.0, 1.0]]);
+    let (chol, diag) = diagnostics::cwres(&[1.0, 1.0], &flat).unwrap();
+    assert_eq!(chol, vec![None, None]);
+    assert_eq!(diag, vec![None, Some(1.0)]);
+    // Lengths that disagree: no arrays rather than short ones.
+    assert!(diagnostics::cwres(&[1.0], &lin).is_none());
+    assert!(diagnostics::cwres(&[1.0, 2.0, 3.0], &lin).is_none());
+    let short = evaluation::Linearisation {
+        e: vec![1.0],
+        ..lin.clone()
+    };
+    assert!(diagnostics::cwres(&[1.0, 2.0], &short).is_none());
+}
+
+#[test]
+fn a_subject_without_a_linearisation_has_null_cwres() {
+    // The subject of `a_subject_whose_mode_gives_no_finite_prediction_is_listed`: its arrays are
+    // empty, its CWRES null; the other subject has both, one element per observation.
+    let setup = Setup::new(&bolus_request()).unwrap();
+    let (mut bare, _) = bare_and_kept(&setup);
+    bare.subjects[1].eta = Some(vec![f64::NAN]);
+    let (again, _) = setup.linearise_at_modes(&setup.start, &bare);
+    let answer = setup.answer("evaluated", &setup.start, &again, 0);
+    let s1 = &answer.subjects[0];
+    assert_eq!(s1.cwres_cholesky.as_ref().map(Vec::len), Some(2));
+    assert_eq!(s1.cwres_diagonal.as_ref().map(Vec::len), Some(2));
+    let s2 = &answer.subjects[1];
+    assert!(s2.cwres_cholesky.is_none() && s2.cwres_diagonal.is_none());
+}
+
+#[test]
+fn a_subject_written_before_the_cwres_reads_with_null_cwres() {
+    // This version's arrays without the two fields of T-193.
+    let text = r#"{ "id": "S1", "n_observations": 2, "ofv": 1.5, "eta_hat": [0.1, -0.2],
+        "newton_decrement": 1e-14, "time": [0.5, 1.0], "y": [1.3, 1.4], "pred": [1.25, 1.5],
+        "ipred": [1.2, 1.6], "iwres": [0.25, null] }"#;
+    let s: SubjectAnswer = serde_json::from_str(text).unwrap();
+    assert_eq!(s.ipred, Some(vec![1.2, 1.6]));
+    assert!(s.cwres_cholesky.is_none() && s.cwres_diagonal.is_none());
+    // With them, a round trip keeps them, nulls included.
+    let full = SubjectAnswer {
+        cwres_cholesky: Some(vec![Some(0.5), None]),
+        cwres_diagonal: Some(vec![Some(0.25), Some(-1.0)]),
+        ..s
+    };
+    let back: SubjectAnswer = serde_json::from_value(serde_json::to_value(&full).unwrap()).unwrap();
+    assert_eq!(back, full);
+}
+
+/// C = Z·Ω·Zᵀ + diag(v) of the linear model of [`linear_request`], with the error variances `v`
+/// given by the caller.
+fn linear_c_with(times: &[f64], v: &[f64]) -> Vec<Vec<f64>> {
+    let mut c = linear_c(times);
+    for (j, row) in c.iter_mut().enumerate() {
+        row[j] += v[j] - 0.4 * 0.4;
+    }
+    c
+}
+
+#[test]
+fn the_cwres_of_foce_use_sigma_at_pred_and_those_of_foce_i_sigma_at_ipred() {
+    // POP-DIA-02 with POP-OBJ-06: proportional error, b = 0.2, on the linear model of
+    // `linear_request` (E_i = PRED). Under `foce` C₀ = Z·Ω·Zᵀ + diag((b·PRED_j)²); under `foce_i`
+    // C = Z·Ω·Zᵀ + diag((b·IPRED_j)²), IPRED_j = PRED_j + η̂1 + η̂2·t_j from the answer's η̂. Both are
+    // written out here and solved by Gaussian elimination, not by the engine's factor. Unitless.
+    let b = 0.2;
+    let mut sums = Vec::new();
+    for method in ["foce", "foce_i"] {
+        let mut request = linear_request();
+        request.error_model = Some("proportional".to_string());
+        request.error_init = Some(vec![b]);
+        request.options.method = Some(method.to_string());
+        let answer = run(&request).unwrap();
+        let mut per_method = Vec::new();
+        for (s, out) in request
+            .subjects
+            .as_ref()
+            .unwrap()
+            .iter()
+            .zip(&answer.subjects)
+        {
+            let ys: Vec<f64> = s.y.iter().map(|y| y.unwrap()).collect();
+            let eta = out.eta_hat.as_ref().unwrap();
+            let pred: Vec<f64> = s.time.iter().map(|&t| 1.0 + 0.5 * t).collect();
+            let at: Vec<f64> = if method == "foce" {
+                pred.clone()
+            } else {
+                s.time
+                    .iter()
+                    .zip(&pred)
+                    .map(|(&t, &p)| p + eta[0] + eta[1] * t)
+                    .collect()
+            };
+            let v: Vec<f64> = at.iter().map(|f| (b * f) * (b * f)).collect();
+            let c = linear_c_with(&s.time, &v);
+            let r: Vec<f64> = ys.iter().zip(&pred).map(|(y, p)| y - p).collect();
+            let c_inv_r = gauss_solve(&c, &r);
+            let distance: f64 = r.iter().zip(&c_inv_r).map(|(a, b)| a * b).sum();
+            let chol = out.cwres_cholesky.as_ref().unwrap();
+            let diag = out.cwres_diagonal.as_ref().unwrap();
+            assert_eq!(chol.len(), 3);
+            assert_eq!(diag.len(), 3);
+            let sum_w2: f64 = chol.iter().map(|w| w.unwrap() * w.unwrap()).sum();
+            assert!(
+                (sum_w2 - distance).abs() < 1e-10 * distance.max(1.0),
+                "{method} {}: {sum_w2} vs {distance}",
+                s.id
+            );
+            for (j, (w, &rj)) in diag.iter().zip(&r).enumerate() {
+                let want = rj / c[j][j].sqrt();
+                let got = w.unwrap();
+                assert!(
+                    (got - want).abs() < 1e-10 * want.abs().max(1.0),
+                    "{method} {} {j}: {got} vs {want}",
+                    s.id
+                );
+            }
+            per_method.push(sum_w2);
+        }
+        sums.push(per_method);
+    }
+    // The two methods give different CWRES here, so the test tells σ⁰ from σ̂ apart.
+    let gap = sums[0]
+        .iter()
+        .zip(&sums[1])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    assert!(gap > 1e-3, "{sums:?}");
+}
+
+// ---------------------------------------------------------------- DAT-ORD-01 (T-196)
+
+fn table_request(text: &str) -> PopRequest {
+    PopRequest {
+        dataset_file: Some("table.csv".to_string()),
+        dataset_text: Some(text.to_string()),
+        ..PopRequest::default()
+    }
+}
+
+fn inline_request(subjects: Vec<SubjectInput>) -> PopRequest {
+    PopRequest {
+        subjects: Some(subjects),
+        ..linear_request()
+    }
+}
+
+#[test]
+fn inline_times_that_go_back_or_repeat_are_refused_with_the_subject_named() {
+    // The probe of the T-193 review: S1 at (2, 0.5, 1) ran, its Cholesky CWRES depending on the
+    // order given. Now `time_not_increasing`, naming the subject, the position and both times.
+    let unsorted = inline_request(vec![
+        subject("S1", &[2.0, 0.5, 1.0], &[2.3, 1.3, 1.4]),
+        subject("S2", &[0.5, 1.5, 3.0], &[0.9, 1.6, 2.2]),
+        subject("S3", &[1.0, 2.0, 4.0], &[1.8, 2.1, 3.4]),
+    ]);
+    for error in [
+        data::subjects(&unsorted).unwrap_err(),
+        run(&unsorted).unwrap_err(),
+    ] {
+        assert_eq!(error.code, PopErrorCode::TimeNotIncreasing);
+        assert_eq!(error.code.id(), "time_not_increasing");
+        assert_eq!(
+            error.message,
+            "time goes back at position 2 of subject S1 (0.5 after 2); a profile is listed in time order: give the times of each subject in increasing order."
+        );
+    }
+    // (0.5, 1, 1) ran with no error: `duplicate_times`, a missing observation included (it is
+    // still an observation at that time).
+    let repeated = inline_request(vec![
+        SubjectInput {
+            y: vec![Some(1.3), Some(1.4), None],
+            ..subject("S1", &[0.5, 1.0, 1.0], &[0.0; 3])
+        },
+        subject("S2", &[0.5, 1.5, 3.0], &[0.9, 1.6, 2.2]),
+        subject("S3", &[1.0, 2.0, 4.0], &[1.8, 2.1, 3.4]),
+    ]);
+    let error = run(&repeated).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::DuplicateTimes);
+    assert_eq!(error.code.id(), "duplicate_times");
+    assert_eq!(
+        error.message,
+        "time 1 appears twice at position 3 of subject S1; two observations of one subject at the same time are refused: keep one of them, or give them to different subjects."
+    );
+    // Excluding the subject lifts the refusal; the others run.
+    let mut excluded = repeated.clone();
+    excluded.options.exclude_subjects = vec!["S1".to_string()];
+    assert_eq!(data::subjects(&excluded).unwrap().len(), 2);
+}
+
+#[test]
+fn table_rows_that_go_back_or_repeat_are_refused_and_a_dose_may_share_a_time() {
+    // Time going back over every row of a subject, a dose row included (DAT-ERR-01); the row is
+    // the data row of the table, counted from 1 over all subjects.
+    let back = "ID,TIME,DV,AMT,EVID\n\
+                A,0,.,100,1\n\
+                B,0,.,50,1\n\
+                A,2,4.0,.,0\n\
+                A,1,3.0,.,0\n\
+                B,1,3.0,.,0\n";
+    let error = data::subjects(&table_request(back)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::TimeNotIncreasing);
+    assert_eq!(
+        error.message,
+        "time goes back at row 4 of subject A (1 after 2); a profile is listed in time order: sort the rows by subject and time."
+    );
+    // A dose row after an observation at an earlier time is a time going back too.
+    let dose_back = "ID,TIME,DV,AMT,EVID\nA,1,3.0,.,0\nA,0,.,100,1\n";
+    let error = data::subjects(&table_request(dose_back)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::TimeNotIncreasing);
+    assert!(
+        error.message.contains("row 2 of subject A (0 after 1)"),
+        "{error}"
+    );
+    // Two subjects going back: both are named, in dataset order.
+    let both = "ID,TIME,DV,AMT,EVID\nA,0,.,100,1\nA,3,1,.,0\nA,2,1,.,0\nB,0,.,50,1\nB,5,1,.,0\nB,4,1,.,0\n";
+    let error = data::subjects(&table_request(both)).unwrap_err();
+    assert!(error.message.contains("row 3 of subject A"), "{error}");
+    assert!(error.message.contains("row 6 of subject B"), "{error}");
+    assert!(error.message.find("subject A") < error.message.find("subject B"));
+    // A subject with a repeated time before one going back: the code is that of the first
+    // affected subject in dataset order (POP-INN-03 item 6), and both sentences are there.
+    let mixed = "ID,TIME,DV,AMT,EVID\nA,0,.,100,1\nA,1,1,.,0\nA,1,2,.,0\nB,0,.,50,1\nB,5,1,.,0\nB,4,1,.,0\n";
+    let error = data::subjects(&table_request(mixed)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::DuplicateTimes, "{error}");
+    assert!(
+        error
+            .message
+            .contains("time 1 appears twice at row 3 of subject A"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("time goes back at row 6 of subject B"),
+        "{error}"
+    );
+    // Two observation rows at one time, one of them missing (MDV 1): `duplicate_times`.
+    let twice = "ID,TIME,DV,AMT,EVID,MDV\n\
+                 A,0,.,100,1,1\n\
+                 A,1,3.0,.,0,0\n\
+                 A,1,2.9,.,0,1\n";
+    let error = data::subjects(&table_request(twice)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::DuplicateTimes);
+    assert_eq!(
+        error.message,
+        "time 1 appears twice at row 3 of subject A; two observations of one subject at the same time are refused: keep one of them, or give them to different subjects."
+    );
+    // A dose and an observation at one time, in either order of the rows, are not a duplicate
+    // (DAT-ORD-01); the observation at the dose time is used, at time 0 since the dose.
+    for text in [
+        "ID,TIME,DV,AMT,EVID\nA,2,0.5,.,0\nA,2,.,100,1\nA,3,4.0,.,0\n",
+        "ID,TIME,DV,AMT,EVID\nA,2,.,100,1\nA,2,0.5,.,0\nA,3,4.0,.,0\n",
+    ] {
+        let subjects = data::subjects(&table_request(text)).unwrap();
+        assert_eq!(subjects[0].times, vec![0.0, 1.0], "{text}");
+        assert_eq!(subjects[0].y, vec![0.5, 4.0], "{text}");
+    }
+    // Rows of different subjects interleaved are fine; a subject excluded is not checked.
+    let mut excluded = table_request(back);
+    excluded.options.exclude_subjects = vec!["A".to_string()];
+    let subjects = data::subjects(&excluded).unwrap();
+    assert_eq!(subjects.len(), 1);
+    assert_eq!(subjects[0].times, vec![1.0]);
+}
+
+#[test]
+fn sorted_subjects_read_as_before() {
+    // The same three subjects in the same order: the times, the observations and the answer are
+    // those of the request (no sorting, no reordering).
+    let request = linear_request();
+    let subjects = data::subjects(&request).unwrap();
+    for (s, given) in subjects.iter().zip(request.subjects.as_ref().unwrap()) {
+        assert_eq!(s.id, given.id);
+        assert_eq!(s.times, given.time);
+        let y: Vec<f64> = given.y.iter().map(|y| y.unwrap()).collect();
+        assert_eq!(s.y, y);
+    }
+    let answer = run(&request).unwrap();
+    assert_eq!(answer.subjects[0].time, vec![0.5, 1.0, 2.0]);
+}
+
+#[test]
+fn every_affected_subject_is_named_across_the_three_dataset_checks() {
+    // The probe of the T-196 review: subject A (first) asks for additional doses, subject B's
+    // times go back. POP-INN-03 item 6: the code of the first affected subject, one sentence per
+    // affected subject in dataset order; before the fix only B's sentence came back.
+    let addl_then_back = "ID,TIME,DV,AMT,EVID,ADDL\n\
+                          A,0,.,100,1,2\n\
+                          A,1,3.0,.,0,0\n\
+                          B,0,.,50,1,0\n\
+                          B,2,2.0,.,0,0\n\
+                          B,1,2.5,.,0,0\n";
+    let error = data::subjects(&table_request(addl_then_back)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::UnsupportedHistory, "{error}");
+    assert_eq!(
+        error.message,
+        "row 1 of subject A asks for additional doses or a steady state (`addl`), which are not supported in this version; give each dose on its own row. time goes back at row 5 of subject B (1 after 2); a profile is listed in time order: sort the rows by subject and time."
+    );
+    // The reverse order: B's time going back first, then A's additional doses, named at data row 5
+    // of the table (B's rows come first).
+    let back_then_addl = "ID,TIME,DV,AMT,EVID,ADDL\n\
+                          B,0,.,50,1,0\n\
+                          B,2,2.0,.,0,0\n\
+                          B,1,2.5,.,0,0\n\
+                          A,1,3.0,.,0,0\n\
+                          A,2,.,100,1,2\n";
+    let error = data::subjects(&table_request(back_then_addl)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::TimeNotIncreasing, "{error}");
+    assert_eq!(
+        error.message,
+        "time goes back at row 3 of subject B (1 after 2); a profile is listed in time order: sort the rows by subject and time. row 5 of subject A asks for additional doses or a steady state (`addl`), which are not supported in this version; give each dose on its own row."
+    );
+    // Two dose rows (item 7) before a time going back: both named, the code of the first.
+    let two_doses_then_back = "ID,TIME,DV,AMT,EVID\n\
+                               A,0,.,100,1\n\
+                               A,1,3.0,.,0\n\
+                               A,3,.,100,1\n\
+                               B,0,.,50,1\n\
+                               B,2,2.0,.,0\n\
+                               B,1,2.5,.,0\n";
+    let error = data::subjects(&table_request(two_doses_then_back)).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::UnsupportedHistory, "{error}");
+    assert!(
+        error.message.starts_with("subject A has 2 dose rows"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("time goes back at row 6 of subject B"),
+        "{error}"
+    );
+    // One sentence per subject: a subject whose times go back and that asks for additional doses
+    // is refused for its times only (the first check), and the run through `run` says the same.
+    let both = "ID,TIME,DV,AMT,EVID,ADDL\nA,0,.,100,1,2\nA,2,2.0,.,0,0\nA,1,2.5,.,0,0\n";
+    let mut request = linear_request();
+    request.subjects = None;
+    request.dataset_file = Some("table.csv".to_string());
+    request.dataset_text = Some(both.to_string());
+    let error = run(&request).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::TimeNotIncreasing, "{error}");
+    assert_eq!(error.message.matches("subject A").count(), 1, "{error}");
+    // Excluding the affected subjects lifts every refusal.
+    let mut excluded = table_request(addl_then_back);
+    excluded.options.exclude_subjects = vec!["A".to_string()];
+    let error = data::subjects(&excluded).unwrap_err();
+    assert_eq!(error.code, PopErrorCode::TimeNotIncreasing);
+    assert!(!error.message.contains("subject A"), "{error}");
+    excluded.options.exclude_subjects = vec!["A".to_string(), "B".to_string()];
+    assert!(data::subjects(&excluded).unwrap().is_empty());
 }

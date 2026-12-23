@@ -1,4 +1,4 @@
-//! PRED, IPRED and IWRES per observation (POP-DIA-01), shrinkage and information criteria
+//! PRED, IPRED and IWRES per observation (POP-DIA-01), the CWRES of POP-DIA-02, shrinkage and information criteria
 //! (POP-DIA-03, POP-DIA-04), computed from an [`Evaluation`] that kept its linearisations. Every
 //! answer carries them, an evaluation's as a fit's.
 //!
@@ -10,7 +10,8 @@ use crate::linalg::Mat;
 
 use super::Method;
 use super::data::Subject;
-use super::evaluation::{Evaluation, SubjectValue};
+use super::dense;
+use super::evaluation::{Evaluation, Linearisation, SubjectValue};
 
 /// η-shrinkage and ε-shrinkage.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +37,41 @@ pub(crate) struct SubjectDiagnostics {
     pub ipred: Option<Vec<f64>>,
     /// Null after FO; an element is null where the value is not finite.
     pub iwres: Option<Vec<Option<f64>>>,
+    /// w_i = L_i⁻¹·(y_i − E_i), C_i = L_i·L_iᵀ (POP-DIA-02, the default form). Null after FO, for a
+    /// subject with no η̂ and for one with no linearisation; an element is null where not finite.
+    pub cwres_cholesky: Option<Vec<Option<f64>>>,
+    /// (y_ij − E_ij)/√(C_i,jj) (POP-DIA-02, the second column). Null where `cwres_cholesky` is.
+    pub cwres_diagonal: Option<Vec<Option<f64>>>,
+}
+
+/// One column of residuals, one element per observation; an element is null where not finite.
+pub(crate) type Column = Vec<Option<f64>>;
+
+/// The two CWRES of POP-DIA-02 from the linearisation at η̂: the Cholesky form
+/// w = L⁻¹·(y − E), by the forward substitution that gives the distance term of OFV_i (so
+/// Σ_j w_j² is that term), and the diagonal form (y_j − E_j)/√(C_jj), with C_jj = Σ_{k≤j} L_jk²
+/// read from row j of the factor. `None` when `y`, E and the factor do not have one length.
+pub(crate) fn cwres(y: &[f64], lin: &Linearisation) -> Option<(Column, Column)> {
+    let n = y.len();
+    let factor = &lin.c_factor;
+    if lin.e.len() != n || factor.rows() != n || factor.cols() != n {
+        return None;
+    }
+    let resid: Vec<f64> = y.iter().zip(&lin.e).map(|(&yj, &ej)| yj - ej).collect();
+    let finite = |x: f64| x.is_finite().then_some(x);
+    let cholesky = dense::forward(factor, &resid)
+        .into_iter()
+        .map(finite)
+        .collect();
+    let diagonal = resid
+        .iter()
+        .enumerate()
+        .map(|(j, &r)| {
+            let c_jj: f64 = (0..=j).map(|k| factor.at(j, k) * factor.at(j, k)).sum();
+            finite(r / c_jj.sqrt())
+        })
+        .collect();
+    Some((cholesky, diagonal))
 }
 
 /// POP-DIA-01 for one subject at the point of `value`, with the error parameters `xi` (moved).
@@ -54,10 +90,18 @@ pub(crate) fn subject_diagnostics(
         pred: Vec::new(),
         ipred: individual.then(Vec::new),
         iwres: individual.then(Vec::new),
+        cwres_cholesky: None,
+        cwres_diagonal: None,
     };
     let Some(lin) = &value.linearisation else {
         return d;
     };
+    if individual && value.eta.is_some() {
+        if let Some((cholesky, diagonal)) = cwres(&subject.y, lin) {
+            d.cwres_cholesky = Some(cholesky);
+            d.cwres_diagonal = Some(diagonal);
+        }
+    }
     for ((&time, &y), (&pred, &ipred)) in subject
         .times
         .iter()

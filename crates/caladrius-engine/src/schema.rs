@@ -650,6 +650,8 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                     ("pred", array_of(number())),
                     ("ipred", nullable(array_of(number()))),
                     ("iwres", nullable(array_of(nullable(number())))),
+                    ("cwres_cholesky", nullable(array_of(nullable(number())))),
+                    ("cwres_diagonal", nullable(array_of(nullable(number())))),
                 ],
                 &[
                     "id",
@@ -662,9 +664,11 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                     "pred",
                     "ipred",
                     "iwres",
+                    "cwres_cholesky",
+                    "cwres_diagonal",
                 ],
             ),
-            "One subject of the answer. time, y, pred, ipred and iwres are its diagnostics at the point of the answer, one element per observation used, in the order of the subject: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat) and IWRES = (y - IPRED)/sd(IPRED). ipred and iwres are null when eta_hat is null (after fo, or for a subject with no observation used); an element of iwres is null where it is not a finite number. For a subject that diagnostics_note lists as having no PRED, IPRED or IWRES, every one of these arrays that is not null is empty.",
+            "One subject of the answer. time, y, pred, ipred and iwres are its diagnostics at the point of the answer, one element per observation used, in the order of the subject: the time since the dose, the observation, PRED (the typical individual), IPRED (at eta_hat) and IWRES = (y - IPRED)/sd(IPRED). ipred and iwres are null when eta_hat is null (after fo, or for a subject with no observation used); an element of iwres is null where it is not a finite number. cwres_cholesky is the default CWRES (POP-DIA-02): w = L^-1 (y - E) with C = L L^T the linearised covariance at eta_hat, in the order of the observations, so that the sum of w^2 is the squared-distance term of the subject's OFV. cwres_diagonal is the second column: (y - E)/sqrt(C_jj), each residual by its own marginal standard deviation, which does not depend on the order. Both are null after fo, where no eta_hat exists, and for a subject that diagnostics_note lists; an element is null where it is not a finite number. For a subject that diagnostics_note lists as having no PRED, IPRED, IWRES or CWRES, every one of these arrays that is not null is empty.",
         ),
         "PopSubjectInfluence" => object(
             vec![
