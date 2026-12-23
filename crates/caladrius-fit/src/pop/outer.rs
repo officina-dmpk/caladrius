@@ -9,8 +9,9 @@
 //! **The constants of OP-11** below are working values chosen from measurements of this card; each
 //! waits for Q-026, which sets them from the engine's own measurements.
 
-use crate::linalg::Mat;
+use crate::linalg::{Mat, symmetric_eigenvalues};
 
+use super::curvature::H_COVARIANCE_XI;
 use super::dense;
 use super::evaluation::{Evaluation, Failure, Settings};
 use super::phi::{Layout, Part, at, put};
@@ -28,6 +29,9 @@ use super::{OfvConvention, Setup};
 /// that noise was 4.9e-8 on the first replicate of the sealed design `accurate` (one subject of
 /// 40), five times this value; after it the noise is the rounding of the OFV, 1.8e-13.
 pub(crate) const EPS_OUT: f64 = 1e-8;
+/// Units of rounding a second difference of the OFV can hold in one entry of R: its stencil adds four
+/// evaluations, each known to about one ε·Σ|OFV_i| (POP-EST-03, "flat direction").
+const HESSIAN_NOISE_UNITS: f64 = 4.0;
 
 /// K_max, the limit of accepted outer iterations. OP-11, waits for Q-026. Measured (T-154): the
 /// 12 exact fit cases take 5 to 40 iterations (40 on `fit_q2_block_boundary` from the far start,
@@ -200,6 +204,21 @@ pub(crate) fn spd_inverse(a: &Mat) -> Option<Mat> {
         }
     }
     Some(inv)
+}
+
+/// The least eigenvalue of k_i·R_ij·k_j; −∞ when it is not finite.
+fn least_change(r: &Mat, steps: &[f64]) -> f64 {
+    let n = steps.len();
+    let mut m = Mat::zeros(n, n);
+    for (i, &ki) in steps.iter().enumerate() {
+        for (j, &kj) in steps.iter().enumerate() {
+            m.set(i, j, ki * r.at(i, j) * kj);
+        }
+    }
+    symmetric_eigenvalues(&m)
+        .into_iter()
+        .map(|e| if e.is_finite() { e } else { f64::NEG_INFINITY })
+        .fold(f64::INFINITY, |least, e| if e < least { e } else { least })
 }
 
 /// A step of the backtracking: the accepted trial, or why none was.
@@ -593,6 +612,48 @@ impl Problem<'_> {
         }
     }
 
+    /// Whether the curvature of the OFV at a candidate stands above the rounding of the second
+    /// differences in every direction of `set` (POP-EST-03). The sign of a pivot alone does not say
+    /// it: along a flat direction the curvature is rounding noise, positive or negative by chance.
+    ///
+    /// M_ij = k_i·R_ij·k_j is the change of the OFV over the steps k of the stencil, and every entry
+    /// holds at most about [`HESSIAN_NOISE_UNITS`]·ε·Σ|OFV_i| of rounding, so an eigenvalue of M is
+    /// resolved above n times that. A ξ near 0 has so short a step in `r` that its curvature can be
+    /// under the noise although the data determine it: before calling the direction flat, the ξ
+    /// entries are taken again with the longer steps of the covariance.
+    fn curvature_is_resolved(
+        &self,
+        phi: &[f64],
+        set: &[usize],
+        r: &Mat,
+        current: &Evaluation,
+    ) -> bool {
+        let size: f64 = current.subjects.iter().map(|s| s.core.abs()).sum();
+        let floor = HESSIAN_NOISE_UNITS * set.len() as f64 * f64::EPSILON * size;
+        let steps: Vec<f64> = set
+            .iter()
+            .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
+            .collect();
+        if least_change(r, &steps) > floor {
+            return true;
+        }
+        let long: Vec<f64> = set
+            .iter()
+            .zip(&steps)
+            .map(
+                |(&j, &k)| match self.layout.coords.get(j).map(|c| c.part()) {
+                    Some(Part::Xi) => k.max(H_COVARIANCE_XI * at(phi, j).abs()),
+                    _ => k,
+                },
+            )
+            .collect();
+        if long == steps {
+            return false;
+        }
+        let again = self.covariance_hessian(phi, set, &current.warm(self.q()), r);
+        least_change(&again, &long) > floor
+    }
+
     /// The fit from `phi0`, whose evaluation `start` succeeded.
     pub fn minimise(&self, phi0: Vec<f64>, start: Evaluation) -> Outcome {
         let p = phi0.len();
@@ -673,7 +734,8 @@ impl Problem<'_> {
                         );
                     }
                 };
-                match spd_inverse(&r) {
+                let resolved = self.curvature_is_resolved(&phi, &set, &r, &current);
+                match spd_inverse(&r).filter(|_| resolved) {
                     Some(r_inv) => {
                         let g_local: Vec<f64> = set.iter().map(|&j| at(&grad.total, j)).collect();
                         let (dn, delta) = direction(&r_inv, &g_local, &set_local(&set));

@@ -1536,3 +1536,39 @@ fn a_block_start_that_is_not_positive_definite_uses_the_diagonal_and_says_so() {
         "the start is still two-stage"
     );
 }
+
+/// A flat direction is `singular` whatever the rounding: 240 variants of the case above, with the common time and
+/// the observations moved. The sign of the last pivot of R is noise there, so a test on that sign alone calls some
+/// of them `converged` and prints standard errors that mean nothing.
+#[test]
+fn an_unidentifiable_slope_is_never_converged_whatever_the_rounding() {
+    let case = fit_case("fit_q2_diag");
+    let base = case_request(&case, "generating_values");
+    let mut wrong = Vec::new();
+    for variant in 0..240_usize {
+        let time = [0.25, 0.5, 1.0, 2.0][variant % 4];
+        let spread = [0.1, 0.3, 1.0][variant % 3];
+        let mut req = base.clone();
+        for (i, s) in req["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let y = s["y"][0].as_f64().unwrap();
+            let shift = spread * (((i * 7 + variant * 13) % 11) as f64 / 10.0 - 0.5);
+            s["time"] = json!([time]);
+            s["y"] = json!([y + shift]);
+        }
+        let answer = fit_ok(&req, "one observation per subject, all at the same time");
+        let status = answer["status"].as_str().unwrap().to_owned();
+        if status == "converged" || !answer["covariance"]["r"]["matrix"].is_null() {
+            wrong.push((variant, status));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 240 variants: {wrong:?}",
+        wrong.len()
+    );
+}
