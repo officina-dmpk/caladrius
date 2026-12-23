@@ -13,8 +13,8 @@ What was still open when the board was removed (December 2026), carried over fro
 
 ## Population fit
 
-- A model that cannot be identified is not always reported `singular`: the test on R has no threshold relative to rounding, so the sign of the noise decides. With one observation per subject at a common time, 10 of 60 perturbed datasets ended `converged` with meaningless standard errors on `main` (816a109), 1 of 60 with pull request #29.
-- `oracle_pop_review` has six failing tests, on spec rules the engine does not meet yet (T-188, count from pull request #28). CI stops at `oracle_pop` before reaching them.
+- A random effect whose variance collapses to 0: the curvature of its logarithm is rounding noise, so the sign of the last pivot of R can still decide between `converged` with `omega_collapse` and `singular`. A model that cannot be identified for another reason is now always `singular` (POP-EST-03).
+- `oracle_pop_review` has six failing tests, on spec rules the engine does not meet yet (T-188). CI stops at `oracle_pop` before reaching them.
 - From the review of the estimation (Q-029, T-154, T-188): no standard error for the correlations of Ω; no rule for the `s` covariance when a variance collapses; the two-stage start drops most subjects with a combined error; some code comments contradict the spec.
 - A population fit does not use the durations of the dose rows: the Population page asks for them.
 

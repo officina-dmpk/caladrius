@@ -44,6 +44,7 @@ disallowed-methods = [
     { path = "f64::atanh", reason = "the rounding depends on the platform: not in caladrius_math yet; vendor it from libm before use" },
     { path = "f64::cbrt", reason = "the rounding depends on the platform: use caladrius_math::cbrt" },
     { path = "f64::hypot", reason = "the rounding depends on the platform: use caladrius_math::hypot" },
+    { path = "f64::mul_add", reason = "the rounding depends on the platform: caladrius-math keeps fma private; re-export it before use" },
     { path = "f64::to_degrees", reason = "the rounding is not specified and may depend on the platform: multiply by a constant" },
     { path = "f64::to_radians", reason = "the rounding is not specified and may depend on the platform: multiply by a constant" },
     { path = "f32::exp", reason = "the rounding depends on the platform: not in caladrius_math yet; vendor it from libm before use" },
@@ -72,6 +73,7 @@ disallowed-methods = [
     { path = "f32::atanh", reason = "the rounding depends on the platform: not in caladrius_math yet; vendor it from libm before use" },
     { path = "f32::cbrt", reason = "the rounding depends on the platform: not in caladrius_math yet; vendor it from libm before use" },
     { path = "f32::hypot", reason = "the rounding depends on the platform: not in caladrius_math yet; vendor it from libm before use" },
+    { path = "f32::mul_add", reason = "the rounding depends on the platform: not in caladrius_math yet; vendor it from libm before use" },
     { path = "f32::to_degrees", reason = "the rounding is not specified and may depend on the platform: multiply by a constant" },
     { path = "f32::to_radians", reason = "the rounding is not specified and may depend on the platform: multiply by a constant" },
 ]

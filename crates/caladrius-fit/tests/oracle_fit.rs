@@ -12,7 +12,7 @@
 //!
 //! Close to the NCA style: one input value, one `run`, results by name. The engine agent may add
 //! fields, variants and methods, but must keep these names and meanings or change this file in
-//! agreement with the orchestrator (the tolerances are never to be touched). Inputs and results are
+//! agreement with the maintainer (the tolerances are never to be touched). Inputs and results are
 //! data and should derive `Serialize`/`Deserialize` (golden rule 4).
 //!
 //! ```ignore

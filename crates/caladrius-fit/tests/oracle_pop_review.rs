@@ -838,7 +838,7 @@ fn fixed_block_fit(case: &PopFitCase) -> (Value, [f64; 3]) {
 
 /// POP-EST-02: a fixed whole block comes back exactly, every element (the card: to the last bit). The covariance is
 /// rebuilt from log-Cholesky entries (POP-EST-01), so a 1-ulp difference there may be a design cost: the
-/// orchestrator decides whether this test relaxes it.
+/// maintainer decides whether this test relaxes it.
 #[test]
 fn a_fixed_whole_block_comes_back_exactly() {
     let case = fit_case("fit_q2_block");
@@ -1012,18 +1012,54 @@ fn sealed_user_start() -> Value {
 }
 
 /// POP-EST-03: a second-order condition that fails at the candidate (R not positive definite) and a return to the
-/// same point is `singular`. Here theta2 cannot be identified: every time is 0, so the slope column and theta2 have
-/// no effect on the objective and R is singular at every point.
+/// same point is `singular`. The request is valid under the spec (DAT-ORD-01 refuses repeated times of one subject,
+/// not one observation per subject): each subject of `fit_q2_diag` keeps only its first observation, so every row
+/// is at the same time t. In the identity-linear model of POP-MOD-05 the mean theta1 + theta2.t and the design
+/// (1, t) are then the same for all rows, so theta1 and theta2 enter only through theta1 + theta2.t, and omega_1,
+/// omega_2 and sigma^2 only through the single variance omega_1 + omega_2.t^2 + sigma^2: the objective is flat along
+/// several directions at every point, and R is singular there.
 #[test]
 fn an_unidentifiable_slope_ends_with_the_status_singular() {
+    let case = fit_case("fit_q2_diag");
+    let mut req = case_request(&case, "generating_values");
+    for s in req["subjects"].as_array_mut().unwrap() {
+        for k in ["time", "y"] {
+            let first = s[k][0].clone();
+            s[k] = json!([first]);
+        }
+    }
+    let answer = fit_ok(&req, "one observation per subject, all at the same time");
+    check_not_converged(&answer, Some("singular"), "one common time (R singular)");
+}
+
+/// DAT-ORD-01: two observations of one subject at the same time are `duplicate_times`, and the sentence names the
+/// subject (the former way to reach `singular`: every time set to 0).
+#[test]
+fn all_times_zero_is_refused_with_duplicate_times_naming_the_subject() {
     let case = fit_case("fit_q2_diag");
     let mut req = case_request(&case, "generating_values");
     for s in req["subjects"].as_array_mut().unwrap() {
         let n = s["time"].as_array().unwrap().len();
         s["time"] = json!(vec![0.0; n]);
     }
-    let answer = fit_ok(&req, "all times 0");
-    check_not_converged(&answer, Some("singular"), "all times 0 (R singular)");
+    // Every subject is affected, so every subject is named (POP-INN-03 item 6), each followed by `;`
+    // so that `S1` is not matched inside `S10`.
+    let ids: Vec<String> = req["subjects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    match population_fit(&req) {
+        Err(e)
+            if e.code == "duplicate_times"
+                && ids
+                    .iter()
+                    .all(|id| e.message.contains(&format!("of subject {id};"))) => {}
+        other => panic!(
+            "DAT-ORD-01: all times 0 is `duplicate_times` naming every subject ({ids:?}), got {other:?}"
+        ),
+    }
 }
 
 /// POP-EST-03: `inner_failed` when every trial point of the line search has an inner problem that fails. A start
@@ -1498,5 +1534,91 @@ fn a_block_start_that_is_not_positive_definite_uses_the_diagonal_and_says_so() {
         answer["start"]["kind"].as_str(),
         Some("two_stage"),
         "the start is still two-stage"
+    );
+}
+
+/// A flat direction is `singular` whatever the rounding: 240 variants of the case above, with the common time and
+/// the observations moved. The sign of the last pivot of R is noise there, so a test on that sign alone calls some
+/// of them `converged` and prints standard errors that mean nothing.
+#[test]
+fn an_unidentifiable_slope_is_never_converged_whatever_the_rounding() {
+    let case = fit_case("fit_q2_diag");
+    let base = case_request(&case, "generating_values");
+    let mut wrong = Vec::new();
+    for variant in 0..240_usize {
+        let time = [0.25, 0.5, 1.0, 2.0][variant % 4];
+        let spread = [0.1, 0.3, 1.0][variant % 3];
+        let mut req = base.clone();
+        for (i, s) in req["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let y = s["y"][0].as_f64().unwrap();
+            let shift = spread * (((i * 7 + variant * 13) % 11) as f64 / 10.0 - 0.5);
+            s["time"] = json!([time]);
+            s["y"] = json!([y + shift]);
+        }
+        let answer = fit_ok(&req, "one observation per subject, all at the same time");
+        let status = answer["status"].as_str().unwrap().to_owned();
+        if status == "converged" || !answer["covariance"]["r"]["matrix"].is_null() {
+            wrong.push((variant, status));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 240 variants: {wrong:?}",
+        wrong.len()
+    );
+}
+
+/// Every number of a nested array times `by`.
+fn scale_all(v: &mut Value, by: f64) {
+    match v {
+        Value::Array(items) => items.iter_mut().for_each(|item| scale_all(item, by)),
+        other => *other = json!(by * other.as_f64().unwrap()),
+    }
+}
+
+/// The same flat model in other concentration units: y, theta, the standard deviations of the random effects and of
+/// the error are multiplied by c (the variances by c squared). The size of the objective moves with c (its log-variance terms do, and can cancel
+/// the quadratic ones), the answer does not.
+#[test]
+fn an_unidentifiable_slope_is_never_converged_in_any_unit() {
+    let case = fit_case("fit_q2_diag");
+    let base = case_request(&case, "generating_values");
+    let mut wrong = Vec::new();
+    for variant in 0..120_usize {
+        let c = [0.01, 0.05, 0.3, 0.7, 2.0, 5.0, 20.0, 100.0][variant % 8];
+        let mut req = base.clone();
+        for (i, s) in req["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let y = s["y"][0].as_f64().unwrap();
+            let shift = 0.3 * (((i * 7 + variant * 13) % 11) as f64 / 10.0 - 0.5);
+            let first = s["time"][0].clone();
+            s["time"] = json!([first]);
+            s["y"] = json!([c * (y + shift)]);
+        }
+        for v in req["initial"].as_object_mut().unwrap().values_mut() {
+            *v = json!(c * v.as_f64().unwrap());
+        }
+        for key in ["omega", "error_init"] {
+            scale_all(&mut req[key], c * c);
+        }
+        let answer = fit_ok(&req, "one observation per subject, scaled");
+        let status = answer["status"].as_str().unwrap().to_owned();
+        if status == "converged" || !answer["covariance"]["r"]["matrix"].is_null() {
+            wrong.push((variant, c, status));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 120 variants: {wrong:?}",
+        wrong.len()
     );
 }

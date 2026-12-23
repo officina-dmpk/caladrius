@@ -708,7 +708,7 @@ run_case <- function(case, ds, em, init, obs_rule, bounds = NULL, error_init = N
     # An oral model predicts 0 at t = 0 whatever theta is. With a combined error model an observation
     # y = 0 there has residual 0 and sigma = a (or sqrt(A)), so -2LL -> -infinity as a -> 0: the
     # likelihood is unbounded. The engine refuses such a subject before fitting (code
-    # unbounded_likelihood, decided by the orchestrator for FIT-ML-13c); it has no reference value here
+    # unbounded_likelihood, decided by the maintainer for FIT-ML-13c); it has no reference value here
     # and its refusal rows are written below (ml6e_*), from the same rule (is_unbounded).
     if (is_unbounded(ds$model, em, d)) {
       cat(sprintf("%-32s subject %-3s %-12s refused (unbounded likelihood: y = 0 at t = 0)\n", case, as.character(s), em))

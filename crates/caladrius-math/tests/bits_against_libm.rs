@@ -2,9 +2,7 @@
 //! adapted from (golden rule 10): the port changes no number of the engine.
 //!
 //! Three kinds of arguments, all compared with `to_bits()`. Two NaNs agree whatever their sign and
-//! payload: on x86-64 `libm::sqrt` of a negative number uses the hardware square root and returns a
-//! NaN with the sign bit set, where `caladrius_math::sqrt` clears it. No answer of the engine carries
-//! a NaN (a NaN goes out as JSON `null`).
+//! payload. No answer of the engine carries a NaN (a NaN goes out as JSON `null`).
 //! - raw bit patterns: 2^20 per function, every exponent, sign and NaN payload equally likely;
 //! - a domain sweep: 2^18 per function, drawn where the function does its work (a raw pattern gives
 //!   `exp` an argument that neither overflows nor underflows about 2 % of the time);

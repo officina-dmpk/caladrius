@@ -559,7 +559,7 @@ fn check_refused(name: &str) {
     }
     // the words are compared without regard to case, as `oracle_fit_ml.rs` does: the pr1_* rows name the word
     // `exclude`, and the sentence of FIT-ML-13c that POP-INN-03 item 1 reuses says "Exclude those observations"
-    // (decision taken meanwhile, 2026-11-08, reversible by Abdou). The words that must NOT appear (subject labels
+    // (decision taken meanwhile, 2026-11-08, reversible). The words that must NOT appear (subject labels
     // such as `S1`) stay case-sensitive: a lowercase `s1` could occur inside another word.
     let lower = error.message.to_lowercase();
     for word in &expected.words {
@@ -714,7 +714,7 @@ fn verify_sealed_pinned(sealed: &PopSealed) {
     );
 }
 
-/// DECISION TAKEN MEANWHILE (2026-11-08), REVERSIBLE BY ABDOU: the largest share of replicates of an asserted
+/// DECISION TAKEN MEANWHILE (2026-11-08), REVERSIBLE: the largest share of replicates of an asserted
 /// design that may end with a status that is neither `converged` nor `at_bound` (FIT-CNV-03: `at_bound` is a
 /// converged fit with a parameter on a bound, FIT-ML-08, POP-EST-02). A replicate that does not converge is
 /// counted, reported and left out of the aggregates (the sealed note says so); without a bound, an engine that never converges would

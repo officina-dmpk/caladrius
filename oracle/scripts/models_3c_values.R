@@ -578,7 +578,7 @@ write_case <- function(name, model, set, p, dose, extra, note, textbook_ok = NUL
       auc = "area under the concentration curve from the dose time to the time",
       aumc = "area under the first moment curve from the dose time to the time",
       scalar = "alpha > beta > gamma; k10, k12, k21, k13, k31; cl, vc, q2, vp2, q3, vp3; a, b, c (INTRAVENOUS coefficients D*w/vc for every route); w_alpha, w_beta, w_gamma; half_life = ln2/gamma, half_life_alpha, half_life_beta, half_life_gamma; vss, vz = cl/gamma, v_extrap = vc/w_gamma; auc_inf = D/cl; aumc_inf; mrt_system = vss/cl; mrt = mrt_system + m; c0 (bolus); tmax_pred, cmax_pred (not the bolus; absent for a zero dose with first-order input); k21_ge_k31 (1 when k21 >= k31)",
-      scalar_ill = "the scalars whose condition number (conditions) exceeds 1e3 with respect to the parameters of the case: written, with their condition, but outside the group the engine is held to at MODEL_VALUES; the decision is the orchestrator's",
+      scalar_ill = "the scalars whose condition number (conditions) exceeds 1e3 with respect to the parameters of the case: written, with their condition, but outside the group the engine is held to at MODEL_VALUES; the decision is the maintainer's",
       scalar_abs = "only for adjacent poles (k21, k31 adjacent doubles, MOD-3C-22): w_beta, held to 1e-12 ABSOLUTE (0 is allowed where the exact weight is below 1e-12), whatever its condition number"
     ),
     conditions = as.list(kap),

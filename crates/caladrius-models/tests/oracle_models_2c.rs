@@ -26,7 +26,7 @@
 //!   D*w/vc for every id (MOD-2C-02).
 //! - AUMC(0, t) at the i-th input time is read as `output.get("aumc[i]")` (a name the engine card
 //!   may replace by an `aumc()` slice next to `auc()`, changing the one helper `aumc_of` below, in
-//!   agreement with the orchestrator; the tolerances are never to be touched).
+//!   agreement with the maintainer; the tolerances are never to be touched).
 //! - `jacobian(&input, Derivatives::Analytic)` returns, for a `pk2.*` input, the closed-form
 //!   partial derivatives (`method == Derivatives::Analytic`, not the forward-difference fallback)
 //!   with respect to every parameter of `input.params`, whichever set it is in.
