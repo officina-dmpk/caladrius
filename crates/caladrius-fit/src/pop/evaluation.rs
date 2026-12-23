@@ -46,6 +46,12 @@ pub(crate) struct SubjectValue {
     pub decrement: Option<f64>,
     /// Posterior covariance P_i = (F_i + Ω⁻¹)⁻¹ at η̂_i for Bubble implicit warm-starts.
     pub posterior_cov: Option<Mat>,
+    /// Cached lower Cholesky factor L_H of the full observed Hessian H = ∇²h_i (not ½H) for
+    /// Chord-Newton polish across finite-difference and line-search evaluations.
+    pub obs_hess_chol: Option<Mat>,
+    /// True when `obs_hess_chol` is fresh for this outer evaluation (factored during its inner
+    /// solve or by [`Setup::refresh_obs_hess`]).
+    pub obs_hess_fresh: bool,
     /// Kept when asked for.
     pub linearisation: Option<Linearisation>,
 }
@@ -65,6 +71,14 @@ impl Evaluation {
         self.subjects
             .iter()
             .map(|s| s.eta.clone().unwrap_or_else(|| vec![0.0; q]))
+            .collect()
+    }
+
+    /// Cached lower Cholesky factors `L_H` of the full observed Hessians `∇²h_i` for Chord-Newton.
+    pub(crate) fn obs_hess_chols(&self) -> Vec<Option<Mat>> {
+        self.subjects
+            .iter()
+            .map(|s| s.obs_hess_chol.clone())
             .collect()
     }
 
@@ -239,6 +253,19 @@ impl Setup {
         fallback: Option<&[Vec<f64>]>,
         settings: Settings<'_>,
     ) -> Result<Evaluation, Failure> {
+        self.evaluate_params_with_hints(p, warm, fallback, None, settings)
+    }
+
+    /// Evaluates at `p` using primary `warm` starts, optional unshifted `fallback` starts, and
+    /// optional cached observed-Hessian Cholesky factors `L_H` for Chord-Newton polish.
+    pub(crate) fn evaluate_params_with_hints(
+        &self,
+        p: &Params,
+        warm: &[Vec<f64>],
+        fallback: Option<&[Vec<f64>]>,
+        cached_chols: Option<&[Option<Mat>]>,
+        settings: Settings<'_>,
+    ) -> Result<Evaluation, Failure> {
         let q = self.random_effects.len();
         let omega = p.omega();
         let l_inv = p.l_inv();
@@ -253,6 +280,8 @@ impl Setup {
                     eta: None,
                     decrement: None,
                     posterior_cov: None,
+                    obs_hess_chol: None,
+                    obs_hess_fresh: false,
                     linearisation: None,
                 });
                 continue;
@@ -292,6 +321,8 @@ impl Setup {
                         eta: None,
                         decrement: None,
                         posterior_cov: None,
+                        obs_hess_chol: None,
+                        obs_hess_fresh: false,
                         linearisation: settings.keep.then(|| Linearisation {
                             pred: ev.pred.clone(),
                             ipred: ev.pred.clone(),
@@ -324,13 +355,18 @@ impl Setup {
                         .and_then(|all| all.get(i))
                         .filter(|w| w.len() == q)
                         .map(Vec::as_slice);
+                    let cached_chol = cached_chols
+                        .and_then(|all| all.get(i))
+                        .and_then(Option::as_ref);
                     let mode = if (settings.fail_inner)(&s.id) {
                         None
                     } else {
-                        problem.solve(start, fb)
+                        problem.solve(start, fb, cached_chol)
                     };
                     let point = mode.ok_or_else(|| Failure::Inner(s.id.clone()))?;
                     let posterior_cov = point.posterior_covariance();
+                    let obs_hess_chol = point.obs_hess_chol().cloned();
+                    let obs_hess_fresh = point.obs_hess_fresh();
                     // POP-OBJ-02: σ̂ at the individual prediction; POP-OBJ-06: σ⁰.
                     let sigma = sigma0.as_ref().unwrap_or(&point.sigma);
                     let lin =
@@ -340,6 +376,8 @@ impl Setup {
                         core: lin.core,
                         decrement: Some(point.decrement),
                         posterior_cov,
+                        obs_hess_chol,
+                        obs_hess_fresh,
                         linearisation: settings.keep.then(|| Linearisation {
                             pred: pred.clone().unwrap_or_default(),
                             ipred: point.ev.pred.clone(),
@@ -364,6 +402,84 @@ impl Setup {
             subjects,
             core: total,
         })
+    }
+
+    /// Refreshes stale or missing cached `L_H` factors (and `posterior_cov` from `½H` when SPD)
+    /// once at an accepted outer iterate or Hessian centre (POP-DET-02: never from FD neighbours).
+    pub(crate) fn refresh_obs_hess(&self, p: &Params, eval: &mut Evaluation) {
+        let q = self.random_effects.len();
+        if self.method == Method::Fo || q == 0 {
+            return;
+        }
+        let omega = p.omega();
+        let l_inv = p.l_inv();
+        let steps: Vec<f64> = (0..q).map(|k| inner_step(omega.at(k, k))).collect();
+        let zero = vec![0.0; q];
+        for (s, sv) in self.subjects.iter().zip(eval.subjects.iter_mut()) {
+            if s.y.is_empty() {
+                continue;
+            }
+            let Some(eta) = sv.eta.as_deref() else {
+                continue;
+            };
+            if eta.len() != q || (sv.obs_hess_fresh && sv.obs_hess_chol.is_some()) {
+                continue;
+            }
+            let Ok(theta_i) = super::subject_theta(&p.theta, s) else {
+                sv.obs_hess_chol = None;
+                sv.obs_hess_fresh = false;
+                continue;
+            };
+            let model = SubjectModel {
+                structure: &self.structure,
+                theta: &theta_i,
+                random_effects: &self.random_effects,
+                dose: s.dose,
+                times: &s.times,
+            };
+            let sigma0: Option<Vec<f64>> = if self.method == Method::Foce {
+                let Some(pred) = model.predict(&zero) else {
+                    sv.obs_hess_chol = None;
+                    sv.obs_hess_fresh = false;
+                    continue;
+                };
+                let v: Vec<f64> = pred
+                    .into_iter()
+                    .map(|f| self.error_model.sigma(&p.xi, f))
+                    .collect();
+                if v.len() != s.y.len() || v.iter().any(|x| !(x.is_finite() && *x > 0.0)) {
+                    sv.obs_hess_chol = None;
+                    sv.obs_hess_fresh = false;
+                    continue;
+                }
+                Some(v)
+            } else {
+                None
+            };
+            let problem = InnerProblem {
+                model: &model,
+                y: &s.y,
+                error_model: self.error_model,
+                xi: &p.xi,
+                frozen: sigma0.as_deref(),
+                l_inv: &l_inv,
+                steps: &steps,
+                eps: inner::EPS_IN,
+            };
+            match problem.observed_hessian_factor(eta) {
+                Some((factor, obs)) => {
+                    if let Some(cov) = inner::invert_spd(&obs) {
+                        sv.posterior_cov = Some(cov);
+                    }
+                    sv.obs_hess_chol = Some(factor);
+                    sv.obs_hess_fresh = true;
+                }
+                None => {
+                    sv.obs_hess_chol = None;
+                    sv.obs_hess_fresh = false;
+                }
+            }
+        }
     }
 
     /// `evaluation`, which kept no linearisation, with the linearisation of each subject recomputed

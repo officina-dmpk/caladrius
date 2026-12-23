@@ -985,9 +985,10 @@ fn a_foce_fit_with_the_bubble_start_matches_the_plain_warm_start() {
 
 #[test]
 fn the_hessian_does_not_use_the_bubble_start() {
-    // R is evaluated from the plain warm start whatever the switch, so it is the R of the warm
-    // start before the Bubble start, bit for bit, for a given φ and warm start. (S comes from the
-    // gradient, which keeps the Bubble start; the complete fits below compare the three kinds.)
+    // R keeps the plain warm start and Chord factors from its own stencil centre regardless of the
+    // switch, so it is bit-identical with and without `PLAIN_WARM_START` for a given φ and warm
+    // start. (S comes from the gradient, which keeps the Bubble start; the complete fits below
+    // compare the three kinds.)
     let request = oral_warm_request("foce_i", "block");
     let setup = Setup::new(&request).unwrap();
     let layout = setup.layout();
@@ -1424,6 +1425,204 @@ fn mubble_influence_cook_distance_matches_an_independent_recomputation() {
         (got - cook).abs() <= 1e-9 * cook,
         "cook_distance {got} against the recomputation {cook}"
     );
+}
+
+/// Independent non-Chord finite-difference Hessian over `set`, matching `Problem::hessian`'s
+/// stencil without passing cached Cholesky factors.
+fn plain_fd_hessian(
+    problem: &outer::Problem<'_>,
+    phi: &[f64],
+    set: &[usize],
+    warm: &[Vec<f64>],
+) -> Mat {
+    let n = set.len();
+    let steps: Vec<f64> = set
+        .iter()
+        .map(|&j| {
+            let frac = match problem.layout.coords.get(j).map(|c| c.part()) {
+                Some(phi::Part::Xi) => outer::H_HESSIAN_XI,
+                _ => outer::H_HESSIAN,
+            };
+            problem.step_of(phi, j, frac)
+        })
+        .collect();
+    let centre = problem.hessian_centre(phi, set);
+    let f0 = problem.eval(&centre, warm).unwrap().core;
+    let mut r = Mat::zeros(n, n);
+    for (a, (&j, &k)) in set.iter().zip(&steps).enumerate() {
+        let fp = problem
+            .eval(&outer::Problem::moved(&centre, j, k), warm)
+            .unwrap()
+            .core;
+        let fm = problem
+            .eval(&outer::Problem::moved(&centre, j, -k), warm)
+            .unwrap()
+            .core;
+        r.set(a, a, (fp - 2.0 * f0 + fm) / (k * k));
+    }
+    for (a, (&ja, &ka)) in set.iter().zip(&steps).enumerate() {
+        for (b, (&jb, &kb)) in set.iter().zip(&steps).enumerate().take(a) {
+            let corner = |sa: f64, sb: f64| {
+                let x = outer::Problem::moved(
+                    &outer::Problem::moved(&centre, ja, sa * ka),
+                    jb,
+                    sb * kb,
+                );
+                problem.eval(&x, warm).unwrap().core
+            };
+            let d = (corner(1.0, 1.0) - corner(1.0, -1.0) - corner(-1.0, 1.0) + corner(-1.0, -1.0))
+                / (4.0 * ka * kb);
+            r.set(a, b, d);
+            r.set(b, a, d);
+        }
+    }
+    r
+}
+
+/// Independent non-Chord Richardson-extrapolated covariance Hessian on `xi` rows/columns.
+fn plain_fd_cov_hessian(
+    problem: &outer::Problem<'_>,
+    phi: &[f64],
+    set: &[usize],
+    warm: &[Vec<f64>],
+    plain: &Mat,
+) -> Mat {
+    let mut r = plain.clone();
+    let centre = problem.hessian_centre(phi, set);
+    let f0 = problem.eval(&centre, warm).unwrap().core;
+    let levels: Vec<(f64, bool)> = set
+        .iter()
+        .map(|&j| match problem.layout.coords.get(j).map(|c| c.part()) {
+            Some(phi::Part::Xi) if phi[j] == 0.0 => (0.0, true),
+            Some(phi::Part::Xi) => (curvature::H_COVARIANCE_XI * centre[j].abs(), true),
+            _ => (problem.step_of(phi, j, outer::H_HESSIAN), false),
+        })
+        .collect();
+    let f = |x: &[f64]| problem.eval(x, warm).unwrap().core;
+    for (a, (&ja, &(ka, xi_a))) in set.iter().zip(&levels).enumerate() {
+        for (b, (&jb, &(kb, xi_b))) in set.iter().zip(&levels).enumerate().take(a + 1) {
+            if !(xi_a || xi_b) {
+                continue;
+            }
+            let val = if a == b {
+                let d = |k: f64| {
+                    let fp = f(&outer::Problem::moved(&centre, ja, k));
+                    let fm = f(&outer::Problem::moved(&centre, ja, -k));
+                    (fp - 2.0 * f0 + fm) / (k * k)
+                };
+                (4.0 * d(ka) - d(2.0 * ka)) / 3.0
+            } else {
+                let cross = |sa: f64, sb: f64| {
+                    let c = |pa: f64, pb: f64| {
+                        f(&outer::Problem::moved(
+                            &outer::Problem::moved(&centre, ja, pa * sa),
+                            jb,
+                            pb * sb,
+                        ))
+                    };
+                    (c(1.0, 1.0) - c(1.0, -1.0) - c(-1.0, 1.0) + c(-1.0, -1.0)) / (4.0 * sa * sb)
+                };
+                (4.0 * cross(ka, kb) - cross(2.0 * ka, 2.0 * kb)) / 3.0
+            };
+            r.set(a, b, val);
+            r.set(b, a, val);
+        }
+    }
+    r
+}
+
+fn max_scaled_matrix_gap(got: &Mat, reference: &Mat) -> f64 {
+    let n = got.rows();
+    let mut worst = 0.0_f64;
+    for a in 0..n {
+        for b in 0..n {
+            let scale = (reference.at(a, a).abs() * reference.at(b, b).abs())
+                .sqrt()
+                .max(1.0);
+            worst = worst.max((got.at(a, b) - reference.at(a, b)).abs() / scale);
+        }
+    }
+    worst
+}
+
+#[test]
+fn chord_polish_preserves_hessian_and_cuts_inner_points() {
+    for shape in ["diagonal", "block"] {
+        let request = oral_warm_request("foce_i", shape);
+        let (chord_fit, chord_fit_points) = inner_points(|| run(&request).unwrap());
+        let (plain_fit, plain_fit_points) = inner_points(|| {
+            let _plain = PlainWarmStart::on();
+            run(&request).unwrap()
+        });
+        assert_eq!(chord_fit.status, "converged");
+        assert_eq!(plain_fit.status, "converged");
+        // Verify end-to-end estimate and OFV agreement on both diagonal and block Ω shapes.
+        largest_gap(
+            &json(&chord_fit.estimate),
+            &json(&plain_fit.estimate),
+            caladrius_testkit::Tolerance::FIT_PARAMETERS,
+            &format!("foce_i/{shape}.estimate"),
+        );
+        largest_gap(
+            &json(&chord_fit.ofv),
+            &json(&plain_fit.ofv),
+            caladrius_testkit::Tolerance::FIT_WEIGHTED_SS,
+            &format!("foce_i/{shape}.ofv"),
+        );
+        let setup = Setup::new(&request).unwrap();
+        let layout = setup.layout();
+        let problem = outer::Problem {
+            setup: &setup,
+            layout: &layout,
+        };
+        let phi0 = layout.phi(&setup.start);
+        let base = problem.eval(&phi0, &[]).unwrap();
+        let warm = base.warm(setup.random_effects.len());
+        let free: Vec<usize> = (0..layout.len())
+            .filter(|&j| !layout.on_bound(&phi0, j))
+            .collect();
+
+        let (h_chord, h_chord_points) =
+            inner_points(|| problem.hessian(&phi0, &free, &warm).unwrap());
+        let (h_ref, h_ref_points) =
+            inner_points(|| plain_fd_hessian(&problem, &phi0, &free, &warm));
+        let h_gap = max_scaled_matrix_gap(&h_chord, &h_ref);
+
+        let (cov_chord, cov_chord_points) =
+            inner_points(|| problem.covariance_hessian(&phi0, &free, &warm, &h_chord));
+        let (cov_ref, cov_ref_points) =
+            inner_points(|| plain_fd_cov_hessian(&problem, &phi0, &free, &warm, &h_ref));
+        let cov_gap = max_scaled_matrix_gap(&cov_chord, &cov_ref);
+
+        // `PlainWarmStart` disables `eval_from` Bubble+Chord while Hessian stencils keep Chord on;
+        // the `hessian` and `cov` lines below isolate Chord directly against plain FD references.
+        eprintln!(
+            "foce_i/{shape} fit inner points (eval_from Bubble+Chord vs PlainWarmStart): {chord_fit_points} vs {plain_fit_points} ({:.1}%)",
+            100.0 * chord_fit_points as f64 / plain_fit_points as f64
+        );
+        eprintln!(
+            "foce_i/{shape} hessian: {h_chord_points} vs {h_ref_points} ({:.1}%), gap {h_gap:e}; cov: {cov_chord_points} vs {cov_ref_points} ({:.1}%), gap {cov_gap:e}",
+            100.0 * h_chord_points as f64 / h_ref_points as f64,
+            100.0 * cov_chord_points as f64 / cov_ref_points as f64,
+        );
+        assert!(
+            chord_fit_points * 100 < plain_fit_points * 80,
+            "foce_i/{shape}: expected fit inner points < 80% of plain (got {chord_fit_points} vs {plain_fit_points})"
+        );
+        assert!(
+            h_chord_points * 2 < h_ref_points,
+            "foce_i/{shape}: expected hessian inner points < 50% of plain (got {h_chord_points} vs {h_ref_points})"
+        );
+        assert!(
+            cov_chord_points * 100 < cov_ref_points * 65,
+            "foce_i/{shape}: expected covariance_hessian inner points < 65% of plain (got {cov_chord_points} vs {cov_ref_points})"
+        );
+        assert!(h_gap < 1e-6, "foce_i/{shape}: hessian gap {h_gap:e}");
+        assert!(
+            cov_gap < 1e-8,
+            "foce_i/{shape}: covariance_hessian gap {cov_gap:e}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- CWRES (POP-DIA-02, T-193)

@@ -1,6 +1,6 @@
 //! Pure-Rust IEEE-754 binary64 elementary functions with zero target-specific branches and zero
 //! `unsafe`. Adapted from `rust-lang/libm` 0.2.16 (FreeBSD/Sun `msun`, `musl`, and CORE-MATH
-//! `cbrt`), see `ATTRIBUTION.md`.
+//! `cbrt`), except `sqrt` which delegates directly to IEEE-754 `f64::sqrt`; see `ATTRIBUTION.md`.
 
 // Upstream C-ported algorithms rely on hex-equivalent multi-digit float literals and IEEE
 // trick expressions (e.g. `x - x` to produce quiet NaN). Preserving them verbatim keeps exact

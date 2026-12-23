@@ -9,11 +9,13 @@
 //! **The constants of OP-11** below are working values chosen from measurements of this card; each
 //! waits for Q-026, which sets them from the engine's own measurements.
 
-use crate::linalg::Mat;
+use crate::linalg::{Mat, symmetric_eigenvalues};
 
+use super::covariance::OMEGA_COLLAPSE_RATIO;
+use super::curvature::H_COVARIANCE_XI;
 use super::dense;
 use super::evaluation::{Evaluation, Failure, Settings};
-use super::phi::{Layout, Part, at, put};
+use super::phi::{Coord, Layout, Part, at, put};
 use super::{OfvConvention, Setup};
 
 /// ε_out, the outer stop on the predicted decrease and on the confirmation decrement ½·gᵀR⁻¹g, in
@@ -28,6 +30,9 @@ use super::{OfvConvention, Setup};
 /// that noise was 4.9e-8 on the first replicate of the sealed design `accurate` (one subject of
 /// 40), five times this value; after it the noise is the rounding of the OFV, 1.8e-13.
 pub(crate) const EPS_OUT: f64 = 1e-8;
+/// Units of rounding a second difference of the OFV can hold in one entry of R: its stencil adds four
+/// evaluations, each known to about one ε·Σ(|OFV_i| + n_i) (POP-EST-03, "flat direction").
+const HESSIAN_NOISE_UNITS: f64 = 4.0;
 
 /// K_max, the limit of accepted outer iterations. OP-11, waits for Q-026. Measured (T-154): the
 /// 12 exact fit cases take 5 to 40 iterations (40 on `fit_q2_block_boundary` from the far start,
@@ -87,6 +92,9 @@ const XI_STEP_FLOOR: f64 = 1e-6;
 
 /// Halvings of the backtracking (ν = 1 down to 2⁻¹⁰, FIT-ML-07).
 const MAX_HALVINGS: i32 = 10;
+
+/// Maximum per-coordinate scaled outer step for reusing cached `L_H` factors in Chord-Newton.
+const CHORD_MAX_OUTER_SHIFT: f64 = 0.05;
 
 /// How a fit ended (POP-EST-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +207,21 @@ pub(crate) fn spd_inverse(a: &Mat) -> Option<Mat> {
     Some(inv)
 }
 
+/// The least eigenvalue of k_i·R_ij·k_j over the coordinates `kept`; −∞ when it is not finite.
+fn least_change(r: &Mat, steps: &[f64], kept: &[usize]) -> f64 {
+    let n = kept.len();
+    let mut m = Mat::zeros(n, n);
+    for (a, &i) in kept.iter().enumerate() {
+        for (b, &j) in kept.iter().enumerate() {
+            m.set(a, b, at(steps, i) * r.at(i, j) * at(steps, j));
+        }
+    }
+    symmetric_eigenvalues(&m)
+        .into_iter()
+        .map(|e| if e.is_finite() { e } else { f64::NEG_INFINITY })
+        .fold(f64::INFINITY, |least, e| if e < least { e } else { least })
+}
+
 /// A step of the backtracking: the accepted trial, or why none was.
 enum Search {
     Accepted {
@@ -239,8 +262,38 @@ impl Problem<'_> {
             .evaluate_params(&self.layout.params(phi), warm, self.settings())
     }
 
+    /// The objective at φ, warm-started from `warm` with Chord-Newton factors `chols` from the
+    /// stencil centre. Independent of `PLAIN_WARM_START` so Hessian stencils stay reproducible.
+    pub(super) fn eval_with_chols(
+        &self,
+        phi: &[f64],
+        warm: &[Vec<f64>],
+        chols: &[Option<Mat>],
+    ) -> Result<Evaluation, Failure> {
+        self.setup.evaluate_params_with_hints(
+            &self.layout.params(phi),
+            warm,
+            None,
+            Some(chols),
+            self.settings(),
+        )
+    }
+
+    fn within_chord_radius(&self, phi: &[f64], from_phi: &[f64]) -> bool {
+        phi.len() == from_phi.len()
+            && phi
+                .iter()
+                .zip(from_phi)
+                .enumerate()
+                .all(|(j, (&to, &from))| {
+                    let scale = self.step_of(from_phi, j, 1.0);
+                    (to - from).abs() <= CHORD_MAX_OUTER_SHIFT * scale
+                })
+    }
+
     /// The objective at `phi`, started from the implicit first-order Bubble shift of `base`
-    /// (evaluated at `from_phi`) with unshifted `base` modes as fallback.
+    /// (evaluated at `from_phi`) with unshifted `base` modes as fallback and cached observed
+    /// Hessian factors for Chord-Newton polish when `phi` is within [`CHORD_MAX_OUTER_SHIFT`].
     pub fn eval_from(
         &self,
         phi: &[f64],
@@ -255,8 +308,16 @@ impl Problem<'_> {
         let to = self.layout.params(phi);
         let primary = base.warm_for(self.setup, &from, &to);
         let fallback = base.warm(self.q());
-        self.setup
-            .evaluate_params_with_fallback(&to, &primary, Some(&fallback), self.settings())
+        let chols = self
+            .within_chord_radius(phi, from_phi)
+            .then(|| base.obs_hess_chols());
+        self.setup.evaluate_params_with_hints(
+            &to,
+            &primary,
+            Some(&fallback),
+            chols.as_deref(),
+            self.settings(),
+        )
     }
 
     /// OFV in the convention of the answer, from the `no_2pi` sum.
@@ -405,8 +466,9 @@ impl Problem<'_> {
     /// a slightly different estimate and modes, and its second differences amplify that. That drift
     /// was the rounding of the ξ second difference, fixed in the covariance R by
     /// [`Problem::covariance_hessian`] (Q-033, option (b)); after it the same 24 fits give
-    /// SEs within 8.5e-7 of the plain start. This stencil, which decides the stop, stays what it
-    /// was before the Bubble start, bit for bit for a given φ and `warm`.
+    /// SEs within 8.5e-7 of the plain start. This stencil keeps the plain `warm` starts (never
+    /// Bubble) and reuses observed-Hessian Cholesky factors `L_H` computed once at the stencil
+    /// `centre` for Chord-Newton polish, independent of `PLAIN_WARM_START`.
     pub fn hessian(&self, phi: &[f64], set: &[usize], warm: &[Vec<f64>]) -> Result<Mat, Failure> {
         self.hessian_with_subjects(phi, set, warm).map(|(r, _)| r)
     }
@@ -422,16 +484,22 @@ impl Problem<'_> {
         let n = set.len();
         let steps = self.hessian_steps(phi, set);
         let centre = self.hessian_centre(phi, set);
-        let e0 = self.eval(&centre, warm)?;
+        let mut e0 = self.eval(&centre, warm)?;
         let f0 = e0.core;
         let subj = |e: &Evaluation, s: usize| -> f64 { e.subjects.get(s).map_or(0.0, |v| v.core) };
         let mut r = Mat::zeros(n, n);
         let mut per_subject: Vec<Mat> = (0..self.setup.subjects.len())
             .map(|_| Mat::zeros(n, n))
             .collect();
+        if n == 0 {
+            return Ok((r, per_subject));
+        }
+        self.setup
+            .refresh_obs_hess(&self.layout.params(&centre), &mut e0);
+        let chols = e0.obs_hess_chols();
         for (a, (&j, &k)) in set.iter().zip(&steps).enumerate() {
-            let ep = self.eval(&Self::moved(&centre, j, k), warm)?;
-            let em = self.eval(&Self::moved(&centre, j, -k), warm)?;
+            let ep = self.eval_with_chols(&Self::moved(&centre, j, k), warm, &chols)?;
+            let em = self.eval_with_chols(&Self::moved(&centre, j, -k), warm, &chols)?;
             r.set(a, a, (ep.core - 2.0 * f0 + em.core) / (k * k));
             for (s, mat) in per_subject.iter_mut().enumerate() {
                 let ds = (subj(&ep, s) - 2.0 * subj(&e0, s) + subj(&em, s)) / (k * k);
@@ -442,7 +510,7 @@ impl Problem<'_> {
             for (b, (&jb, &kb)) in set.iter().zip(&steps).enumerate().take(a) {
                 let corner = |sa: f64, sb: f64| -> Result<Evaluation, Failure> {
                     let x = Self::moved(&Self::moved(&centre, ja, sa * ka), jb, sb * kb);
-                    self.eval(&x, warm)
+                    self.eval_with_chols(&x, warm, &chols)
                 };
                 let epp = corner(1.0, 1.0)?;
                 let epm = corner(1.0, -1.0)?;
@@ -545,11 +613,81 @@ impl Problem<'_> {
         }
     }
 
+    /// Whether the curvature of the OFV at a candidate stands above the rounding of the second
+    /// differences in every direction of `set` (POP-EST-03). The sign of a pivot alone does not say
+    /// it: along a flat direction the curvature is rounding noise, positive or negative by chance.
+    ///
+    /// M_ij = k_i·R_ij·k_j is the change of the OFV over the steps k of the stencil, and every entry
+    /// holds at most about [`HESSIAN_NOISE_UNITS`]·ε·Σ(|OFV_i| + n_i) of rounding, so an eigenvalue of M is
+    /// resolved above n times that. A ξ near 0 has so short a step in `r` that its curvature can be
+    /// under the noise although the data determine it: before calling the direction flat, the ξ
+    /// entries are taken again with the longer steps of the covariance.
+    ///
+    /// The λ_k = ln L_kk of a random effect whose variance has collapsed is left out: the
+    /// information in it tends to 0 on the way to ω_k = 0, which the log scale cannot reach, and
+    /// that result is `converged` with the flag `omega_collapse` (POP-EST-04), not a flat model.
+    fn curvature_is_resolved(
+        &self,
+        phi: &[f64],
+        set: &[usize],
+        r: &Mat,
+        current: &Evaluation,
+    ) -> bool {
+        // One per observation on top of |OFV_i|: the terms of an OFV_i can cancel for some unit of
+        // the data, their rounding does not.
+        let size: f64 = current
+            .subjects
+            .iter()
+            .zip(&self.setup.subjects)
+            .map(|(value, subject)| value.core.abs() + subject.y.len() as f64)
+            .sum();
+        let floor = HESSIAN_NOISE_UNITS * set.len() as f64 * f64::EPSILON * size;
+        let start = self.layout.phi(&self.setup.start);
+        let kept: Vec<usize> = (0..set.len())
+            .filter(|&a| {
+                let Some(&j) = set.get(a) else {
+                    return false;
+                };
+                let collapsed = matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
+                    && at(phi, j) - at(&start, j) < caladrius_math::log(OMEGA_COLLAPSE_RATIO);
+                !collapsed
+            })
+            .collect();
+        let steps: Vec<f64> = set
+            .iter()
+            .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
+            .collect();
+        if least_change(r, &steps, &kept) > floor {
+            return true;
+        }
+        // A coordinate whose curvature was not taken again (not a ξ, or a longer stencil that leaves
+        // the bounds) keeps its short step: the long one would enlarge the noise of its entry.
+        let again = self.covariance_hessian(phi, set, &current.warm(self.q()), r);
+        let long: Vec<f64> = set
+            .iter()
+            .zip(&steps)
+            .enumerate()
+            .map(|(a, (&j, &k))| {
+                if again.at(a, a) == r.at(a, a) {
+                    k
+                } else {
+                    k.max(H_COVARIANCE_XI * at(phi, j).abs())
+                }
+            })
+            .collect();
+        if long == steps {
+            return false;
+        }
+        least_change(&again, &long, &kept) > floor
+    }
+
     /// The fit from `phi0`, whose evaluation `start` succeeded.
     pub fn minimise(&self, phi0: Vec<f64>, start: Evaluation) -> Outcome {
         let p = phi0.len();
         let mut phi = phi0;
         let mut current = start;
+        self.setup
+            .refresh_obs_hess(&self.layout.params(&phi), &mut current);
         let mut trace = vec![self.row(0, &current, &phi, None, 0, None)];
         let finish = |status: Status,
                       phi: Vec<f64>,
@@ -623,7 +761,8 @@ impl Problem<'_> {
                         );
                     }
                 };
-                match spd_inverse(&r) {
+                let resolved = self.curvature_is_resolved(&phi, &set, &r, &current);
+                match spd_inverse(&r).filter(|_| resolved) {
                     Some(r_inv) => {
                         let g_local: Vec<f64> = set.iter().map(|&j| at(&grad.total, j)).collect();
                         let (dn, delta) = direction(&r_inv, &g_local, &set_local(&set));
@@ -687,7 +826,7 @@ impl Problem<'_> {
                 confirmed = Some((set.clone(), r));
                 fresh = true;
             }
-            let (new_phi, new_eval, nu, halvings) = match self.search(&phi, &current, &d) {
+            let (new_phi, mut new_eval, nu, halvings) = match self.search(&phi, &current, &d) {
                 Search::Accepted {
                     phi,
                     evaluation,
@@ -743,6 +882,8 @@ impl Problem<'_> {
                     );
                 }
             };
+            self.setup
+                .refresh_obs_hess(&self.layout.params(&new_phi), &mut new_eval);
             let new_grad = match self.gradient(&new_phi, &new_eval) {
                 Ok(g) => g,
                 Err(f) => {
