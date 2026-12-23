@@ -6,15 +6,13 @@ Caladrius is an open-source pharmacokinetic analysis application written in **Ru
 
 This file is for any coding agent, whatever the tool. It holds lasting rules only: no project state, no figure, no plan. Open points are in `wiki/open.md`, behaviour is in `specs/`, and what is verified is in `docs/validation.md`. Read those when the task needs them, not by default.
 
-Everything in the repository is in **English**; talk to Abdou in the language Abdou writes in. Be ambitious in what we build and test, never in what we claim.
-
 ## 1. Scope
 
 In scope: data worksheet (CSV import), NCA, XY plots, one-, two- and three-compartment models, individual fitting (weighted least squares, maximum likelihood), population fitting (FO, FOCE, FOCE with interaction) and its diagnostics, export, the CLI and the MCP server. Planned: population simulation, then user-written models (ODEs).
 
-Out of scope: bioequivalence, IVIVC, any other population estimator. Do not start an out-of-scope or planned item unless Abdou asks for it, not even "to prepare".
+Out of scope: bioequivalence, IVIVC, any other population estimator. Do not start an out-of-scope or planned item unless the maintainer asks for it, not even "to prepare".
 
-## 2. What Abdou decides
+## 2. What the maintainer decides
 
 - Merging into `main`, releases, and anything published outside this repository.
 - A new or looser tolerance, a change of a default that changes results, a change of scope.
