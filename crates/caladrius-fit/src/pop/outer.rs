@@ -66,7 +66,7 @@ pub(crate) const H_GRADIENT: f64 = 1e-5;
 pub(crate) const H_HESSIAN: f64 = 1e-3;
 
 /// The same for an error parameter, as a fraction of |ξ| (decision taken meanwhile, 2026-11-08,
-/// reversible by Abdou: POP-COV-02 asks for a fraction of max(|φ_j|, 1), but ξ lives on the
+/// reversible: POP-COV-02 asks for a fraction of max(|φ_j|, 1), but ξ lives on the
 /// variance scale and is fitted near 0, where no fraction of max(|ξ|, 1) satisfies both conditions
 /// of POP-EST-03 for θ and ξ at once). OP-11, waits for Q-026. Measured (T-154, same test): the
 /// balancing fraction is 1.4e-4 relative to ξ = 1.11 on `fit_q1_boundary`, 2.4e-4 and 3.2e-3
@@ -82,7 +82,7 @@ pub(crate) const H_HESSIAN_XI: f64 = 1e-4;
 
 /// The smallest scale of a step on ξ, for an error parameter at or very near its bound 0, where a
 /// step relative to |ξ| would vanish. OP-11, waits for Q-026. Decision taken meanwhile
-/// (2026-11-08), reversible by Abdou: 1e-6, the floor of the generated bounds of FIT-BND-03. Where
+/// (2026-11-08), reversible: 1e-6, the floor of the generated bounds of FIT-BND-03. Where
 /// it acts (T-154): the additive ξ_a held at 0 on 88 of the 200 replicates of `accurate` and 145
 /// of `limits`; there the one-sided gradient step is 1e-5 · 1e-6 = 1e-11, the gradient is of
 /// order 1e3 (+1023 on replicate 3 of `accurate`, with R_AA ≈ 3.9e6), the noise term 1.8e-13/1e-11
@@ -454,7 +454,7 @@ impl Problem<'_> {
     /// (POP-COV-02): (f₊ − 2f₀ + f₋)/k² on the diagonal and the four-point formula off it, with the
     /// steps of [`H_HESSIAN`] and [`H_HESSIAN_XI`]. Where a bound is closer than the step, the
     /// centre is moved inside by the step on that coordinate (decision taken meanwhile, 2026-11-08,
-    /// reversible by Abdou).
+    /// reversible).
     ///
     /// Every point of the stencil starts its inner problems from the plain `warm` modes, not from
     /// the Bubble shift of [`Problem::eval_from`]. A second difference divides by k², so it
@@ -852,7 +852,7 @@ impl Problem<'_> {
                         // A fresh matrix R⁻¹ whose step does not lower the OFV within the halvings:
                         // the steepest descent scaled by 1/|diag R|, the fallback POP-EST-03 gives
                         // for an R that is not positive definite (decision taken meanwhile,
-                        // 2026-11-08, reversible by Abdou). Measured (T-154): at the two-stage start
+                        // 2026-11-08, reversible). Measured (T-154): at the two-stage start
                         // of replicates 46 and 97 of the sealed design `accurate`, R is positive
                         // definite but its Newton step moves ln ω by up to 13 and ξ_A by 2.0 from
                         // 6.25e-4, and at ν = 2⁻¹⁰ the OFV is still 1.8 above the start.

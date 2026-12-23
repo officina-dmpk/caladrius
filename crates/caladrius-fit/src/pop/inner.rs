@@ -43,7 +43,7 @@ const CHORD_WARM_DECREMENT: f64 = 1e-2;
 /// the polish stopped early (Δ = 3.8e-15 left on subject 16 of `limits` replicate 83 at one point
 /// of a difference quotient), which made a jump of 2.8e-8 in the OFV, a gradient in ξ_a of +3.57
 /// where it is −0.068, and the fit ended `no_decrease` (replicates 54, 83 and 97 of `limits`);
-/// with this scale the three converge. Decision taken meanwhile (2026-11-08), reversible by Abdou:
+/// with this scale the three converge. Decision taken meanwhile (2026-11-08), reversible:
 /// an increase of h within this rounding does not count as an increase; Δ must still strictly
 /// decrease.
 const H_ROUNDING: f64 = 16.0;
@@ -339,7 +339,7 @@ impl InnerProblem<'_> {
     ///
     /// When the scoring stops above `eps` (its iteration limit, or no step that lowers h), the
     /// polish is tried from the last point, and the point is kept if the polish brings the decrement
-    /// down to `eps` (decision taken meanwhile, 2026-11-08, reversible by Abdou). Measured (T-154):
+    /// down to `eps` (decision taken meanwhile, 2026-11-08, reversible). Measured (T-154):
     /// on replicate 44 of the sealed design `limits`, subject 2 at the starting values, the scoring
     /// creeps for 500 iterations and ends with a decrement between 1.3e-9 and 4.0e-6 from each of the
     /// nine starts of the ladder, while the Newton polish from the point of the first start reaches

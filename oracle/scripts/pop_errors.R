@@ -9,7 +9,7 @@
 # `words_basis` says where the words come from: "spec_sentence" (the sentence is written in specs/population.md),
 # "reused_sentence" (the sentence of the individual rule, oracle/expected/fit/ml/errors.json), "rule_names_option"
 # (the rule says the error names the option or the label), "inferred" (the spec fixes the code, not the sentence:
-# the words are the smallest ones that name what to change; a question for Abdou in the report).
+# the words are the smallest ones that name what to change; a question for the maintainer in the report).
 #
 # No fit is run and no number comes from a computation: the rows are text, copied from the sources named.
 # Run: Rscript oracle/scripts/pop_errors.R   (writes oracle/expected/pop/errors.json and oracle/data/pop/errors/)

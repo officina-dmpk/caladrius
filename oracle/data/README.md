@@ -16,7 +16,7 @@ Numbers are written with 15 significant digits, so R and Rust read exactly the s
 - **Content:** 12 subjects, 11 samples each (132 rows), oral theophylline. Every subject has a sample at time 0 (`conc` may be non-zero there).
 - **Origin:** the `Theoph` data frame of the R `datasets` package. The R documentation attributes the data to a study by Dr. Robert Upton reported in Boeckmann, Sheiner and Beal (1994), *NONMEM Users Guide, Part V*.
 - **Conversion:** R stores the dose in mg/kg and the weight in kg. The `dose` column is their product, `Dose * Wt`, in mg (so clearance comes out as CL/F in L/h and volume as Vz/F in L). Rows are sorted by subject then time.
-- **License:** distributed as part of R ("Part of R 4.5.2", R is GPL-2 or GPL-3). See `ATTRIBUTION.md` and question Q-004 in `board/QUESTIONS.md`.
+- **License:** distributed as part of R ("Part of R 4.5.2", R is GPL-2 or GPL-3). See `ATTRIBUTION.md` and question Q-004 in `wiki/open.md`.
 
 ## `indometh.csv`
 
@@ -27,7 +27,7 @@ Numbers are written with 15 significant digits, so R and Rust read exactly the s
 
 ## Textbook worked examples
 
-None yet. The task asks for them only when a page reference can be given without copying text, and no book was available to the oracle agent to check a page reference. Left open in `board/tasks/T-003.md`.
+None yet. The task asks for them only when a page reference can be given without copying text, and no book was available to the oracle agent to check a page reference.
 
 ## `synthetic_lz.csv`
 

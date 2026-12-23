@@ -2,7 +2,7 @@
 
 Maintained by the `reader` agent. First written 2026-10-08 for card T-002. Every rule in `specs/nca.md` cites sources by the keys of section 3.
 
-Commercial pharmacokinetic software is not a source: not its documentation, not its exports, not its screens. Specifications cite textbooks, papers, PKNCA and other open tools. Questions Q-002 and Q-005 to Q-012 in `board/QUESTIONS.md` are closed on that decision (T-129); they draw no conclusion about what a licence permits.
+Commercial pharmacokinetic software is not a source: not its documentation, not its exports, not its screens. Specifications cite textbooks, papers, PKNCA and other open tools. Questions Q-002 and Q-005 to Q-012 are closed on that decision (T-129); they draw no conclusion about what a licence permits.
 
 ## 2. What is not a source
 
@@ -65,7 +65,7 @@ The reader did not open `crates/`, `private/`, or the source code of PKNCA. The 
 | E-01 | Public oracle (card T-003): `theoph`, `theoph_linear`, `indometh`, `indometh_linear`, expected values computed with PKNCA 0.12.1 on R 4.5.2 with every option written explicitly, plus the facts recorded by the oracle agent (C0 added for Indometh, `tfirst`, no R² floor, dose constants) | `oracle/expected/*.csv`, `*.options.json`, `oracle/data/README.md`, `board/tasks/T-003.md` | 1080 values; the testkit re-derives them independently within 1e-6. PKNCA is used as an external tool, not as source code. |
 | E-02 | Synthetic discriminating profiles (card T-005): `synthetic_lz`, `synthetic_lz_f1e3`, 4 subjects, 116 values each | `oracle/data/synthetic_lz.csv`, `oracle/expected/synthetic_lz*`, `board/tasks/T-005.md` | Settles the tie rule and the positive-slope filter order for PKNCA. The oracle agent reports that PKNCA's own function agrees on the strict comparison; this cannot be separated by data, so the reader relies on the engine and the oracle agent's report for it, not on a reading of the PKNCA source. |
 | E-03 | Engine reports and test results (cards T-004a, T-004b, T-004c): `oracle_public` 21 of 21, `oracle_synthetic` 16 of 16, `cargo xtask conformance` 1312 of 1312 values within 1e-6 relative on 6 cases | `board/tasks/T-004a.md`, `T-004b.md`, `T-004c.md` | As reported by the engine and reviewer agents; the reader did not re-run the tests. |
-| E-04 | Decisions of the orchestrator recorded on the cards: default `start_policy = auto`, BLQ-set points kept out of λz, Tlast and Tfirst, new options in `NcaOptions` only, missing or invalid dose gives NC instead of an error | `board/tasks/T-004a.md`, `T-004c.md` | Design decisions, not oracle facts. |
+| E-04 | Decisions of the maintainer recorded on the cards: default `start_policy = auto`, BLQ-set points kept out of λz, Tlast and Tfirst, new options in `NcaOptions` only, missing or invalid dose gives NC instead of an error | `board/tasks/T-004a.md`, `T-004c.md` | Design decisions, not oracle facts. |
 
 What the oracle does not cover is listed per rule in `specs/nca.md` (lines "Not covered by the oracle") and gathered in open item O-17.
 
@@ -97,7 +97,7 @@ Same rules as section 6: the reader read the board cards and `oracle/` (data fil
 |---|---|---|---|
 | E-05 | Edge-case oracle (card T-012): 14 cases `edge_blq_*` (default, keep, last_drop, first_drop, set, tmax), `edge_missing_drop`, `edge_missing_replace`, `edge_negative_linear`, `edge_oral`, `edge_iv`, `edge_iv_linear`, `edge_infusion`, `edge_infusion_linear`; 2448 expected values from PKNCA 0.12.1 on R 4.5.2, options written explicitly; facts found by running PKNCA recorded in the data README | `oracle/data/edge_*.csv`, `oracle/data/README.md`, `oracle/expected/edge_*`, `board/tasks/T-012.md` | PKNCA is used as an external tool; `aumcpext.*` are derived by the script from PKNCA's AUMC; no PKNCA value exists for them. The profiles are hand-made for this project. |
 | E-06 | Engine alignment (card T-013, review of 46c0ce1): replaced values as ordinary points, Tfirst/Tlast/Clast before replacement, Tlag before the BLQ policy, IV areas with the lin-up/log-down first segments, AUMC tail with `t_end`; `oracle_edge` 88 of 88, conformance 3744 of 3744 with 16 documented differences | `board/tasks/T-013.md`, `specs/differences.md` (D-01) | As reported by the engine and reviewer agents. |
-| E-07 | Quality flags (card T-015, review of 2b32db6): the six flags, their thresholds and the NC reason `no_positive_concentration` | `board/tasks/T-015.md` | Design decisions of the orchestrator and the engine; the thresholds are PKNCA's conventions (NCA-LZ-12). |
+| E-07 | Quality flags (card T-015, review of 2b32db6): the six flags, their thresholds and the NC reason `no_positive_concentration` | `board/tasks/T-015.md` | Design decisions of the maintainer and the engine; the thresholds are PKNCA's conventions (NCA-LZ-12). |
 
 Hand check added: H7, see above.
 

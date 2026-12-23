@@ -17,7 +17,7 @@ commit: cda8257
 
 One entry per file of `specs/`. Rules are not restated here: open the file and look for the id. Every rule carries a status tag: `confirmed by oracle`, `documented, untested`, `assumed` or `later` (`specs/README.md`). Sections are numbered as in the files; some numbers are skipped in the files too.
 
-Not on `main` at `cda8257`: `specs/simulation.md` (T-157, T-170) and `specs/vpc.md` (T-160). Per the board they are on the branch of brick 4 (see `wiki/state.md`).
+Not on `main` at `cda8257`: `specs/simulation.md` (T-157, T-170) and `specs/vpc.md` (T-160). They are on the branch `iter3/sim` (see `wiki/open.md`).
 
 ## `specs/README.md`
 
@@ -51,7 +51,7 @@ Sections: 0 how to read; 1 conventions of the open tools; 2 layouts and columns;
 
 Card T-162, synced by T-166. FOCE with interaction (default), plain FOCE and FO. Prefix `POP-<AREA>-<nn>`; the areas seen in the file include MOD, OBJ, ERR, DAT, INN, EST, COV, DIA, DET, ORA and API. Open items are `OP-nn`; the file says which were settled by Q-025.
 
-Sections: 1 the model; 2 the residual error; 3 the objective; 3b the inner problem (the empirical Bayes estimate); 4 the estimation; 5 the covariance of the estimates; 6 the diagnostics; 7 the data; 8 determinism; 9 what the oracle can test; 10 worked examples; 11 open items for Abdou; 12 the vocabulary of request and answer.
+Sections: 1 the model; 2 the residual error; 3 the objective; 3b the inner problem (the empirical Bayes estimate); 4 the estimation; 5 the covariance of the estimates; 6 the diagnostics; 7 the data; 8 determinism; 9 what the oracle can test; 10 worked examples; 11 open items for the maintainer; 12 the vocabulary of request and answer.
 
 ## `specs/ux.md`: workflow and interface requirements
 

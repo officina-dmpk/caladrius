@@ -8,8 +8,7 @@
 //!
 //! `specs/nca.md` did not exist when this file was written, so the oracle agent defined the
 //! test-side API. The engine agent may add fields and variants, but must keep these names and
-//! meanings, or change this file in agreement with the orchestrator. Full text in
-//! `board/tasks/T-003.md`.
+//! meanings, or change this file on purpose.
 //!
 //! ```ignore
 //! pub enum Route { Extravascular, IvBolus }              // IV infusion etc. may be added

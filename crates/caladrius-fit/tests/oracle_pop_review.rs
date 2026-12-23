@@ -838,7 +838,7 @@ fn fixed_block_fit(case: &PopFitCase) -> (Value, [f64; 3]) {
 
 /// POP-EST-02: a fixed whole block comes back exactly, every element (the card: to the last bit). The covariance is
 /// rebuilt from log-Cholesky entries (POP-EST-01), so a 1-ulp difference there may be a design cost: the
-/// orchestrator decides whether this test relaxes it.
+/// maintainer decides whether this test relaxes it.
 #[test]
 fn a_fixed_whole_block_comes_back_exactly() {
     let case = fit_case("fit_q2_block");

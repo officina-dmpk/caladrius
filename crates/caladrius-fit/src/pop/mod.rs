@@ -943,7 +943,7 @@ fn omega_given(
 }
 
 /// The variances of Ω held by `fixed` (keys `omega.<random effect>`), one entry per random
-/// effect (POP-EST-02). Decision taken meanwhile (2026-11-08), reversible by Abdou: the key holds
+/// effect (POP-EST-02). Decision taken meanwhile (2026-11-08), reversible: the key holds
 /// the variance; a fixed variance of 0 is refused (remove the random effect instead, POP-MOD-02);
 /// for a block every variance must be given and equal the diagonal of `omega`, which then holds
 /// the whole block.

@@ -1,20 +1,21 @@
 # Caladrius
 
-Open-source pharmacokinetic analysis in Rust: non-compartmental analysis, individual compartmental models, weighted least-squares fitting and plots, with a native desktop UI (egui) and the same interface in a browser page (WebAssembly). Every analysis is a command with a stable id, so the same calculations are available from the UI, the command line and an MCP server for agents. Caladrius is the calculation layer of Apothicaire, a local DMPK assistant. In one sentence, the project is an open, deterministic and verified pharmacokinetic engine, with a local assistant that never computes a number itself: every number is re-derivable from a pinned version, and the validation record is published with the code. What the project promises about that, and how anyone can check a result or a saved project, is in `docs/reproducibility.md`.
+Open-source pharmacokinetic analysis in Rust: non-compartmental analysis, compartmental models, individual and population fitting and plots, with a native desktop UI (egui) and the same interface in a browser page (WebAssembly). Every analysis is a command with a stable id, so the same calculations are available from the UI, the command line and an MCP server for agents. Caladrius is the calculation layer of Apothicaire, a local DMPK assistant. In one sentence, the project is an open, deterministic and verified pharmacokinetic engine, with a local assistant that never computes a number itself: every number is re-derivable from a pinned version, and the validation record is published with the code. What the project promises about that, and how anyone can check a result or a saved project, is in `docs/reproducibility.md`.
 
 ## In plain words
 
 **What this is.** Caladrius is a small program that does the standard calculations of pharmacokinetics: how fast a drug is absorbed, how far it spreads in the body, how fast it leaves. Pharmacists and pharmaceutical scientists do these calculations every day with commercial software. Caladrius does a subset of them, in the open, with every number checked against an independent calculation.
 
-**What this is not.** It is a prototype and a learning project. It is not a replacement for the commercial software used in industry, and it does not claim to be: the section "What is verified, and what is not" and the validation report it links to say exactly which calculations are checked, against what, and which are not. Population modelling, bioequivalence and regulatory submissions are out of scope.
+**What this is not.** It is a prototype and a learning project. It is not a replacement for the commercial software used in industry, and it does not claim to be: the section "What is verified, and what is not" and the validation report it links to say exactly which calculations are checked, against what, and which are not. Bioequivalence and regulatory submissions are out of scope.
 
-**No AI inside.** Caladrius itself contains no AI: it is a deterministic engine, and what a command returns depends on its parameters and the project alone. It is the calculation layer of Apothicaire, a local DMPK assistant developed in its own repository. The assistant's language model decides which command to run and explains the result, but never computes a number itself, and a deterministic check, not learned, flags any number that does not come from a tool result or from the user. The earlier account of how the two fit together, with the benchmark figures it carried, is kept in `docs/history.md`.
+**No AI inside.** Caladrius itself contains no AI: it is a deterministic engine, and what a command returns depends on its parameters and the project alone. It is the calculation layer of Apothicaire, a local DMPK assistant developed in its own repository. The assistant's language model decides which command to run and explains the result, but never computes a number itself, and a deterministic check, not learned, flags any number that does not come from a tool result or from the user.
 
 ## What it does
 
 - **Non-compartmental analysis**: AUC by the linear, lin-up/log-down and mixed rules, the terminal-phase rate constant, half-life, extrapolation to infinity, AUMC, MRT, clearance and volumes, with units carried as data.
-- **Individual compartmental models**: one and two compartments, IV bolus, IV infusion, first-order and zero-order absorption with or without a lag time, with multiple dosing and steady state; closed-form curves, secondary parameters and partial derivatives.
+- **Compartmental models**: one, two and three compartments, IV bolus, IV infusion, first-order and zero-order absorption with or without a lag time, with multiple dosing and steady state; closed-form curves, secondary parameters and partial derivatives.
 - **Weighted least-squares fitting**: the weightings `uniform`, `1/y`, `1/y²`, `1/ŷ` and `1/ŷ²`; estimates with standard error, CV% and confidence intervals; diagnostics, correlation and covariance matrices, and the minimization trace.
+- **Population fitting**: FO, FOCE and FOCE with interaction (`pop.fit`), with standard errors, shrinkage and influence diagnostics.
 - **Data, plots and projects**: CSV import with a preview, typed or pasted data, XY plots, export of result tables, and project files whose history can be replayed against the seal of each result.
 - **The same engine everywhere**: every analysis is a command with a stable id, so the desktop application, the command line, the MCP server and the browser page run the same calculations and return the same numbers on Linux, Windows, macOS and in the browser (CI compares one digest of a fixed workload, `docs/reproducibility.md`).
 
@@ -79,8 +80,7 @@ cargo run -p caladrius -- study.caladrius.json     # open a saved project
 - [`docs/conformance.md`](docs/conformance.md): the per-case record, generated by `cargo xtask conformance`, never edited by hand.
 - [`docs/reproducibility.md`](docs/reproducibility.md): what a result and a saved project can prove, and how to check them.
 - [`docs/usage.md`](docs/usage.md): the full reference of the build, the command line, the MCP server and the desktop application, with screenshots.
-- [`docs/history.md`](docs/history.md): how the project was built, what went wrong, and the status on each date.
-- [`AGENTS.md`](AGENTS.md) is the contract the code is written under, [`ATTRIBUTION.md`](ATTRIBUTION.md) lists the sources and licenses, and [`CITATION.cff`](CITATION.cff) is how to cite the project (GitHub shows a "Cite this repository" button from it).
+- [`ATTRIBUTION.md`](ATTRIBUTION.md) lists the sources and licenses, and [`CITATION.cff`](CITATION.cff) is how to cite the project (GitHub shows a "Cite this repository" button from it).
 
 ## Trademark notice
 

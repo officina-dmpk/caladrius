@@ -1,6 +1,6 @@
 # Long-running commands over the bridge
 
-Status: spec, nothing implemented (T-141; the engine side is T-143). Today the bridge (`apps/caladrius-bridge`, T-134) has one call, `execute(request) -> sealed answer`, and the Tauri shell wraps it in one `#[tauri::command(async)]`. A population fit lasts minutes, so it needs a job id, progress, and cancel. Rules 6 (an error is a sentence) and 10 (same bytes, same seal everywhere) of `AGENTS.md` bind every line below.
+Status: the engine side (sections 1 and 2) is implemented, see `crates/caladrius-engine/src/job.rs`; the bridge and the Tauri shell below were dropped with the web front end. The text was written when the bridge (`apps/caladrius-bridge`, T-134) had one call, `execute(request) -> sealed answer`, and the Tauri shell wrapped it in one `#[tauri::command(async)]`. A population fit lasts minutes, so it needs a job id, progress, and cancel. Rules 6 (an error is a sentence) and 10 (same bytes, same seal everywhere) of `AGENTS.md` bind every line below.
 
 ## 1. The shape
 
@@ -61,5 +61,5 @@ Reasons: `terminate()` stops the worker at once and gives it no opportunity to f
 
 - **Several jobs at once: out.** One running job per bridge; a second `fit.start` is refused with a sentence naming the running job (the same guard as for mutating commands, section 1). Reasons: one history with a defined order, one wasm memory, one worker. The `job` field is in every event so lifting this later breaks no client.
 - **Resuming after a crash: out.** A job that did not end has no entry in the history and no seal; it is lost, and the user starts it again. `project.replay` only re-runs finished fits. Because `FitRun` is a value, saving it is possible later, but a format would have to be sealed and versioned first: not specified here.
-- **Partial answers: out as answers.** A cancelled or failed job returns no sealed result. `last` and `trace` in `cancelled` are records for the screen only, never estimates: the trace is carried because FIT-OUT-11 says it is never discarded (orchestrator, 2026-11-07), so `Outcome::Cancelled` holds the trace as well as `after_iteration`.
+- **Partial answers: out as answers.** A cancelled or failed job returns no sealed result. `last` and `trace` in `cancelled` are records for the screen only, never estimates: the trace is carried because FIT-OUT-11 says it is never discarded (maintainer, 2026-11-07), so `Outcome::Cancelled` holds the trace as well as `after_iteration`.
 - **Progress throttling:** the host may drop `progress` events but never the terminal one; the engine does not throttle (it has no clock).

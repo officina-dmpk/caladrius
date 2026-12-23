@@ -27,14 +27,14 @@ pub(crate) const OMEGA_COLLAPSE_RATIO: f64 = 1e-2;
 
 /// The η-shrinkage above which the flag `high_eta_shrinkage` is raised (POP-DIA-03). OP-11, waits
 /// for Q-026. The paper of POP-DIA-03 discusses ranges, not a threshold; 0.3 is the upper end of
-/// the range it discusses (decision taken meanwhile, 2026-11-08, reversible by Abdou). Measured
+/// the range it discusses (decision taken meanwhile, 2026-11-08, reversible). Measured
 /// (T-154): on `accurate` (40 subjects × 8 observations) the largest η-shrinkage over the 200
 /// replicates is 0.170, so the flag never fires; on `limits` (30 × 3) the median of the 400 values
 /// is 0.086, the 90th percentile 0.314, the largest 1.0, and the flag fires on 50 replicates.
 pub(crate) const HIGH_ETA_SHRINKAGE: f64 = 0.3;
 
 /// The number of accepted outer iterations above which the flag `slow_convergence` is raised
-/// (POP-EST-04). OP-11, waits for Q-026. Decision taken meanwhile (2026-11-08), reversible by Abdou:
+/// (POP-EST-04). OP-11, waits for Q-026. Decision taken meanwhile (2026-11-08), reversible:
 /// half of [`super::outer::K_MAX`]. Measured (T-154): no fit of the oracle takes more than 40
 /// iterations (exact cases 40, `accurate` 19, `limits` 35), so the flag never fires there.
 pub(crate) const SLOW_ITERATIONS: usize = 100;
@@ -164,7 +164,7 @@ fn flags(status: Status, iterations: usize, counts: &Counts, p: usize) -> Vec<St
     }
     // POP-EST-04 counts the elements of Ω and the free typical values; POP-COV-03 compares m with
     // p, the length of φ. Both are raised under the one name (decision taken meanwhile, 2026-11-08,
-    // reversible by Abdou).
+    // reversible).
     if counts.m <= counts.theta_free + counts.omega_free || counts.m <= p {
         out.push("few_subjects");
     }
@@ -282,7 +282,7 @@ pub(crate) fn covariance(
         }
     }
     // The user quantities that move with the free set: a row of zeros is a fixed quantity, one on
-    // a bound, or one held at 0 (decision taken meanwhile, 2026-11-08, reversible by Abdou).
+    // a bound, or one held at 0 (decision taken meanwhile, 2026-11-08, reversible).
     let moving: Vec<usize> = (0..n_user)
         .filter(|&i| (0..pf).any(|a| jac.at(i, a) != 0.0))
         .collect();

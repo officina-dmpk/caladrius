@@ -7,8 +7,7 @@
 //!
 //! One test per rule and case; each lists every value outside tolerance. A failure is information
 //! for the engine (or for the spec, where PKNCA and the spec differ), not a reason to loosen a
-//! tolerance. Which of these tests fail is recorded in `board/tasks/T-012.md` and in
-//! `docs/conformance.md`. The profiles are run as given (no point is added), with the start policy
+//! tolerance. Which of these cases validate is recorded in `docs/conformance.md`. The profiles are run as given (no point is added), with the start policy
 //! and the negative-value policy named in the `engine` section of each case's options file.
 //!
 //! The expected `aumcpext.*` are computed from PKNCA's AUMC values by the oracle script

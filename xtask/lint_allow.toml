@@ -18,11 +18,6 @@ reason = "The trademark notice of the README (AGENTS.md first paragraph): indepe
 
 [[allow]]
 rule = "forbidden-name"
-file = "board/tasks/T-036.md"
-reason = "The card of the lint describes the forbidden-name rule and quotes the names."
-
-[[allow]]
-rule = "forbidden-name"
 file = ".gitignore"
 reason = "The vendor-export guard names the products whose project files, exported tables and screenshots must not be committed."
 
@@ -53,14 +48,6 @@ reason = "Fixture of the sorting test (the rule has to find something to sort)."
 rule = "private-reference"
 file = "xtask/src/lint/private.rs"
 reason = "Fixtures of the rule: invented file names under private/."
-
-# ---- board-index: rows without a card ----
-
-[[allow]]
-rule = "board-index"
-file = "board/INDEX.md"
-contains = "T-000 "
-reason = "T-000 is the orchestrator's bootstrap step (contract, roles, board); it has no card, its record is the first LOG entry."
 
 # ---- tolerance-literal: bounds that are not engine tolerances ----
 # AGENTS.md section 5: the engine tolerances are the constants of caladrius-testkit. The bounds below

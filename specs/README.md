@@ -1,6 +1,6 @@
 # Specifications
 
-Behaviour and UX specifications written by the `reader` agent in its own words and formulas (see `AGENTS.md` section 6). Implementer agents read these files and the oracle, nothing else.
+Behaviour and UX specifications written in our own words and formulas (see `AGENTS.md` section 6). Implement from these files and the oracle.
 
 Every rule carries a status tag:
 
