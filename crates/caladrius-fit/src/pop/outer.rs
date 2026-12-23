@@ -11,10 +11,11 @@
 
 use crate::linalg::{Mat, symmetric_eigenvalues};
 
+use super::covariance::OMEGA_COLLAPSE_RATIO;
 use super::curvature::H_COVARIANCE_XI;
 use super::dense;
 use super::evaluation::{Evaluation, Failure, Settings};
-use super::phi::{Layout, Part, at, put};
+use super::phi::{Coord, Layout, Part, at, put};
 use super::{OfvConvention, Setup};
 
 /// ε_out, the outer stop on the predicted decrease and on the confirmation decrement ½·gᵀR⁻¹g, in
@@ -30,7 +31,7 @@ use super::{OfvConvention, Setup};
 /// 40), five times this value; after it the noise is the rounding of the OFV, 1.8e-13.
 pub(crate) const EPS_OUT: f64 = 1e-8;
 /// Units of rounding a second difference of the OFV can hold in one entry of R: its stencil adds four
-/// evaluations, each known to about one ε·Σ|OFV_i| (POP-EST-03, "flat direction").
+/// evaluations, each known to about one ε·Σ(|OFV_i| + n_i) (POP-EST-03, "flat direction").
 const HESSIAN_NOISE_UNITS: f64 = 4.0;
 
 /// K_max, the limit of accepted outer iterations. OP-11, waits for Q-026. Measured (T-154): the
@@ -206,13 +207,13 @@ pub(crate) fn spd_inverse(a: &Mat) -> Option<Mat> {
     Some(inv)
 }
 
-/// The least eigenvalue of k_i·R_ij·k_j; −∞ when it is not finite.
-fn least_change(r: &Mat, steps: &[f64]) -> f64 {
-    let n = steps.len();
+/// The least eigenvalue of k_i·R_ij·k_j over the coordinates `kept`; −∞ when it is not finite.
+fn least_change(r: &Mat, steps: &[f64], kept: &[usize]) -> f64 {
+    let n = kept.len();
     let mut m = Mat::zeros(n, n);
-    for (i, &ki) in steps.iter().enumerate() {
-        for (j, &kj) in steps.iter().enumerate() {
-            m.set(i, j, ki * r.at(i, j) * kj);
+    for (a, &i) in kept.iter().enumerate() {
+        for (b, &j) in kept.iter().enumerate() {
+            m.set(a, b, at(steps, i) * r.at(i, j) * at(steps, j));
         }
     }
     symmetric_eigenvalues(&m)
@@ -617,10 +618,14 @@ impl Problem<'_> {
     /// it: along a flat direction the curvature is rounding noise, positive or negative by chance.
     ///
     /// M_ij = k_i·R_ij·k_j is the change of the OFV over the steps k of the stencil, and every entry
-    /// holds at most about [`HESSIAN_NOISE_UNITS`]·ε·Σ|OFV_i| of rounding, so an eigenvalue of M is
+    /// holds at most about [`HESSIAN_NOISE_UNITS`]·ε·Σ(|OFV_i| + n_i) of rounding, so an eigenvalue of M is
     /// resolved above n times that. A ξ near 0 has so short a step in `r` that its curvature can be
     /// under the noise although the data determine it: before calling the direction flat, the ξ
     /// entries are taken again with the longer steps of the covariance.
+    ///
+    /// The λ_k = ln L_kk of a random effect whose variance has collapsed is left out: the
+    /// information in it tends to 0 on the way to ω_k = 0, which the log scale cannot reach, and
+    /// that result is `converged` with the flag `omega_collapse` (POP-EST-04), not a flat model.
     fn curvature_is_resolved(
         &self,
         phi: &[f64],
@@ -628,30 +633,52 @@ impl Problem<'_> {
         r: &Mat,
         current: &Evaluation,
     ) -> bool {
-        let size: f64 = current.subjects.iter().map(|s| s.core.abs()).sum();
+        // One per observation on top of |OFV_i|: the terms of an OFV_i can cancel for some unit of
+        // the data, their rounding does not.
+        let size: f64 = current
+            .subjects
+            .iter()
+            .zip(&self.setup.subjects)
+            .map(|(value, subject)| value.core.abs() + subject.y.len() as f64)
+            .sum();
         let floor = HESSIAN_NOISE_UNITS * set.len() as f64 * f64::EPSILON * size;
+        let start = self.layout.phi(&self.setup.start);
+        let kept: Vec<usize> = (0..set.len())
+            .filter(|&a| {
+                let Some(&j) = set.get(a) else {
+                    return false;
+                };
+                let collapsed = matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
+                    && at(phi, j) - at(&start, j) < caladrius_math::log(OMEGA_COLLAPSE_RATIO);
+                !collapsed
+            })
+            .collect();
         let steps: Vec<f64> = set
             .iter()
             .map(|&j| self.step_of(phi, j, self.hessian_fraction(j)))
             .collect();
-        if least_change(r, &steps) > floor {
+        if least_change(r, &steps, &kept) > floor {
             return true;
         }
+        // A coordinate whose curvature was not taken again (not a ξ, or a longer stencil that leaves
+        // the bounds) keeps its short step: the long one would enlarge the noise of its entry.
+        let again = self.covariance_hessian(phi, set, &current.warm(self.q()), r);
         let long: Vec<f64> = set
             .iter()
             .zip(&steps)
-            .map(
-                |(&j, &k)| match self.layout.coords.get(j).map(|c| c.part()) {
-                    Some(Part::Xi) => k.max(H_COVARIANCE_XI * at(phi, j).abs()),
-                    _ => k,
-                },
-            )
+            .enumerate()
+            .map(|(a, (&j, &k))| {
+                if again.at(a, a) == r.at(a, a) {
+                    k
+                } else {
+                    k.max(H_COVARIANCE_XI * at(phi, j).abs())
+                }
+            })
             .collect();
         if long == steps {
             return false;
         }
-        let again = self.covariance_hessian(phi, set, &current.warm(self.q()), r);
-        least_change(&again, &long) > floor
+        least_change(&again, &long, &kept) > floor
     }
 
     /// The fit from `phi0`, whose evaluation `start` succeeded.

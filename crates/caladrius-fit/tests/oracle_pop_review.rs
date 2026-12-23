@@ -1572,3 +1572,53 @@ fn an_unidentifiable_slope_is_never_converged_whatever_the_rounding() {
         wrong.len()
     );
 }
+
+/// Every number of a nested array times `by`.
+fn scale_all(v: &mut Value, by: f64) {
+    match v {
+        Value::Array(items) => items.iter_mut().for_each(|item| scale_all(item, by)),
+        other => *other = json!(by * other.as_f64().unwrap()),
+    }
+}
+
+/// The same flat model in other concentration units: y, theta, the standard deviations of the random effects and of
+/// the error are multiplied by c (the variances by c squared). The size of the objective moves with c (its log-variance terms do, and can cancel
+/// the quadratic ones), the answer does not.
+#[test]
+fn an_unidentifiable_slope_is_never_converged_in_any_unit() {
+    let case = fit_case("fit_q2_diag");
+    let base = case_request(&case, "generating_values");
+    let mut wrong = Vec::new();
+    for variant in 0..120_usize {
+        let c = [0.01, 0.05, 0.3, 0.7, 2.0, 5.0, 20.0, 100.0][variant % 8];
+        let mut req = base.clone();
+        for (i, s) in req["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let y = s["y"][0].as_f64().unwrap();
+            let shift = 0.3 * (((i * 7 + variant * 13) % 11) as f64 / 10.0 - 0.5);
+            let first = s["time"][0].clone();
+            s["time"] = json!([first]);
+            s["y"] = json!([c * (y + shift)]);
+        }
+        for v in req["initial"].as_object_mut().unwrap().values_mut() {
+            *v = json!(c * v.as_f64().unwrap());
+        }
+        for key in ["omega", "error_init"] {
+            scale_all(&mut req[key], c * c);
+        }
+        let answer = fit_ok(&req, "one observation per subject, scaled");
+        let status = answer["status"].as_str().unwrap().to_owned();
+        if status == "converged" || !answer["covariance"]["r"]["matrix"].is_null() {
+            wrong.push((variant, c, status));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 120 variants: {wrong:?}",
+        wrong.len()
+    );
+}
