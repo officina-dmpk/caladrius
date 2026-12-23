@@ -17,7 +17,7 @@ commit: cda8257
 
 One entry per file of `specs/`. Rules are not restated here: open the file and look for the id. Every rule carries a status tag: `confirmed by oracle`, `documented, untested`, `assumed` or `later` (`specs/README.md`). Sections are numbered as in the files; some numbers are skipped in the files too.
 
-Not on `main` at `cda8257`: `specs/simulation.md` (T-157, T-170) and `specs/vpc.md` (T-160). Per the board they are on the branch of brick 4 (see `wiki/state.md`).
+Not on `main` at `cda8257`: `specs/simulation.md` (T-157, T-170) and `specs/vpc.md` (T-160). They are on the branch `iter3/sim` (see `wiki/open.md`).
 
 ## `specs/README.md`
 

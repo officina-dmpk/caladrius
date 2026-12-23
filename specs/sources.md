@@ -2,7 +2,7 @@
 
 Maintained by the `reader` agent. First written 2026-10-08 for card T-002. Every rule in `specs/nca.md` cites sources by the keys of section 3.
 
-Commercial pharmacokinetic software is not a source: not its documentation, not its exports, not its screens. Specifications cite textbooks, papers, PKNCA and other open tools. Questions Q-002 and Q-005 to Q-012 in `board/QUESTIONS.md` are closed on that decision (T-129); they draw no conclusion about what a licence permits.
+Commercial pharmacokinetic software is not a source: not its documentation, not its exports, not its screens. Specifications cite textbooks, papers, PKNCA and other open tools. Questions Q-002 and Q-005 to Q-012 are closed on that decision (T-129); they draw no conclusion about what a licence permits.
 
 ## 2. What is not a source
 

@@ -116,9 +116,9 @@ margin of caution, not that the fit statistics were verified by hand (`specs/fit
   the linter in the four numerical crates (`caladrius-nca`, `-models`, `-fit`, `-project`, library
   targets, test code excepted) by a clippy step of `cargo xtask lint` (`xtask/src/lint/indexing.rs`),
   and checked in review in the other crates.
-- **Review.** Every change in `caladrius-math`, `caladrius-nca`, `caladrius-models` or `caladrius-fit` goes through a
-  reviewer that did not write it, and whoever writes an oracle test does not write the code under
-  test (`AGENTS.md` section 8).
+- **Review.** Every change in `caladrius-math`, `caladrius-nca`, `caladrius-models` or `caladrius-fit` is reviewed
+  by someone or something that did not write it (`AGENTS.md` section 8), and expected values never come
+  from the engine under test (section 5).
 - **CI.** `.github/workflows/ci.yml` runs `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
   `cargo xtask layers`, `cargo xtask lint`, `cargo xtask review`, `cargo xtask wasm`, and
@@ -150,8 +150,8 @@ margin of caution, not that the fit statistics were verified by hand (`specs/fit
   fingerprint, not a signature), and what the previous bullet lists. `docs/reproducibility.md` says all of
   it in plain words.
 - **`cargo xtask lint`** enforces the contract's mechanical rules: forbidden names, `private/`
-  leaks, deny-lint headers, tolerances defined once, board hygiene, and the indexing step above (`AGENTS.md`
-  section 11; `xtask/src/lint/mod.rs`).
+  leaks, deny-lint headers, tolerances defined once, the size of the contract, and the indexing step above (`AGENTS.md`
+  section 9; `xtask/src/lint/mod.rs`).
 - **`cargo xtask review`** (read-only) confronts the figures this report and the specs state with the
   files that own them: the conformance total and floors, the model ids, the coverage counts of
   section 3.1, the `- Status:` counts of section 5, and the drift since the last tag
@@ -249,13 +249,13 @@ tolerance to widen (`AGENTS.md` section 5).
 
 The `assumed` rules are design choices or formulas not yet exercised by an oracle case. None is presented as settled. T-129 dropped the rules whose only source was a screen.
 
-- **Pending questions.** `board/QUESTIONS.md` still holds Q-004 (licence of the public datasets and
+- **Pending questions.** `wiki/open.md` still holds Q-004 (licence of the public datasets and
   PKNCA output) without a human answer. Q-002 and Q-005 to Q-012 are closed by T-129: the project
   does not compare with a commercial program and does not use its documentation, exports or
   screenshots. That closure is not a ruling on what a licence permits.
 - **Q-014 is settled.** The human answered option 2 on 2026-10-09: the default fit uses closed-form
   derivatives and the tight stop, and the other iteration settings stay as the preset
-  `reference_conventions` (`board/QUESTIONS.md`, Q-014; `specs/differences.md`, D-04).
+  `reference_conventions` (Q-014; `specs/differences.md`, D-04).
 - **OM-14.** The 393 derivative entries the two-compartment oracle omits (condition number above
   1e3, at zero crossings and near-degenerate points) are returned by the engine but checked by no
   test; a later oracle card could add them with a conditioning-aware method, without loosening

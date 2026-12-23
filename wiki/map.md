@@ -38,7 +38,7 @@ Layers come from `LAYER_TABLE` in `xtask/src/layers.rs`. A crate may depend on i
 ## Crates (`crates/`)
 
 - `caladrius-nca`, L0. Non-compartmental analysis: AUC rules, λz, extrapolation, AUMC, MRT, CL/F, Vz/F, Vss. Behaviour: `specs/nca.md`. Parameters are read by their PKNCA names.
-- `caladrius-models`, L0. Closed-form model solutions: bolus, infusion, first- and zero-order absorption, lag time. The manifest says so. The `lib.rs` comment names `pk1.*` and `pk2.*`; the code also holds `pk3.*` (see `wiki/state.md`) and dosing regimens. Behaviour: `specs/models.md`.
+- `caladrius-models`, L0. Closed-form model solutions: bolus, infusion, first- and zero-order absorption, lag time. The manifest says so. The `lib.rs` comment names `pk1.*` and `pk2.*`; the code also holds `pk3.*` and dosing regimens. Behaviour: `specs/models.md`.
 - `caladrius-fit`, L0. Weighted least-squares fitting with diagnostics. Behaviour: `specs/fit.md`. The manifest and `lib.rs` comment name only this. The source tree also holds the maximum-likelihood fit (`ml.rs`), progress and cancel (`stepper.rs`), and the population fit (`pop/`, `specs/population.md`).
 - `caladrius-project`, L1. The project model: worksheets, workflow objects, results, as serializable data. No file access, no clock, no numerical code.
 - `caladrius-engine`, L2. The command registry, history and export. Every action is a command with a stable id and JSON parameters. UI, CLI and MCP all go through `Engine::execute`. Each history entry carries a seal, so a saved project can be replayed (`project.replay`). No file access, no clock.
@@ -60,7 +60,7 @@ All four are layer app.
 `xtask`, layer tool. Developer tasks, run as `cargo xtask <task>`. Tasks, from `xtask/src/main.rs`:
 
 - `layers`: print the layer table and check the dependency rules.
-- `lint`: check the mechanical rules of `AGENTS.md` (names, the private folder, deny lints, tolerances, board, indexing denied in the numerical crates). One finding per line, exit 1 on any. Exceptions are in `xtask/lint_allow.toml`.
+- `lint`: check the mechanical rules of `AGENTS.md` (names, the private folder, deny lints, tolerances, size of `AGENTS.md`, indexing denied in the numerical crates). One finding per line, exit 1 on any. Exceptions are in `xtask/lint_allow.toml`.
 - `wasm`: `cargo check` the L0 to L3 crates for wasm32-unknown-unknown.
 - `web`: build the browser application into `target/web-page` (`--out DIR` elsewhere). Needs wasm-bindgen-cli at the version of `Cargo.lock`.
 - `conformance`: run the engine on every oracle case and write `docs/conformance.md`.
