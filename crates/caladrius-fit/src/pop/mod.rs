@@ -307,8 +307,9 @@ pub struct SubjectAnswer {
     pub newton_decrement: Option<f64>,
     /// The diagnostics of POP-DIA-01 at the point of the answer (the estimate of a fit, the given
     /// parameters of an evaluation), one element per observation used, in the subject's order. All
-    /// five have the same length; empty for a subject with no observation used, and for a subject
-    /// that the `diagnostics_note` of the answer lists as having no PRED, IPRED or IWRES.
+    /// five, and the two CWRES of POP-DIA-02 below when they are not null, have the same length;
+    /// empty for a subject with no observation used, and for a subject that the
+    /// `diagnostics_note` of the answer lists as having no PRED, IPRED or IWRES (its CWRES null).
     ///
     /// The time since the dose (not in POP-API-01's list: the plots need it).
     pub time: Vec<f64>,
@@ -322,6 +323,15 @@ pub struct SubjectAnswer {
     /// IWRES = (y − IPRED)/g(IPRED; ξ̂); null when `ipred` is null. An element is null where the
     /// value is not a finite number (g(IPRED; ξ̂) = 0).
     pub iwres: Option<Vec<Option<f64>>>,
+    /// The CWRES of POP-DIA-02, Cholesky form (the default): w_i = L_i⁻¹·(y_i − E_i), with E_i
+    /// and C_i = L_i·L_iᵀ the linearised mean and covariance at η̂_i (for `foce`, with σ⁰), in the
+    /// order of `pred`; Σ_j w_ij² is the squared-distance term of OFV_i. Null when `ipred` is
+    /// null, and for a subject that the `diagnostics_note` lists; an element is null where the
+    /// value is not a finite number. Absent from an answer written before T-193 (read as null).
+    pub cwres_cholesky: Option<Vec<Option<f64>>>,
+    /// The CWRES of POP-DIA-02, diagonal form: (y_ij − E_ij)/√(C_i,jj), which does not depend on
+    /// the order of the observations. Null where `cwres_cholesky` is.
+    pub cwres_diagonal: Option<Vec<Option<f64>>>,
 }
 
 /// A subject as a file holds it: this version's arrays, or the rows written before T-195.
@@ -344,6 +354,10 @@ struct SubjectAnswerFile {
     ipred: Option<Vec<f64>>,
     #[serde(default)]
     iwres: Option<Vec<Option<f64>>>,
+    #[serde(default)]
+    cwres_cholesky: Option<Vec<Option<f64>>>,
+    #[serde(default)]
+    cwres_diagonal: Option<Vec<Option<f64>>>,
     #[serde(default)]
     observations: Vec<ObservationAnswer>,
 }
@@ -384,6 +398,8 @@ impl From<SubjectAnswerFile> for SubjectAnswer {
             pred,
             ipred,
             iwres,
+            cwres_cholesky: file.cwres_cholesky,
+            cwres_diagonal: file.cwres_diagonal,
         }
     }
 }
@@ -420,6 +436,10 @@ pub enum PopErrorCode {
     InnerFailed,
     /// The influence diagnostics were asked of a fit that did not converge.
     NotConverged,
+    /// DAT-ORD-01, DAT-ERR-01: the time of a subject goes back from one row to the next.
+    TimeNotIncreasing,
+    /// DAT-ORD-01: two observations of one subject at the same time.
+    DuplicateTimes,
 }
 
 impl PopErrorCode {
@@ -434,6 +454,8 @@ impl PopErrorCode {
             PopErrorCode::TooFewObservations => "too_few_observations",
             PopErrorCode::InnerFailed => "inner_failed",
             PopErrorCode::NotConverged => "not_converged",
+            PopErrorCode::TimeNotIncreasing => "time_not_increasing",
+            PopErrorCode::DuplicateTimes => "duplicate_times",
         }
     }
 }
@@ -513,7 +535,7 @@ fn covariance_failed(id: &str, method: Method) -> PopError {
 }
 
 /// The `diagnostics_note` of a fit whose final re-evaluation at the estimate failed with `failure`,
-/// `missing` the subjects left without PRED, IPRED or IWRES. Not [`Failure::error`]: that speaks of
+/// `missing` the subjects left without PRED, IPRED, IWRES or CWRES. Not [`Failure::error`]: that speaks of
 /// the starting values.
 fn final_note(failure: &Failure, missing: &[String]) -> String {
     let cause = match failure {
@@ -529,11 +551,11 @@ fn final_note(failure: &Failure, missing: &[String]) -> String {
         Failure::Invalid(e) => e.message.clone(),
     };
     let mut note = format!(
-        "the final re-evaluation at the estimate failed: {cause}; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED and IWRES are computed at those modes without solving the inner problems again"
+        "the final re-evaluation at the estimate failed: {cause}; the OFV, eta_hat and newton_decrement are those the fit computed at the estimate, and PRED, IPRED, IWRES and CWRES are computed at those modes without solving the inner problems again"
     );
     if !missing.is_empty() {
         note.push_str(&format!(
-            "; no PRED, IPRED or IWRES for these subjects, whose prediction or linearisation is not finite at the estimate: {}",
+            "; no PRED, IPRED, IWRES or CWRES for these subjects, whose prediction or linearisation is not finite at the estimate: {}",
             missing.join(", ")
         ));
     }
@@ -1427,7 +1449,7 @@ impl Setup {
     }
 
     /// The answers of the subjects and the total OFV, in the convention of the answer, the
-    /// per-subject values summed in dataset order, with the diagnostics of POP-DIA-01 at `p`.
+    /// per-subject values summed in dataset order, with the diagnostics of POP-DIA-01 and POP-DIA-02 at `p`.
     fn subject_answers(&self, p: &Params, evaluation: &Evaluation) -> (Vec<SubjectAnswer>, f64) {
         let mut total = 0.0;
         let mut out = Vec::with_capacity(self.subjects.len());
@@ -1446,6 +1468,8 @@ impl Setup {
                     pred: Vec::new(),
                     ipred: None,
                     iwres: None,
+                    cwres_cholesky: None,
+                    cwres_diagonal: None,
                 });
                 continue;
             }
@@ -1464,6 +1488,8 @@ impl Setup {
                 pred: d.pred,
                 ipred: d.ipred,
                 iwres: d.iwres,
+                cwres_cholesky: d.cwres_cholesky,
+                cwres_diagonal: d.cwres_diagonal,
             });
         }
         (out, total)

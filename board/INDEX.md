@@ -189,3 +189,8 @@ One line per task: id, title, role, state. Only the orchestrator writes this fil
 | T-188 | Oracle tests for the T-154 review, blocker 1: two-stage start, statuses, the three covariance kinds, bounds and fixed Omega | oracle | to review | T-154 |
 | T-190 | Post-demo cleanup: board, worktrees, build directories, caches | orchestrator, janitor | done | Q-032 |
 | T-191 | The open findings of the ultrareview of demo/egui-pop (IV infusion, R second look, diagnostics shape and fallback) | orchestrator, interface, engine | todo | T-139 |
+| T-192 | Iteration 4: main green, the 21 red tests of oracle_pop | orchestrator | in progress | Q-030 |
+| T-193 | CWRES (Cholesky and diagonal) in the population answer, POP-DIA-02 | engine | done | |
+| T-194 | The population answer's schema lists the two CWRES arrays | interface | done | T-193 |
+| T-196 | The population data refuse unsorted and duplicated times (DAT-ORD-01) | engine | done | T-193 |
+| T-197 | The oracle reaches the status singular without duplicated times | oracle | done | T-196 |
