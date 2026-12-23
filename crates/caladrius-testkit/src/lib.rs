@@ -73,8 +73,8 @@ pub use pop::{
     PopFitCase, PopFitDesign, PopFitExpected, PopFitStart, PopInfluenceBounds,
     PopInfluenceFamilies, PopModel, PopOfvCase, PopSealed, PopSubject, list_pop_exact_cases,
     list_pop_fit_cases, list_pop_ofv_cases, load_pop_errors, load_pop_exact_case,
-    load_pop_fit_case, load_pop_ofv_case, load_pop_sealed, load_pop_sealed_replicate, pop_data_dir,
-    pop_dir, sha256_hex, verify_pop_sealed,
+    load_pop_fit_case, load_pop_ofv_case, load_pop_sealed, load_pop_sealed_fits,
+    load_pop_sealed_replicate, pop_data_dir, pop_dir, sha256_hex, verify_pop_sealed,
 };
 pub use step3::{
     FitCase, FitCaseOptions, GaussNewtonStep, ModelCase, Observations, list_fit_cases,

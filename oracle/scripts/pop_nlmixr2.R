@@ -1,27 +1,19 @@
 # Caladrius population-fit oracle, card T-152 item 6: the nlmixr2 reference (POP-ORA-02, POP-ORA-03).
 #
-# WRITTEN, NOT RUN. nlmixr2, rxode2 and Rtools are not installed (Q-021) and this card installs none of them.
-# The script is checked for syntax only (parse). Every statement about what nlmixr2 does below comes from
-# specs/population.md POP-ORA-02 (the documentation read there: nlmixr2est 7.2.1) and is `documented, untested`
-# until the tool is installed and the script has been run; the first run must record the versions it finds.
+# Question answered: which formula does the FOCEI of nlmixr2 compute (OP-02)? The objective is read AT the
+# parameters of each case of oracle/expected/pop/ofv/, with no outer iteration, and compared with the oracle's
+# five forms (linearised, fo, laplace_full, laplace_expected, laplace_no_variance).
 #
-# What it does, per case of oracle/expected/pop/ofv/ (the same parameters, the same data):
-#   1. the objective AT the given parameters, with nothing estimated: every parameter is fixed in `ini()`, and
-#      the route is the documented `posthoc` method with `interaction = TRUE` (FOCEI). The control page of
-#      `posthoc` says maxOuterIterations is ignored and set to 0; its `interaction` default is FALSE, so TRUE
-#      must be passed or the result is FOCE.
-#   2. the second route (an inference, documented-untested): est = "focei" with
-#      foceiControl(maxOuterIterations = 0, covMethod = "", interaction = TRUE).
-#   3. FOCE (interaction = FALSE) and FO (fo = TRUE) on the first route, for the oracle's `fo` and the frozen-sigma cases.
-#   Each is run at two values of `sigdig` (3 and 6) so that the reference's own numerical noise is measured (the
-#   closed form of linCmt() removes the ODE error; the setting still moves the inner optimiser's stopping point).
-# Recorded per run: OBJF (the constant omitted), -2 logLik with adjLik = TRUE, their difference (the test of
-# POP-ORA-02 is that it equals N ln 2pi), the eta at the conditional modes, and the versions of nlmixr2,
-# nlmixr2est and rxode2. The oracle's own values (laplace_full, laplace_expected, linearised, fo, no_2pi) from
-# the case file are copied next to them so that the comparison is a diff of one file.
+# Route: est = "focei" with foceiControl(maxOuterIterations = 0, covMethod = "", interaction = TRUE), with the
+# parameters FREE in `ini()`. Two traps, both seen with nlmixr2est 5.0.2:
+#   * with every parameter wrapped in fix(), the same call returns the numbers of its FOCE route, with conditional
+#     modes that are not converged (theoph_combined: 670.44 instead of 349.11, some etas exactly 0);
+#   * the FOCE route (interaction = FALSE) at 0 outer iterations gives that same number, so FOCE is not recorded.
+# Recorded per case: the objective plus N ln 2pi, -2 logLik (adjLik), the closest form of the oracle and the gap.
 #
-# Run (when the tools exist): Rscript oracle/scripts/pop_nlmixr2.R   (writes oracle/expected/pop/second_look/nlmixr2.json)
-suppressMessages({ library(jsonlite); library(nlmixr2) })
+# Run: Rscript oracle/scripts/pop_nlmixr2.R [workers]   (needs nlmixr2est and a C compiler; about 1 minute for the
+# 20 cases). Writes oracle/expected/pop/second_look/nlmixr2.json.
+suppressMessages({ library(jsonlite); library(nlmixr2est) })
 src <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])
 source(file.path(dirname(src), "pop_second_lib.R"))
 ROOT <- repo_root2()
@@ -38,17 +30,17 @@ model_function <- function(cs) {
   lines <- character(); add <- function(...) lines <<- c(lines, paste0(...))
   add("function() {")
   add("  ini({")
-  for (p in pars) add("    l", p, " <- fix(", format(log(cs$theta[[p]]), digits = 17), ")")
+  for (p in pars) add("    l", p, " <- ", format(log(cs$theta[[p]]), digits = 17))
   q <- length(cs$re)
   if (omega_is_block(cs$omega)) {
     # nlmixr2 block syntax: eta.a + eta.b ~ c(var_a, cov_ab, var_b), lower triangle by rows
     vals <- c(); for (i in seq_len(q)) for (k in seq_len(i)) vals <- c(vals, format(cs$omega[i, k], digits = 17))
-    add("    ", paste0("eta.", cs$re, collapse = " + "), " ~ fix(c(", paste(vals, collapse = ", "), "))")
+    add("    ", paste0("eta.", cs$re, collapse = " + "), " ~ c(", paste(vals, collapse = ", "), ")")
   } else {
-    for (i in seq_len(q)) add("    eta.", cs$re[i], " ~ fix(", format(cs$omega[i, i], digits = 17), ")")
+    for (i in seq_len(q)) add("    eta.", cs$re[i], " ~ ", format(cs$omega[i, i], digits = 17))
   }
-  if (cs$error_model %in% c("additive", "combined", "combined_sd")) add("    add.sd <- fix(", format(cs$xi$a, digits = 17), ")")
-  if (cs$error_model %in% c("proportional", "combined", "combined_sd")) add("    prop.sd <- fix(", format(cs$xi$b, digits = 17), ")")
+  if (cs$error_model %in% c("additive", "combined", "combined_sd")) add("    add.sd <- ", format(cs$xi$a, digits = 17))
+  if (cs$error_model %in% c("proportional", "combined", "combined_sd")) add("    prop.sd <- ", format(cs$xi$b, digits = 17))
   add("  })")
   add("  model({")
   for (p in pars) add("    ", p, " <- exp(l", p, if (p %in% cs$re) paste0(" + eta.", p) else "", ")")
@@ -69,37 +61,23 @@ event_table <- function(cs) {
   }))
 }
 
-routes <- list(
-  list(name = "posthoc_focei", est = "posthoc", control = function(sd) posthocControl(interaction = TRUE, sigdig = sd, adjLik = TRUE)),
-  list(name = "focei_zero_outer", est = "focei", control = function(sd) foceiControl(maxOuterIterations = 0, covMethod = "", interaction = TRUE, sigdig = sd, adjLik = TRUE)),
-  list(name = "posthoc_foce", est = "posthoc", control = function(sd) posthocControl(interaction = FALSE, sigdig = sd, adjLik = TRUE)),
-  list(name = "posthoc_fo", est = "posthoc", control = function(sd) posthocControl(interaction = FALSE, fo = TRUE, sigdig = sd, adjLik = TRUE)))
-
-run_route <- function(cs, f, dat, route, sigdig) {
-  fit <- tryCatch(nlmixr2(f, dat, est = route$est, control = route$control(sigdig)), error = function(e) conditionMessage(e))
-  if (is.character(fit)) return(list(route = route$name, sigdig = sigdig, error = fit))
-  n <- sum(dat$EVID == 0)
-  objf <- as.numeric(fit$objf)
-  m2ll <- -2 * as.numeric(logLik(fit))
-  list(route = route$name, sigdig = sigdig, objf = objf, minus2ll_adjlik = m2ll, difference = m2ll - objf,
-       n_ln_2pi = n * log(2 * pi), eta = lapply(seq_len(nrow(fit$eta)), function(i) as.list(unlist(fit$eta[i, -1, drop = FALSE]))))
-}
-
-cases <- list()
-for (id in ALL_IDS) {
-  p <- file.path(ROOT, "oracle", "expected", "pop", "ofv", paste0(id, ".json"))
-  if (!file.exists(p)) { cat("missing case", id, "\n"); next }
+one <- function(id) {
   cs <- load_ofv_case(ROOT, id)
-  j <- fromJSON(p, simplifyVector = FALSE)
-  f <- model_function(cs); dat <- event_table(cs)
-  runs <- list()
-  for (r in routes) for (sd in c(3, 6)) runs[[length(runs) + 1L]] <- run_route(cs, f, dat, r, sd)
-  cases[[length(cases) + 1L]] <- list(id = id, model = cs$model, error_model = cs$error_model, runs = runs,
-                                      oracle_total_full = j$expected$total_full, oracle_total_no_2pi = j$expected$total_no_2pi)
-  cat(id, "\n")
+  j <- fromJSON(file.path(ROOT, "oracle", "expected", "pop", "ofv", paste0(id, ".json")), simplifyVector = FALSE)
+  dat <- event_table(cs); n <- sum(dat$EVID == 0)
+  dir <- tempfile("nlmixr2"); dir.create(dir); old <- setwd(dir); on.exit(setwd(old))
+  fit <- suppressMessages(nlmixr2(model_function(cs), dat, est = "focei",
+    control = foceiControl(maxOuterIterations = 0, covMethod = "", interaction = TRUE, sigdig = 6, adjLik = TRUE, print = 0)))
+  full <- as.numeric(fit$objf) + n * log(2 * pi); forms <- unlist(j$expected$total_full); gap <- full - forms
+  list(id = id, model = cs$model, error_model = cs$error_model, objf_plus_n_ln_2pi = full, minus2ll_adjlik = -2 * as.numeric(logLik(fit)),
+       oracle_total_full = as.list(forms), gap = as.list(gap), closest = names(which.min(abs(gap))))
 }
-out <- list(schema = 1L, kind = "pop_reference_nlmixr2", informational = FALSE, generated_by = "oracle/scripts/pop_nlmixr2.R",
-            versions = list(R = R.version.string, nlmixr2 = as.character(packageVersion("nlmixr2")), nlmixr2est = as.character(packageVersion("nlmixr2est")),
+args <- commandArgs(TRUE); workers <- if (length(args)) as.integer(args[1]) else 1L
+cases <- parallel::mclapply(ALL_IDS, one, mc.cores = workers, mc.preschedule = FALSE)
+bad <- vapply(cases, inherits, TRUE, "try-error"); if (any(bad)) stop(ALL_IDS[which(bad)[1]], ": ", cases[[which(bad)[1]]])
+for (x in cases) cat(sprintf("%-24s %.6f closest %s gap to laplace_expected %.1e to linearised %.1e\n", x$id, x$objf_plus_n_ln_2pi, x$closest, x$gap$laplace_expected, x$gap$linearised))
+out <- list(schema = 1L, kind = "pop_reference_nlmixr2", informational = TRUE, generated_by = "oracle/scripts/pop_nlmixr2.R",
+            versions = list(R = R.version.string, nlmixr2est = as.character(packageVersion("nlmixr2est")),
                             rxode2 = as.character(packageVersion("rxode2")), jsonlite = as.character(packageVersion("jsonlite"))),
             cases = cases)
 con <- file(OUT, open = "wb"); writeLines(toJSON(out, auto_unbox = TRUE, pretty = TRUE, digits = NA, null = "null", na = "null"), con, sep = "\n", useBytes = TRUE); close(con)

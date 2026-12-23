@@ -8,8 +8,7 @@ What was still open when the board was removed (December 2026), carried over fro
 - **Origin of the AS 241 constants (Q-027).** On the branch `iter3/sim`, the 48 coefficients were read from a GPL source of R. Keep them, check them against the 1988 paper, or use another inverse. To settle before that branch is merged.
 - **Tolerances set but not confirmed.** Maximum likelihood (Q-023), population fit (Q-026), influence diagnostics and refits (Q-034). The constants are in `caladrius-testkit` with their measurements.
 - **Ill-conditioned scalars of the three-compartment models (Q-024).** 47 tests are ignored. The proposal: accept a relative error within κ·2⁻⁵² when κ exceeds 1e3, and turn them into real tests.
-- **`sealed_recovery::accurate` is red (Q-030).** An independent R fit of the same FOCEI objective gives the same bias on `cl`, so the objective is the cause, not the engine. Next: compare the other FOCEI forms in R, then document the difference and test against the R fit.
-- **Choices of the population fit (Q-025).** Made by delegation, written in `specs/population.md`, reversible. OP-02 (which objective nlmixr2 computes) waits for the script `oracle/scripts/pop_nlmixr2.R`, written but not run: it needs a compiler, so Rtools on Windows or a Linux session (Q-021).
+- **Choices of the population fit (Q-025).** Made by delegation, written in `specs/population.md`, reversible.
 
 ## Population fit
 
