@@ -253,7 +253,8 @@ pub fn influence_with(
     let layout = setup.layout();
     let validated_groups = validate_groups(&setup.subjects, &input.groups)?;
 
-    let (status, phi, eval) = resolve_point(&setup, &layout)?;
+    let (status, phi, mut eval) = resolve_point(&setup, &layout)?;
+    setup.refresh_obs_hess(&layout.params(&phi), &mut eval);
     let problem = Problem {
         setup: &setup,
         layout: &layout,

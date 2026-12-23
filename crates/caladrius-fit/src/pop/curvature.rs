@@ -108,18 +108,35 @@ impl Problem<'_> {
                     && x + 2.0 * k <= at(&self.layout.upper, j)
             })
             .collect();
+        if !levels.iter().zip(&fits).any(|(&(_, xi), &fit)| xi && fit) {
+            return r;
+        }
+        let mut e0 = {
+            #[cfg(test)]
+            if tests::refused(&centre) {
+                return r;
+            }
+            let Ok(e) = self.eval(&centre, warm) else {
+                return r;
+            };
+            e
+        };
+        let f0 = e0.core;
+        if !f0.is_finite() {
+            return r;
+        }
+        self.setup
+            .refresh_obs_hess(&self.layout.params(&centre), &mut e0);
+        let chols = e0.obs_hess_chols();
         let f = |x: &[f64]| -> Option<f64> {
             #[cfg(test)]
             if tests::refused(x) {
                 return None;
             }
-            self.eval(x, warm)
+            self.eval_with_chols(x, warm, &chols)
                 .ok()
                 .map(|e| e.core)
                 .filter(|v| v.is_finite())
-        };
-        let Some(f0) = f(&centre) else {
-            return r;
         };
         let second = |j: usize, k: f64| -> Option<f64> {
             let fp = f(&Self::moved(&centre, j, k))?;
@@ -463,23 +480,37 @@ mod tests {
         let r = problem.covariance_hessian(&phi, &set, &[], &sentinels);
         let centre = problem.hessian_centre(&phi, &set);
         assert_eq!(centre[xi], 1e-10);
-        // The extrapolation at the centre with k = 1e-2 of it, written apart: the same bits. A
-        // step taken from ξ itself (1e-14) would difference far below the noise of this point:
-        // there the plain second difference is 1.822e29 at 1e-2 of the centre, 1.835e29 at 5e-3,
-        // 1.728e29 at 2e-3 and 2.264e29 at 1e-3 (an OFV of order 1e9, far from any fitted ξ).
-        let f = |x: &[f64]| problem.eval(x, &[]).unwrap().core;
-        let f0 = f(&centre);
-        let d = |k: f64| {
-            let mut x = centre.clone();
-            x[xi] += k;
-            let fp = f(&x);
-            x[xi] = centre[xi] - k;
-            (fp - 2.0 * f0 + f(&x)) / (k * k)
+        // The extrapolation at the centre with k = 1e-2 of it, written apart: bit-identical with
+        // the same Chord-Newton factors from `centre`, and within 1e-10 relative of the plain
+        // non-Chord evaluation (an OFV of order 1e9, far from any fitted ξ, amplifies 1-ulp mode
+        // rounding by 1/k² = 1e24). A step taken from ξ itself (1e-14) would difference far below
+        // the noise of this point: there the plain second difference is 1.822e29 at 1e-2 of the
+        // centre, 1.835e29 at 5e-3, 1.728e29 at 2e-3 and 2.264e29 at 1e-3.
+        let mut e0 = problem.eval(&centre, &[]).unwrap();
+        let f0 = e0.core;
+        setup.refresh_obs_hess(&layout.params(&centre), &mut e0);
+        let chols = e0.obs_hess_chols();
+        let richardson = |eval_fn: &dyn Fn(&[f64]) -> f64| {
+            let d = |k: f64| {
+                let mut x = centre.clone();
+                x[xi] += k;
+                let fp = eval_fn(&x);
+                x[xi] = centre[xi] - k;
+                (fp - 2.0 * f0 + eval_fn(&x)) / (k * k)
+            };
+            let k = H_COVARIANCE_XI * centre[xi];
+            (4.0 * d(k) - d(2.0 * k)) / 3.0
         };
-        let k = H_COVARIANCE_XI * centre[xi];
-        let expected = (4.0 * d(k) - d(2.0 * k)) / 3.0;
+        let expected_chord = richardson(&|x| problem.eval_with_chols(x, &[], &chols).unwrap().core);
+        let expected_plain = richardson(&|x| problem.eval(x, &[]).unwrap().core);
         assert!(r.at(xi, xi) > 0.0, "R_ξξ {:e}", r.at(xi, xi));
-        assert_eq!(r.at(xi, xi).to_bits(), expected.to_bits());
+        assert_eq!(r.at(xi, xi).to_bits(), expected_chord.to_bits());
+        assert!(
+            (r.at(xi, xi) - expected_plain).abs() <= 1e-10 * expected_plain.abs(),
+            "R_ξξ {:e} vs plain {:e}",
+            r.at(xi, xi),
+            expected_plain
+        );
     }
 
     #[test]

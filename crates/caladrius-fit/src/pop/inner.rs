@@ -29,6 +29,10 @@ const MAX_ITERATIONS: usize = 500;
 const POLISH_STEPS: usize = 12;
 /// The polish stops below this decrement (FIT-ML-08).
 const POLISH_FLOOR: f64 = 1e-26;
+/// Maximum Chord-Newton steps attempted on a cached observed Hessian before scoring.
+const CHORD_WARM_STEPS: usize = 4;
+/// Only attempt pre-scoring Chord-Newton when the initial decrement is already close to the mode.
+const CHORD_WARM_DECREMENT: f64 = 1e-2;
 /// The rounding allowed on h by the polish condition "h does not increase", in units of
 /// `f64::EPSILON · max(Σ|terms of h|, 1)` (the terms ln σ², z² and (L⁻¹η)², whose sum h is: the
 /// rounding of a sum follows the size of its terms, not of the sum, and h near 0 is a sum of
@@ -85,14 +89,20 @@ pub(crate) struct Point {
     delta: Vec<f64>,
     /// Δ = g·δ.
     pub decrement: f64,
-    /// ½∇²h from the last Newton step of the polish, used only for the Bubble warm start
-    /// ([`Point::posterior_covariance`]). It is computed by `newton_point` at the point *before*
-    /// that step and attached to the point after it, so it lags one Newton step behind this
-    /// point. Recomputing it here would cost 2q more evaluations of the subject's model per
-    /// subject and per outer evaluation, the very cost the warm start saves; the lag is
-    /// acceptable for a warm start only: the matrix chooses where the next inner problem starts,
-    /// which is then solved to the same ε. `None` when the polish took no step.
+    /// ½∇²h from the polish, used only for the Bubble warm start
+    /// ([`Point::posterior_covariance`]). Computed by `observed_hessian_factor` before a Newton
+    /// step, it may lag one or more polish steps behind `eta` when intra-polish Chord-Newton steps
+    /// run; at accepted outer iterates and stencil centres `Setup::refresh_obs_hess` recomputes it
+    /// with zero lag whenever no fresh factor was obtained near the mode. `None` when the polish
+    /// neither factored an SPD observed Hessian nor ran `refresh_obs_hess`.
     obs_hess: Option<Mat>,
+    /// Lower Cholesky factor L_H of the full observed Hessian H = ∇²h = L_H·L_Hᵀ (not ½H),
+    /// reused by Chord-Newton steps when solving inner problems from the same outer iterate.
+    obs_hess_chol: Option<Mat>,
+    /// True when `obs_hess_chol` was factored during this solve at `decrement <= self.eps`, or
+    /// refreshed at `eta` by `Setup::refresh_obs_hess`, rather than carried over from an earlier
+    /// outer iterate or from a rescue polish step far from the mode.
+    obs_hess_fresh: bool,
 }
 
 #[cfg(test)]
@@ -102,7 +112,7 @@ thread_local! {
     pub(crate) static POINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn invert_spd(m: &Mat) -> Option<Mat> {
+pub(crate) fn invert_spd(m: &Mat) -> Option<Mat> {
     let q = m.rows();
     let factor = cholesky(m)?;
     let l_inv = lower_inverse(&factor);
@@ -148,6 +158,17 @@ impl Point {
             }
         }
         invert_spd(&ata)
+    }
+
+    /// Lower Cholesky factor L_H of the full observed Hessian H = ∇²h = L_H·L_Hᵀ (not ½H).
+    pub(crate) fn obs_hess_chol(&self) -> Option<&Mat> {
+        self.obs_hess_chol.as_ref()
+    }
+
+    /// True when `obs_hess_chol` was factored during this solve rather than reused across outer
+    /// points.
+    pub(crate) fn obs_hess_fresh(&self) -> bool {
+        self.obs_hess_fresh
     }
 }
 
@@ -280,6 +301,8 @@ impl InnerProblem<'_> {
             delta,
             decrement,
             obs_hess: None,
+            obs_hess_chol: None,
+            obs_hess_fresh: false,
         })
     }
 
@@ -321,24 +344,59 @@ impl InnerProblem<'_> {
     /// creeps for 500 iterations and ends with a decrement between 1.3e-9 and 4.0e-6 from each of the
     /// nine starts of the ladder, while the Newton polish from the point of the first start reaches
     /// 9.6e-31 with h lower by 1.1e-8; without this the fit was refused with `inner_failed`.
-    fn solve_from(&self, start: Vec<f64>) -> Option<Point> {
+    fn solve_from_with_chord(&self, start: Vec<f64>, cached_chol: Option<&Mat>) -> Option<Point> {
         let mut current = self.point(start)?;
+        let mut active_chol = cached_chol.cloned();
+        if current.decrement <= CHORD_WARM_DECREMENT
+            && let Some(factor) = active_chol.as_ref()
+        {
+            let mut chord_ok = true;
+            for _ in 0..CHORD_WARM_STEPS {
+                if current.decrement <= POLISH_FLOOR && current.decrement <= self.eps {
+                    current.obs_hess_chol = Some(factor.clone());
+                    current.obs_hess_fresh = false;
+                    return Some(current);
+                }
+                match self.chord_step(&current, factor) {
+                    Some(next) => current = next,
+                    None => {
+                        chord_ok = false;
+                        break;
+                    }
+                }
+            }
+            if current.decrement <= POLISH_FLOOR && current.decrement <= self.eps {
+                current.obs_hess_chol = Some(factor.clone());
+                current.obs_hess_fresh = false;
+                return Some(current);
+            }
+            if !chord_ok {
+                active_chol = None;
+            }
+        }
         for _ in 0..MAX_ITERATIONS {
             if current.decrement <= self.eps {
-                return Some(self.polish(current));
+                return Some(self.polish_with_chord(current, active_chol));
             }
             match self.step(&current) {
                 Some(next) => current = next,
                 None => break,
             }
         }
-        let polished = self.polish(current);
+        let polished = self.polish_with_chord(current, active_chol);
         (polished.decrement <= self.eps).then_some(polished)
     }
 
     /// The conditional mode, from the warm start (and an optional unshifted fallback) then down
-    /// the ladder (POP-INN-02 requirement 3).
-    pub fn solve(&self, warm: &[f64], fallback: Option<&[f64]>) -> Option<Point> {
+    /// the ladder (POP-INN-02 requirement 3). Attempts Chord-Newton on `cached_chol` on the
+    /// primary `warm` start only; fallback, zero, and ladder starts always run without a cached
+    /// factor.
+    pub fn solve(
+        &self,
+        warm: &[f64],
+        fallback: Option<&[f64]>,
+        cached_chol: Option<&Mat>,
+    ) -> Option<Point> {
         let q = self.q();
         let zero = vec![0.0; q];
         let mut starts: Vec<Vec<f64>> = vec![warm.to_vec()];
@@ -359,38 +417,80 @@ impl InnerProblem<'_> {
                 starts.push(s);
             }
         }
-        starts.into_iter().find_map(|s| self.solve_from(s))
+        for (idx, s) in starts.into_iter().enumerate() {
+            let chol = if idx == 0 { cached_chol } else { None };
+            if let Some(pt) = self.solve_from_with_chord(s, chol) {
+                return Some(pt);
+            }
+        }
+        None
     }
 
     /// The Newton polish of FIT-ML-08 with the condition added by POP-INN-02: a step is taken only if
     /// the observed Hessian is positive definite at the point, h does not increase (up to
     /// [`H_ROUNDING`]) and Δ strictly decreases; at most [`POLISH_STEPS`] steps, down to [`POLISH_FLOOR`].
-    fn polish(&self, mut current: Point) -> Point {
+    /// When a Cholesky factor `active_chol` of the full observed Hessian H = ∇²h is available, tries
+    /// a Chord-Newton step first and falls back to a fresh finite-difference factor if rejected.
+    fn polish_with_chord(&self, mut current: Point, mut active_chol: Option<Mat>) -> Point {
+        let mut active_obs: Option<Mat> = None;
+        let mut active_fresh = false;
         let mut taken = 0;
         while taken < POLISH_STEPS && current.decrement > POLISH_FLOOR {
-            let Some(trial) = self.newton_point(&current) else {
+            if let Some(factor) = active_chol.as_ref() {
+                if let Some(trial) = self.chord_step(&current, factor) {
+                    current = trial;
+                    taken += 1;
+                    continue;
+                }
+                active_chol = None;
+                active_obs = None;
+                active_fresh = false;
+            }
+            let fresh_here = current.decrement <= self.eps;
+            let Some((factor, obs)) = self.observed_hessian_factor(&current.eta) else {
+                break;
+            };
+            let Some(trial) = self.newton_point_with_factor(&current, &factor) else {
+                // `current` did not move, so `(factor, obs)` is the exact zero-lag SPD Hessian.
+                active_chol = Some(factor);
+                active_obs = Some(obs);
+                active_fresh = fresh_here;
                 break;
             };
             let rounding = H_ROUNDING * f64::EPSILON * current.h_terms.max(1.0);
             if trial.h <= current.h + rounding && trial.decrement < current.decrement {
                 current = trial;
+                active_chol = Some(factor);
+                active_obs = Some(obs);
+                active_fresh = fresh_here;
                 taken += 1;
             } else {
+                // `current` did not move, so retain the zero-lag SPD factor instead of re-factoring.
+                active_chol = Some(factor);
+                active_obs = Some(obs);
+                active_fresh = fresh_here;
                 break;
             }
         }
+        current.obs_hess_chol = active_chol;
+        current.obs_hess = active_obs;
+        current.obs_hess_fresh = active_fresh;
         current
     }
 
-    /// The Newton point η − H⁻¹∇h with H the observed Hessian of h, by central differences of the
-    /// analytic gradient −2g; `None` when H is not positive definite or a point is not usable.
-    fn newton_point(&self, current: &Point) -> Option<Point> {
+    /// Computes `(L_H, obs)` at `eta`, where `H = ∇²h = L_H·L_Hᵀ` is the symmetrised observed
+    /// Hessian by central differences of the analytic gradient `−2g`, and `obs = ½H`.
+    /// Returns `None` when `q == 0`, H is not positive definite, or a point is not usable.
+    pub(crate) fn observed_hessian_factor(&self, eta: &[f64]) -> Option<(Mat, Mat)> {
         let q = self.q();
+        if q == 0 || eta.len() != q {
+            return None;
+        }
         let mut hessian = Mat::zeros(q, q);
         for c in 0..q {
             let h = self.steps.get(c).copied()?;
-            let mut up = current.eta.clone();
-            let mut down = current.eta.clone();
+            let mut up = eta.to_vec();
+            let mut down = eta.to_vec();
             *up.get_mut(c)? += h;
             *down.get_mut(c)? -= h;
             let g_up = self.point(up)?.g;
@@ -407,20 +507,49 @@ impl InnerProblem<'_> {
             }
         }
         let factor = cholesky(&sym)?;
-        // H·s = −∇h = 2g.
-        let rhs: Vec<f64> = current.g.iter().map(|g| 2.0 * g).collect();
-        let s = solve(&factor, &rhs);
-        if s.iter().any(|x| !x.is_finite()) {
-            return None;
-        }
         let mut obs = Mat::zeros(q, q);
         for a in 0..q {
             for b in 0..q {
                 obs.set(a, b, 0.5 * sym.at(a, b));
             }
         }
-        let mut pt = self.point(Self::moved(&current.eta, &s, 1.0))?;
-        pt.obs_hess = Some(obs);
-        Some(pt)
+        Some((factor, obs))
+    }
+
+    /// One Chord-Newton step solving `H·s = −∇h = 2g` using cached lower Cholesky factor `factor`
+    /// where `H = factor·factorᵀ` (not `½H`). Rejects non-finite or large (`|s_k| > 1`) steps and
+    /// accepts only when `h` does not rise beyond [`H_ROUNDING`] and `Δ` contracts below
+    /// [`POLISH_FLOOR`] or by more than 4×.
+    fn chord_step(&self, current: &Point, factor: &Mat) -> Option<Point> {
+        let q = self.q();
+        if factor.rows() != q || factor.cols() != q {
+            return None;
+        }
+        // H·s = −∇h = 2g.
+        let rhs: Vec<f64> = current.g.iter().map(|g| 2.0 * g).collect();
+        let s = solve(factor, &rhs);
+        if s.iter().any(|x| !x.is_finite() || x.abs() > 1.0) {
+            return None;
+        }
+        let trial = self.point(Self::moved(&current.eta, &s, 1.0))?;
+        let rounding = H_ROUNDING * f64::EPSILON * current.h_terms.max(1.0);
+        if trial.h <= current.h + rounding
+            && (trial.decrement <= POLISH_FLOOR || trial.decrement < 0.25 * current.decrement)
+        {
+            Some(trial)
+        } else {
+            None
+        }
+    }
+
+    /// The exact Newton point `η − H⁻¹∇h` from the Cholesky factor `factor` of H = ∇²h.
+    fn newton_point_with_factor(&self, current: &Point, factor: &Mat) -> Option<Point> {
+        // H·s = −∇h = 2g.
+        let rhs: Vec<f64> = current.g.iter().map(|g| 2.0 * g).collect();
+        let s = solve(factor, &rhs);
+        if s.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        self.point(Self::moved(&current.eta, &s, 1.0))
     }
 }
