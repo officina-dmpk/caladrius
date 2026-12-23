@@ -2127,3 +2127,32 @@ fn every_affected_subject_is_named_across_the_three_dataset_checks() {
     excluded.options.exclude_subjects = vec!["A".to_string(), "B".to_string()];
     assert!(data::subjects(&excluded).unwrap().is_empty());
 }
+
+#[test]
+fn what_the_two_stage_start_computes_is_named_by_model() {
+    let given = |names: &[&str]| -> BTreeMap<String, f64> {
+        names.iter().map(|n| ((*n).to_string(), 1.0)).collect()
+    };
+    let missing = |model: ModelId, theta: &[&str], effects: &[&str], fit: bool| {
+        let effects: Vec<String> = effects.iter().map(|n| (*n).to_string()).collect();
+        missing_theta(model, &given(theta), &effects, fit)
+    };
+    let lag = ModelId::from_id("pk1.oral_1_lag").unwrap();
+    assert_eq!(missing(lag, &[], &["v"], true), ["v", "cl", "ka", "tlag"]);
+    assert_eq!(missing(lag, &["k", "tlag"], &["v"], true), ["v", "ka"]);
+    assert_eq!(missing(lag, &["ka", "tlag"], &["k"], true), ["k", "v"]);
+    // An evaluation and a two-compartment model compute nothing; `dur` is never guessed.
+    assert!(missing(lag, &["v", "cl"], &["v"], false).is_empty());
+    let two = ModelId::from_id("pk2.oral_1").unwrap();
+    assert!(missing(two, &["cl"], &["cl"], true).is_empty());
+    let infusion = ModelId::from_id("pk1.iv_infusion").unwrap();
+    assert_eq!(missing(infusion, &["v"], &["v"], true), ["cl"]);
+}
+
+#[test]
+fn standard_errors_written_before_the_correlations_still_read() {
+    let old = r#"{"cl":0.1,"omega_diagonal":{"cl":null},"omega_full":[[null]],"omega_sd":{"cl":null},"xi":{"a":0.2}}"#;
+    let read: StandardErrors = serde_json::from_str(old).unwrap();
+    assert!(read.omega_correlation.is_empty());
+    assert_eq!(read.theta["cl"], Some(0.1));
+}

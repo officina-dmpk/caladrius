@@ -238,7 +238,6 @@ pub struct Estimate {
 }
 
 /// Standard errors with the keys of [`Estimate`]; null where NC, fixed, on a bound, or held at 0.
-/// The correlations of Ω have none in this version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StandardErrors {
     #[serde(flatten)]
@@ -247,6 +246,10 @@ pub struct StandardErrors {
     pub omega_full: Vec<Vec<Option<f64>>>,
     /// SE(ω_k) = SE(Ω_kk)/(2·ω_k), the delta method.
     pub omega_sd: BTreeMap<String, Option<f64>>,
+    /// The delta method on Ω_ij/√(Ω_ii·Ω_jj) (POP-COV-04), q × q; null on the diagonal and for a
+    /// diagonal Ω. Empty in an answer written before this field existed.
+    #[serde(default)]
+    pub omega_correlation: Vec<Vec<Option<f64>>>,
     pub xi: BTreeMap<String, Option<f64>>,
 }
 
@@ -285,7 +288,8 @@ pub struct ErrorValue {
     /// In the user's units (FIT-ML-21).
     pub value: f64,
     /// `fixed`, `error_init`, or, when the request gives neither, `two_stage` (POP-EST-05, a fit
-    /// whose start ran the individual fits) or `moments` (FIT-ML-10 at the population prediction).
+    /// of a catalogue model) or `moments` (FIT-ML-10 at the population prediction: an evaluation,
+    /// the test model, or a fit whose individual fits do not converge).
     pub source: String,
 }
 
@@ -809,6 +813,50 @@ fn given_theta(request: &PopRequest) -> Result<BTreeMap<String, f64>, PopError> 
     Ok(theta)
 }
 
+/// The typical values present: their names belong to the model and each is in its domain. A name
+/// that is not a parameter of the model (an error parameter under another key, for example) must
+/// not reach θ.
+fn check_given(
+    request: &PopRequest,
+    theta: &BTreeMap<String, f64>,
+    model: ModelId,
+) -> Result<(), PopError> {
+    let names = structure::model_parameters(model);
+    if let Some(p) = theta.keys().find(|p| !names.contains(&p.as_str())) {
+        let option = if request.fixed.contains_key(p) {
+            "fixed"
+        } else {
+            "initial"
+        };
+        return Err(invalid(
+            option,
+            format!(
+                "`{p}` is not a parameter of `{}`; give parameters of that model ({}), and the error parameters as `a` and `b`",
+                model.id(),
+                names.join(", ")
+            ),
+        ));
+    }
+    for (p, &x) in theta {
+        let zero_allowed = p == "tlag";
+        let inside = if zero_allowed { x >= 0.0 } else { x > 0.0 };
+        if !inside {
+            let (domain, give) = if zero_allowed {
+                ("0 or greater", "give a value of 0 or more")
+            } else {
+                ("greater than 0", "give a positive value")
+            };
+            return Err(invalid(
+                "initial",
+                format!(
+                    "the typical value of `{p}` is {x}, outside its domain (it must be {domain}); {give}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The checks of the typical values against the model.
 fn check_theta(
     request: &PopRequest,
@@ -846,41 +894,7 @@ fn check_theta(
                     ));
                 }
             }
-            // A name that is not a parameter of the model (an error parameter under another key,
-            // for example) must not reach θ.
-            let names = structure::model_parameters(*model);
-            if let Some(p) = theta.keys().find(|p| !names.contains(&p.as_str())) {
-                let option = if request.fixed.contains_key(p) {
-                    "fixed"
-                } else {
-                    "initial"
-                };
-                return Err(invalid(
-                    option,
-                    format!(
-                        "`{p}` is not a parameter of `{}`; give parameters of that model ({}), and the error parameters as `a` and `b`",
-                        model.id(),
-                        names.join(", ")
-                    ),
-                ));
-            }
-            for (p, &x) in theta {
-                let zero_allowed = p == "tlag";
-                let inside = if zero_allowed { x >= 0.0 } else { x > 0.0 };
-                if !inside {
-                    let (domain, give) = if zero_allowed {
-                        ("0 or greater", "give a value of 0 or more")
-                    } else {
-                        ("greater than 0", "give a positive value")
-                    };
-                    return Err(invalid(
-                        "initial",
-                        format!(
-                            "the typical value of `{p}` is {x}, outside its domain (it must be {domain}); {give}"
-                        ),
-                    ));
-                }
-            }
+            check_given(request, theta, *model)?;
             // The names and the parameter set, checked by the model itself.
             if let Err(e) = model.predict(1.0, theta, &[0.0]) {
                 return Err(invalid("initial", format!("{e}")));
@@ -990,6 +1004,66 @@ fn fixed_omega_of(
         }
     }
     Ok(out)
+}
+
+/// The elements of Ω that `fixed` holds, exactly as given ([`Params::omega_held`]): the whole of
+/// `omega` for a block, the fixed variances for a diagonal Ω. `None` when nothing is held.
+fn held_omega(fixed: &[Option<f64>], omega: Option<&Mat>, block: bool) -> Option<Mat> {
+    if !fixed.iter().any(Option::is_some) {
+        return None;
+    }
+    if block {
+        return omega.cloned();
+    }
+    let q = fixed.len();
+    let mut held = Mat::zeros(q, q);
+    for i in 0..q {
+        for j in 0..q {
+            held.set(i, j, f64::NAN);
+        }
+    }
+    for (k, x) in fixed.iter().enumerate() {
+        if let Some(x) = x {
+            held.set(k, k, *x);
+        }
+    }
+    Some(held)
+}
+
+/// The typical values a fit of a catalogue model still needs and the request does not give, for
+/// the two-stage start (POP-EST-05): the random effects first, then the parameters without one.
+///
+/// Only a one-compartment model gets the second group: with two compartments no individual start
+/// exists (FIT-INI-01), so [`check_theta`] asks for them. `dur` is never guessed (FIT-INI-04).
+fn missing_theta(
+    model: ModelId,
+    theta: &BTreeMap<String, f64>,
+    random_effects: &[String],
+    fit: bool,
+) -> Vec<String> {
+    let mut missing: Vec<String> = random_effects
+        .iter()
+        .filter(|re| !theta.contains_key(*re))
+        .cloned()
+        .collect();
+    if !fit || model.compartments() != 1 {
+        return missing;
+    }
+    let known =
+        |missing: &[String], n: &str| theta.contains_key(n) || missing.iter().any(|m| m == n);
+    if !known(&missing, "v") {
+        missing.push("v".to_string());
+    }
+    // The clearance, unless the request works with the rate constant.
+    if !known(&missing, "cl") && !known(&missing, "k") {
+        missing.push("cl".to_string());
+    }
+    for name in model.input_parameters() {
+        if *name != "dur" && !known(&missing, name) {
+            missing.push((*name).to_string());
+        }
+    }
+    missing
 }
 
 /// The lower factor L of the starting Ω, with the fixed variances put in place.
@@ -1118,12 +1192,14 @@ fn moment_xi(em: ErrorModel, subjects: &[Subject], pred0: &[Vec<f64>]) -> Vec<f6
     }
 }
 
-fn lag_domain(request: &PopRequest, model: ModelId) -> Option<LagDomain> {
+fn lag_domain(request: &PopRequest, model: ModelId, missing: &[String]) -> Option<LagDomain> {
     let lag = model.lag_parameter()?;
     if let Some(&c) = request.fixed.get(lag) {
         return Some(LagDomain { lower: c, upper: c });
     }
-    request.initial.get(lag)?;
+    if !request.initial.contains_key(lag) && !missing.iter().any(|m| m == lag) {
+        return None;
+    }
     let bounds = request.bounds.get(lag).copied().unwrap_or_default();
     Some(LagDomain {
         lower: bounds.lower.unwrap_or(0.0).max(0.0),
@@ -1216,14 +1292,16 @@ impl Setup {
             .collect();
         let catalogue = matches!(structure, Structure::Catalogue(_));
         // The typical values the two-stage start computes (POP-EST-05).
-        let missing: Vec<String> = random_effects
-            .iter()
-            .filter(|re| catalogue && !theta.contains_key(*re))
-            .cloned()
-            .collect();
+        let missing = match &structure {
+            Structure::Catalogue(model) => missing_theta(*model, &theta, &random_effects, fit),
+            Structure::IdentityLinear { .. } => Vec::new(),
+        };
         // Without a two-stage start the checks keep the order of the evaluation (T-153).
         if missing.is_empty() {
             check_theta(request, &theta, &structure, &random_effects)?;
+        } else if let Structure::Catalogue(model) = &structure {
+            // What the request gives is checked before the individual fits use it.
+            check_given(request, &theta, *model)?;
         }
         let omega0 = omega_given(request, q, block, fit && catalogue)?;
         let fixed_omega = fixed_omega_of(request, &random_effects, block, omega0.as_ref())?;
@@ -1247,7 +1325,12 @@ impl Setup {
         }
         // POP-INN-03 item 1, before anything that needs σ.
         if let Structure::Catalogue(model) = &structure {
-            checks::refuse_unbounded(*model, error_model, &subjects, lag_domain(request, *model))?;
+            checks::refuse_unbounded(
+                *model,
+                error_model,
+                &subjects,
+                lag_domain(request, *model, &missing),
+            )?;
         }
         let mut sources: BTreeMap<String, String> = BTreeMap::new();
         for name in theta.keys() {
@@ -1259,9 +1342,12 @@ impl Setup {
             sources.insert(name.clone(), source.to_string());
         }
         let mut two_stage = None;
-        if let (Structure::Catalogue(model), true) =
-            (&structure, fit && (!missing.is_empty() || omega0.is_none()))
-        {
+        // Why the error parameters do not come from the two-stage means, when they should have.
+        let mut xi_note = None;
+        if let (Structure::Catalogue(model), true) = (
+            &structure,
+            fit && (!missing.is_empty() || omega0.is_none() || !complete),
+        ) {
             let names: Vec<String> = request
                 .initial
                 .keys()
@@ -1272,7 +1358,7 @@ impl Setup {
                 .iter()
                 .filter_map(|n| theta.get(n).map(|x| (n.clone(), *x)))
                 .collect();
-            let ts = start::two_stage(
+            let started = start::two_stage(
                 *model,
                 &names,
                 &random_effects,
@@ -1280,15 +1366,31 @@ impl Setup {
                 error_model,
                 &held,
                 &request.initial,
+                &start::Needs {
+                    theta: &missing,
+                    omega: omega0.is_none(),
+                },
                 &subjects,
-            )?;
-            for name in &missing {
-                if let Some(x) = ts.theta.get(name) {
-                    theta.insert(name.clone(), *x);
-                    sources.insert(name.clone(), "two_stage".to_string());
+            );
+            match started {
+                Ok(ts) => {
+                    for name in &missing {
+                        if let Some(x) = ts.theta.get(name) {
+                            theta.insert(name.clone(), *x);
+                            sources.insert(name.clone(), "two_stage".to_string());
+                        }
+                    }
+                    two_stage = Some(ts);
                 }
+                // With θ and Ω given, too few individual fits do not refuse the population fit: the
+                // error parameters start from the moment estimates (POP-EST-05 item 3).
+                Err(_) if missing.is_empty() && omega0.is_some() => {
+                    xi_note = Some(
+                        "fewer than 2 individual fits converged, so the error parameters start from the residuals at the typical values; give `error_init` to choose them".to_string(),
+                    );
+                }
+                Err(e) => return Err(e),
             }
-            two_stage = Some(ts);
         }
         if !missing.is_empty() {
             check_theta(request, &theta, &structure, &random_effects)?;
@@ -1338,7 +1440,7 @@ impl Setup {
         }
         let moments = moment_xi(error_model, &subjects, &pred0);
         // An evaluation uses `error_init` (POP-API-01 item 6). A parameter the request does not give
-        // takes the two-stage mean when the start ran the individual fits, else the moment estimate,
+        // takes the two-stage mean when the individual fits gave one, else the moment estimate,
         // and the answer says so in `xi_used`: the controls of the refusal rows of the oracle give no
         // `error_init`.
         let (fallback, fallback_source) = match &two_stage {
@@ -1387,7 +1489,7 @@ impl Setup {
                     .as_ref()
                     .map(|t| t.left_out.clone())
                     .unwrap_or_default(),
-                note: two_stage.as_ref().and_then(|t| t.note.clone()),
+                note: two_stage.as_ref().and_then(|t| t.note.clone()).or(xi_note),
             }
         });
         Ok(Self {
@@ -1403,7 +1505,12 @@ impl Setup {
             random_effects,
             subjects,
             block,
-            start: Params { theta, l, xi },
+            start: Params {
+                theta,
+                l,
+                xi,
+                omega_held: held_omega(&fixed_omega, omega0.as_ref(), block),
+            },
             xi_used,
             fixed_theta,
             bounds,
@@ -1627,15 +1734,33 @@ impl Setup {
         let errors = covariance::covariance(&problem, &outcome, &self.printed, &counts);
         let names = layout.user_names(&self.random_effects, error_keys(self.error_model));
         answer.estimate = Some(self.estimate(&p));
+        let pairs = layout.correlation_pairs();
+        let correlations = |kind: &str| -> Vec<Vec<Option<f64>>> {
+            let mut out = vec![vec![None; q]; q];
+            let values = errors.correlations_by_kind.get(kind).into_iter().flatten();
+            for (&(i, j), v) in pairs.iter().zip(values) {
+                for (a, b) in [(i, j), (j, i)] {
+                    if let Some(slot) = out.get_mut(a).and_then(|r| r.get_mut(b)) {
+                        *slot = *v;
+                    }
+                }
+            }
+            out
+        };
         answer.se = errors
             .by_kind
             .get(&self.printed)
-            .map(|se| self.standard_errors(&p, se));
+            .map(|se| self.standard_errors(&p, se, correlations(&self.printed)));
         answer.se_by_kind = Some(
             errors
                 .by_kind
                 .iter()
-                .map(|(kind, se)| (kind.clone(), self.standard_errors(&p, se)))
+                .map(|(kind, se)| {
+                    (
+                        kind.clone(),
+                        self.standard_errors(&p, se, correlations(kind)),
+                    )
+                })
                 .collect(),
         );
         answer.covariance = Some(errors.block);
@@ -1710,7 +1835,12 @@ impl Setup {
     }
 
     /// The standard errors of one kind, from the values in the order of [`Layout::user_names`].
-    fn standard_errors(&self, p: &Params, se: &[Option<f64>]) -> StandardErrors {
+    fn standard_errors(
+        &self,
+        p: &Params,
+        se: &[Option<f64>],
+        omega_correlation: Vec<Vec<Option<f64>>>,
+    ) -> StandardErrors {
         let q = self.random_effects.len();
         let n_theta = p.theta.len();
         let get = |i: usize| se.get(i).copied().flatten();
@@ -1775,6 +1905,7 @@ impl Setup {
             omega_diagonal: diagonal,
             omega_full: full,
             omega_sd: sd,
+            omega_correlation,
             xi,
         }
     }

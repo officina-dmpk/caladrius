@@ -553,8 +553,7 @@ fn the_standard_error_of_an_omega_standard_deviation_follows_the_delta_method() 
 
 /// The correlation of a block has the delta-method SE of C_12 / sqrt(C_11 C_22) from the 3 by 3 covariance of
 /// (Omega_11, Omega_21, Omega_22) (POP-COV-04). The key `se.omega_correlation` mirrors `estimate.omega_correlation`;
-/// its name is the plainest, not the spec's. Fails today: the answer has no SE for the correlations (the review's
-/// blocker 2, card T-154 goal 4).
+/// its name is the plainest.
 #[test]
 fn the_standard_error_of_an_omega_correlation_follows_the_delta_method() {
     let (answer, c, idx, v) = block_fit();
@@ -1403,7 +1402,7 @@ fn theta_only_request() -> Value {
 }
 
 /// `initial` and `omega` given, `error_init` not: the error parameters are the two-stage means (POP-EST-05 item 2),
-/// so the start is `mixed` and `xi.a`, `xi.b` say `two_stage`. Fails today: kind `user`, source `moments`.
+/// so the start is `mixed` and `xi.a`, `xi.b` say `two_stage`.
 #[test]
 fn error_parameters_not_given_are_started_by_the_two_stage_method() {
     let mut p = Problems::new();
@@ -1621,4 +1620,59 @@ fn an_unidentifiable_slope_is_never_converged_in_any_unit() {
         "{} of 120 variants: {wrong:?}",
         wrong.len()
     );
+}
+
+/// POP-EST-05: the volume, the clearance and `ka` of a model whose only random effect is on `v` are all started.
+#[test]
+fn every_typical_value_left_out_is_started_by_the_two_stage_method() {
+    let answer = fit_ok(
+        &bare_request(None, &[], &["v"], "diagonal"),
+        "only v varies",
+    );
+    for k in ["cl", "v", "ka", "omega[v,v]", "xi.a", "xi.b"] {
+        assert_eq!(
+            answer["start"]["sources"][k].as_str(),
+            Some("two_stage"),
+            "start.sources[{k}]"
+        );
+    }
+}
+
+/// POP-EST-05 item 3: with theta and Omega given, too few individual fits do not refuse the fit. The error parameters
+/// start from the residuals and the answer says so.
+#[test]
+fn error_parameters_start_from_the_residuals_when_no_individual_fit_converges() {
+    let ids = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    let mut req = bare_request(Some(&[]), &ids, &["cl", "v"], "diagonal");
+    req["initial"] = json!({ "cl": 5.0, "v": 50.0, "ka": 1.5 });
+    req["omega"] = json!([[0.1, 0.0], [0.0, 0.1]]);
+    let answer = fit_ok(&req, "two observations per subject");
+    for k in ["xi.a", "xi.b"] {
+        assert_eq!(answer["start"]["sources"][k].as_str(), Some("moments"));
+    }
+    let note = answer["start"]["note"].as_str().unwrap_or_default();
+    assert!(note.contains("error_init"), "note: {note:?}");
+}
+
+/// POP-COV-04: no standard error on the diagonal of the correlations, none for a diagonal Omega, none for a fixed
+/// block, and the matrix is symmetric in the three kinds.
+#[test]
+fn the_correlations_that_are_not_estimated_have_no_standard_error() {
+    let (block, ..) = block_fit();
+    for kind in KINDS {
+        let m = &block["se_by_kind"][kind]["omega_correlation"];
+        assert!(m[0][0].is_null() && m[1][1].is_null(), "{kind}: {m}");
+        assert!(m[0][1].as_f64().is_some_and(|x| x > 0.0), "{kind}: {m}");
+        assert_eq!(m[0][1], m[1][0], "{kind}");
+    }
+    let diagonal = fit_ok(
+        &case_request(&fit_case("fit_q2_diag"), "generating_values"),
+        "diagonal",
+    );
+    let (fixed, _) = fixed_block_fit(&fit_case("fit_q2_block"));
+    for answer in [&diagonal, &fixed] {
+        let m = &answer["se"]["omega_correlation"];
+        assert_eq!(m.as_array().map(Vec::len), Some(2), "{m}");
+        assert!(!has_number(m), "{m}");
+    }
 }

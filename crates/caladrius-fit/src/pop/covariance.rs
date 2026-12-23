@@ -76,6 +76,9 @@ pub(crate) struct Errors {
     pub block: CovarianceBlock,
     /// By kind (`sandwich`, `r`, `s`).
     pub by_kind: BTreeMap<String, Vec<Option<f64>>>,
+    /// By kind, the standard errors of the correlations of a block Ω, in the order of
+    /// [`Layout::correlation_pairs`].
+    pub correlations_by_kind: BTreeMap<String, Vec<Option<f64>>>,
 }
 
 /// The inputs of the flags that do not come from the matrices.
@@ -219,6 +222,7 @@ pub(crate) fn covariance(
             .iter()
             .map(|k| ((*k).to_string(), vec![None; n_user]))
             .collect(),
+        correlations_by_kind: BTreeMap::new(),
     };
     if !matches!(outcome.status, Status::Converged | Status::AtBound) {
         return empty("not_converged");
@@ -275,12 +279,17 @@ pub(crate) fn covariance(
     ];
     // The Jacobian of the user quantities over the free set.
     let full = layout.user_jacobian(&params);
-    let mut jac = Mat::zeros(n_user, pf);
-    for i in 0..n_user {
-        for (a, &j) in free.iter().enumerate() {
-            jac.set(i, a, full.at(i, j));
+    let over_free = |m: &Mat| -> Mat {
+        let mut out = Mat::zeros(m.rows(), pf);
+        for i in 0..m.rows() {
+            for (a, &j) in free.iter().enumerate() {
+                out.set(i, a, m.at(i, j));
+            }
         }
-    }
+        out
+    };
+    let jac = over_free(&full);
+    let correlation_jac = over_free(&layout.correlation_jacobian(&params, &full));
     // The user quantities that move with the free set: a row of zeros is a fixed quantity, one on
     // a bound, or one held at 0 (decision taken meanwhile, 2026-11-08, reversible).
     let moving: Vec<usize> = (0..n_user)
@@ -291,12 +300,22 @@ pub(crate) fn covariance(
         .map(|&i| names.get(i).cloned().unwrap_or_default())
         .collect();
     let mut by_kind = BTreeMap::new();
+    let mut correlations_by_kind = BTreeMap::new();
     let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
     let mut printed_cov: Option<Mat> = None;
     for (name, cov) in phi_kinds {
         let (kind, se) = match cov {
             Ok(c) => {
                 let user = congruence(&jac, &c);
+                let rho = congruence(&correlation_jac, &c);
+                let rho_se: Vec<Option<f64>> = (0..rho.rows())
+                    .map(|i| {
+                        let v = rho.at(i, i);
+                        let moves = (0..pf).any(|a| correlation_jac.at(i, a) != 0.0);
+                        (moves && v.is_finite() && v >= 0.0).then(|| v.sqrt())
+                    })
+                    .collect();
+                correlations_by_kind.insert(name.to_string(), rho_se);
                 let se: Vec<Option<f64>> = (0..n_user)
                     .map(|i| {
                         let v = user.at(i, i);
@@ -376,5 +395,6 @@ pub(crate) fn covariance(
             flags,
         },
         by_kind,
+        correlations_by_kind,
     }
 }

@@ -3,7 +3,7 @@
 //! the error parameters on the variance scale.
 //!
 //! It runs only for a fit (not for `evaluate_only`), only for the catalogue models (the test model
-//! has no individual fit), and only when the request leaves a typical value of a random effect or Ω
+//! has no individual fit), and only when the request leaves a typical value, Ω or an error parameter
 //! out. A value the request gives is used as given (POP-EST-05: "the user's initial values, where
 //! given, are used").
 
@@ -35,6 +35,13 @@ pub(crate) struct TwoStage {
     pub note: Option<String>,
 }
 
+/// What the request leaves out besides the error parameters. Only a part that is needed can refuse
+/// the start (POP-EST-05 item 3).
+pub(crate) struct Needs<'a> {
+    pub theta: &'a [String],
+    pub omega: bool,
+}
+
 /// One parameter of an individual result, converting between the rate constant and the clearance
 /// of a one-compartment model (cl = k·v) when the individual fit used the other one (FIT-INI-01
 /// gives v and k). `None` when the result has neither.
@@ -63,6 +70,7 @@ pub(crate) fn two_stage(
     error_model: ErrorModel,
     fixed: &BTreeMap<String, f64>,
     initial: &BTreeMap<String, f64>,
+    needs: &Needs<'_>,
     subjects: &[Subject],
 ) -> Result<TwoStage, PopError> {
     let complete = names.iter().all(|n| initial.contains_key(n));
@@ -120,10 +128,18 @@ pub(crate) fn two_stage(
     }
     let m2 = rows.len();
     if m2 < 2 {
+        let (option, give) = if needs.theta.is_empty() {
+            ("omega", "give the matrix `omega`")
+        } else {
+            (
+                "initial",
+                "give the typical values in `initial` and the matrix `omega`",
+            )
+        };
         return Err(invalid(
-            "initial",
+            option,
             format!(
-                "the two-stage start needs at least 2 subjects whose individual fit converges and {m2} did; give the typical values in `initial` and the matrix `omega`"
+                "the two-stage start needs at least 2 subjects whose individual fit converges and {m2} did; {give}"
             ),
         ));
     }
@@ -132,7 +148,7 @@ pub(crate) fn two_stage(
     for (j, name) in names.iter().enumerate() {
         let column: Vec<f64> = rows.iter().map(|r| at(r, j)).collect();
         let value = if random_effects.contains(name) {
-            if column.iter().any(|x| x.is_nan() || *x <= 0.0) {
+            if needs.theta.contains(name) && column.iter().any(|x| x.is_nan() || *x <= 0.0) {
                 return Err(invalid(
                     "initial",
                     format!(
@@ -182,7 +198,7 @@ pub(crate) fn two_stage(
     }
     for (k, re) in random_effects.iter().enumerate() {
         let d = omega.at(k, k);
-        if !(d.is_finite() && d > 0.0) {
+        if needs.omega && !(d.is_finite() && d > 0.0) {
             return Err(invalid(
                 "omega",
                 format!(
@@ -192,7 +208,7 @@ pub(crate) fn two_stage(
         }
     }
     let mut note = None;
-    if block && super::dense::cholesky(&omega).is_none() {
+    if needs.omega && block && super::dense::cholesky(&omega).is_none() {
         for a in 0..q {
             for b in 0..q {
                 if a != b {
