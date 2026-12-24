@@ -45,6 +45,9 @@ pub struct NcaPage {
     pub subject: String,
     pub route: RouteChoice,
     pub infusion_duration: f64,
+    /// The infusion duration that the subject's dose row gives.
+    #[serde(default)]
+    pub file_duration: Option<f64>,
     pub dose_override: Option<f64>,
     /// The options of the analysis, as the engine returned them after the last run; empty before.
     pub options: Value,
@@ -62,6 +65,7 @@ impl NcaPage {
             subject,
             route: RouteChoice::default(),
             infusion_duration: 1.0,
+            file_duration: None,
             dose_override: None,
             options: Value::Null,
             view: None,
@@ -93,11 +97,31 @@ impl NcaPage {
                 .to_owned(),
             route: route.0,
             infusion_duration: route.1,
+            file_duration: None,
             dose_override: spec.get("dose").and_then(Value::as_f64),
             options: spec.get("options").cloned().unwrap_or(Value::Null),
             view: Some(v),
             error: None,
         })
+    }
+
+    /// Takes the infusion duration that the dose row of the subject gives. The route follows the
+    /// dose row as long as the person has not chosen another one.
+    pub fn follow_file_duration(&mut self, file: Option<f64>) {
+        let follows = match self.file_duration {
+            Some(d) => self.route == RouteChoice::IvInfusion && self.infusion_duration == d,
+            None => self.route == RouteChoice::default(),
+        };
+        if follows {
+            match file {
+                Some(d) => {
+                    self.route = RouteChoice::IvInfusion;
+                    self.infusion_duration = d;
+                }
+                None => self.route = RouteChoice::default(),
+            }
+        }
+        self.file_duration = file;
     }
 
     /// The parameters of `nca.run` for what the page holds.
@@ -330,6 +354,19 @@ pub fn central(
                     .changed()
                 {
                     changed = true;
+                }
+            }
+            if let Some(file) = page.file_duration {
+                if page.route == RouteChoice::IvInfusion && page.infusion_duration == file {
+                    ui.label(RichText::new("from the dose row").color(c.text_muted.color()));
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "the dose row is an infusion of duration {}",
+                            fmt::exact(file)
+                        ))
+                        .color(c.warning.color()),
+                    );
                 }
             }
         });

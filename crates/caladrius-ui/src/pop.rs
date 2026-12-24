@@ -130,6 +130,53 @@ fn says_something(x: &Value) -> bool {
     }
 }
 
+/// The infusion durations that the dose rows give to the subjects of a population fit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileDurations {
+    /// Subjects whose dose row gives a duration.
+    pub given: usize,
+    /// Subjects whose dose row gives none.
+    pub without: usize,
+    pub first_without: Option<String>,
+    /// The shortest and the longest duration given.
+    pub range: Option<(f64, f64)>,
+}
+
+impl FileDurations {
+    /// Counts the durations, subject by subject.
+    pub fn of(subjects: impl IntoIterator<Item = (String, Option<f64>)>) -> FileDurations {
+        let mut out = FileDurations::default();
+        for (subject, duration) in subjects {
+            match duration {
+                Some(d) => {
+                    out.given += 1;
+                    let (low, high) = out.range.unwrap_or((d, d));
+                    out.range = Some((low.min(d), high.max(d)));
+                }
+                None => {
+                    out.without += 1;
+                    out.first_without.get_or_insert(subject);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether every subject has its own duration.
+    pub fn complete(&self) -> bool {
+        self.given > 0 && self.without == 0
+    }
+
+    /// The durations in words: `2`, or `0.5 to 2`. Empty when there is none.
+    pub fn text(&self) -> String {
+        match self.range {
+            Some((low, high)) if low == high => fmt::exact(low),
+            Some((low, high)) => format!("{} to {}", fmt::exact(low), fmt::exact(high)),
+            None => String::new(),
+        }
+    }
+}
+
 /// The error parameters of an error model, as `fixed` names them.
 fn error_parameters(error_model: &str) -> &'static [&'static str] {
     match error_model {
@@ -233,8 +280,12 @@ pub struct PopPage {
     #[serde(default)]
     pub initial: BTreeMap<String, String>,
     /// The infusion duration as typed; read and sent only for an infusion model, as `fixed.dur`.
+    /// Empty: each subject keeps the duration of its own dose row, and nothing is sent.
     #[serde(default)]
     pub duration: String,
+    /// What the dose rows of the worksheet give.
+    #[serde(default)]
+    pub file_durations: FileDurations,
     /// What a stored fit was given that the page does not edit (`omega`, `fixed`, `bounds`,
     /// `error_init`, the options other than the method, set through the CLI or MCP): sent again
     /// as stored, so that "Run again" runs the same fit. A change on the page that makes one of
@@ -264,6 +315,7 @@ impl PopPage {
             method: DEFAULT_METHOD.to_owned(),
             initial: BTreeMap::new(),
             duration: String::new(),
+            file_durations: FileDurations::default(),
             kept: serde_json::Map::new(),
             run: None,
             error: None,
@@ -333,6 +385,7 @@ impl PopPage {
         }
         let mut page = PopPage {
             duration,
+            file_durations: FileDurations::default(),
             analysis: view.get("id").and_then(Value::as_u64),
             worksheet: spec.get("worksheet").and_then(Value::as_u64).unwrap_or(0),
             model,
@@ -516,23 +569,41 @@ impl PopPage {
             .is_some_and(|m| m.input == Input::Infusion)
     }
 
-    /// Whether the duration is asked for and still empty.
+    /// Whether the duration is neither typed nor given by every dose row.
     pub fn duration_missing(&self) -> bool {
-        self.takes_duration() && self.duration.trim().is_empty()
+        self.takes_duration() && self.duration.trim().is_empty() && !self.file_durations.complete()
     }
 
-    /// The infusion duration typed: `None` for a model that has none, an error when it is empty or
-    /// not a positive number.
+    /// The subjects the person leaves out of the fit (`options.exclude_subjects`).
+    pub fn excluded_subjects(&self) -> Vec<&str> {
+        self.kept
+            .get("options")
+            .and_then(|o| o.get("exclude_subjects"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// The infusion duration typed: `None` for a model that has none and when every dose row gives
+    /// its own, an error when it is missing or not a positive number.
     pub fn duration_value(&self) -> Result<Option<f64>, String> {
         if !self.takes_duration() {
             return Ok(None);
         }
         let text = self.duration.trim();
         if text.is_empty() {
-            return Err(
-                "No infusion duration: type the duration of the infusion, held for every subject."
-                    .to_owned(),
-            );
+            let file = &self.file_durations;
+            return match &file.first_without {
+                None if file.given > 0 => Ok(None),
+                Some(first) if file.given > 0 => Err(format!(
+                    "The dose rows give no infusion duration for {} subject(s) (the first is {first}): add it to the worksheet, or type one duration held for every subject.",
+                    file.without
+                )),
+                _ => Err(
+                    "No infusion duration: type the duration of the infusion, held for every subject."
+                        .to_owned(),
+                ),
+            };
         }
         match fmt::parse_number(text) {
             Some(x) if x > 0.0 => Ok(Some(x)),

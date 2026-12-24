@@ -536,6 +536,195 @@ fn an_infusion_on_a_worksheet_without_durations_asks_for_one_and_runs_with_it() 
     assert_eq!(without_analysis(run.answer.clone()), without_analysis(made));
 }
 
+/// Three subjects given an infusion of 100 over 1, 2 and 4: clearances 10, 12 and 9, volume 20,
+/// one-compartment closed form, each value multiplied by 1.05 or 0.95 in turn. `third` is the
+/// duration written for subject 3.
+fn infusion_csv(third: &str) -> String {
+    let mut out = String::from("ID,TIME,DV,AMT,DUR,EVID\n");
+    for (id, cl, dur) in [("1", 10.0, 1.0), ("2", 12.0, 2.0), ("3", 9.0, 4.0_f64)] {
+        let written = if id == "3" {
+            third.to_owned()
+        } else {
+            dur.to_string()
+        };
+        out.push_str(&format!("{id},0,,100,{written},1\n"));
+        let k: f64 = cl / 20.0;
+        for (i, t) in [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0_f64]
+            .into_iter()
+            .enumerate()
+        {
+            let end = t.min(dur);
+            let c = 100.0 / dur / cl * (1.0 - (-k * end).exp()) * (-k * (t - end)).exp();
+            let c = c * if i % 2 == 0 { 1.05 } else { 0.95 };
+            out.push_str(&format!("{id},{t},{c:.6},,,0\n"));
+        }
+    }
+    out
+}
+
+fn infusion_app(third: &str) -> UiApp {
+    let mut app = UiApp::new();
+    app.load_csv("infusion.csv", infusion_csv(third).as_bytes());
+    app.perform(vec![Action::ImportConfirm]);
+    assert_eq!(app.overview.worksheets[0].subjects, ["1", "2", "3"]);
+    app
+}
+
+fn infusion_fit(app: &mut UiApp) {
+    app.perform(vec![Action::NewPopFit]);
+    if let Some(page) = app.state.pop.as_mut() {
+        page.set_model("pk1.iv_infusion");
+        page.method = "fo".to_owned();
+        page.initial = [("cl", "10"), ("v", "20")]
+            .map(|(k, x)| (k.to_owned(), x.to_owned()))
+            .into();
+    }
+}
+
+#[test]
+fn an_empty_duration_leaves_each_subject_the_one_of_its_dose_row() {
+    let mut app = infusion_app("4");
+    infusion_fit(&mut app);
+    let page = app.pop_page().unwrap();
+    assert!(page.takes_duration() && !page.duration_missing());
+    assert_eq!(page.file_durations.text(), "1 to 4");
+    app.perform(vec![Action::RunPopFit]);
+    let run = run_of(&app);
+    assert!(run.request.get("fixed").is_none(), "{}", run.request);
+    // The same request on another engine, and the durations matter: 1 for all is another fit.
+    let mut engine = Engine::new();
+    let made = |engine: &mut Engine, params: Value| {
+        without_analysis(engine.execute("pop.fit", params).unwrap())
+    };
+    engine
+        .execute(
+            "data.import",
+            json!({ "name": "infusion", "csv": infusion_csv("4") }),
+        )
+        .unwrap();
+    let own = made(&mut engine, run.request.clone());
+    assert_eq!(without_analysis(run.answer.clone()), own);
+    let mut same = run.request.clone();
+    same["fixed"] = json!({ "dur": 1.0 });
+    assert_ne!(made(&mut engine, same)["ofv"], own["ofv"]);
+
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        labels(&h, "empty: each subject's own, from its dose row (1 to 4)"),
+        1
+    );
+}
+
+#[test]
+fn a_typed_duration_says_that_it_replaces_the_dose_rows() {
+    let mut app = infusion_app("4");
+    infusion_fit(&mut app);
+    if let Some(page) = app.state.pop.as_mut() {
+        page.duration = "2".to_owned();
+    }
+    assert_eq!(
+        app.pop_page().unwrap().params().unwrap()["fixed"],
+        json!({ "dur": 2.0 })
+    );
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        labels(&h, "replaces the durations of the dose rows (1 to 4)"),
+        1
+    );
+}
+
+#[test]
+fn a_dose_row_without_duration_is_named_unless_its_subject_is_excluded() {
+    let mut app = infusion_app("0");
+    infusion_fit(&mut app);
+    app.perform(vec![Action::RunPopFit]);
+    let page = app.pop_page().unwrap();
+    assert!(page.duration_missing() && page.run.is_none());
+    let error = page.error.clone().unwrap();
+    assert!(
+        error.contains("for 1 subject(s) (the first is 3)"),
+        "{error}"
+    );
+    if let Some(page) = app.state.pop.as_mut() {
+        page.kept
+            .insert("options".to_owned(), json!({ "exclude_subjects": ["3"] }));
+    }
+    app.perform(vec![Action::RunPopFit]);
+    let run = run_of(&app);
+    assert!(run.request.get("fixed").is_none());
+    assert_eq!(run.answer["n_subjects"], 2);
+}
+
+#[test]
+fn the_individual_fit_follows_the_duration_of_the_dose_row() {
+    let mut app = infusion_app("4");
+    app.perform(vec![Action::NewFit]);
+    let set = |app: &mut UiApp, change: &dyn Fn(&mut crate::fit::FitPage)| {
+        change(app.state.fit.as_mut().unwrap());
+        app.perform(vec![Action::FitChanged { regenerate: true }]);
+        app.state.fit.as_ref().unwrap().duration
+    };
+    let infusion = |p: &mut crate::fit::FitPage| p.input = crate::modelinfo::Input::Infusion;
+    assert_eq!(set(&mut app, &infusion), 1.0);
+    assert_eq!(set(&mut app, &|p| p.subject = "2".to_owned()), 2.0);
+    // A typed value stays, also for another subject.
+    assert_eq!(set(&mut app, &|p| p.duration = 3.0), 3.0);
+    assert_eq!(set(&mut app, &|p| p.subject = "3".to_owned()), 3.0);
+    assert_eq!(set(&mut app, &|p| p.duration = 4.0), 4.0);
+    app.perform(vec![Action::RunFit]);
+    let page = app.state.fit.as_ref().unwrap();
+    let id = page.analysis.unwrap_or_else(|| panic!("{:?}", page.error));
+    let view = app
+        .engine_mut()
+        .execute("analysis.get", json!({ "analysis": id }))
+        .unwrap();
+    assert_eq!(view["spec"]["options"]["fixed"], json!({ "dur": 4.0 }));
+    // A stored fit keeps the duration it was run with; one stored without it takes the file's.
+    for (fixed, shown) in [(json!({ "dur": 1.0 }), 1.0), (json!({}), 4.0)] {
+        let made = app
+            .engine_mut()
+            .execute(
+                "fit.run",
+                json!({ "worksheet": 1, "subject": "3", "model": "pk1.iv_infusion",
+                    "initial": { "cl": 9.0, "v": 20.0 }, "options": { "fixed": fixed } }),
+            )
+            .unwrap();
+        let id = made["id"].as_u64().unwrap();
+        app.refresh_overview();
+        app.perform(vec![Action::Select(Selection::Analysis(id))]);
+        let page = app.state.fit.as_ref().unwrap();
+        assert_eq!((page.duration, page.file_duration), (shown, Some(4.0)));
+    }
+}
+
+#[test]
+fn the_nca_takes_the_infusion_of_the_dose_row_until_another_route_is_chosen() {
+    use crate::nca::RouteChoice::{Extravascular, IvInfusion};
+    let mut app = infusion_app("4");
+    app.perform(vec![Action::NewAnalysis]);
+    let route = |app: &UiApp| {
+        let p = app.nca_page().unwrap();
+        assert!(p.error.is_none(), "{:?}", p.error);
+        (p.route, p.infusion_duration)
+    };
+    assert_eq!(route(&app), (IvInfusion, 1.0));
+    app.state.nca.as_mut().unwrap().subject = "2".to_owned();
+    app.perform(vec![Action::RunNca]);
+    assert_eq!(route(&app), (IvInfusion, 2.0));
+    app.state.nca.as_mut().unwrap().route = Extravascular;
+    app.perform(vec![Action::RunNca]);
+    assert_eq!(route(&app).0, Extravascular);
+    let id = app.nca_page().unwrap().analysis.unwrap();
+    app.perform(vec![
+        Action::Select(Selection::Worksheet(1)),
+        Action::Select(Selection::Analysis(id)),
+        Action::RunNca,
+    ]);
+    assert_eq!(route(&app).0, Extravascular);
+}
+
 #[test]
 fn a_new_project_leaves_no_population_page_behind() {
     let mut app = run_demo();

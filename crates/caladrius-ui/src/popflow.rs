@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::app::{Notice, NoticeKind, Selection, UiApp};
 use crate::fmt;
-use crate::pop::PopPage;
+use crate::pop::{FileDurations, PopPage};
 
 impl UiApp {
     /// Runs one engine command and says how long it took, in seconds, when the program gave a
@@ -53,6 +53,7 @@ impl UiApp {
         };
         self.refresh_sheet(id);
         self.state.pop = Some(Box::new(PopPage::new(id)));
+        self.read_file_durations();
         self.state.selection = Selection::NewPopFit;
         self.notice = None;
     }
@@ -61,6 +62,36 @@ impl UiApp {
     pub(crate) fn pop_changed(&mut self) {
         if let Some(id) = self.state.pop.as_ref().map(|p| p.worksheet) {
             self.refresh_sheet(id);
+            self.read_file_durations();
+        }
+    }
+
+    /// Reads what the dose rows give as infusion durations, for the subjects that `pop.fit` takes:
+    /// the ones the data checks accept and the person does not exclude.
+    fn read_file_durations(&mut self) {
+        let Some(page) = self.state.pop.as_ref() else {
+            return;
+        };
+        let excluded = page.excluded_subjects();
+        let durations = self
+            .engine
+            .project()
+            .worksheet(WorksheetId(page.worksheet))
+            .map(|ws| {
+                let ds = ws.dataset();
+                FileDurations::of(
+                    ws.analysis_subjects(&ds)
+                        .into_iter()
+                        .filter(|s| !excluded.contains(&s.as_str()))
+                        .filter_map(|s| {
+                            let data = ws.subject_data(&ds, Some(&s), Purpose::Fit).ok()?;
+                            Some((s, data.infusion_duration))
+                        }),
+                )
+            })
+            .unwrap_or_default();
+        if let Some(page) = self.state.pop.as_mut() {
+            page.file_durations = durations;
         }
     }
 
@@ -95,6 +126,7 @@ impl UiApp {
 
     /// Fits the population model of the page (`pop.fit`).
     pub(crate) fn run_pop_fit(&mut self) {
+        self.read_file_durations();
         let Some(mut page) = self.state.pop.take() else {
             return;
         };
@@ -153,6 +185,7 @@ impl UiApp {
         }
         self.refresh_sheet(page.worksheet);
         self.state.pop = Some(Box::new(page));
+        self.read_file_durations();
     }
 
     /// Runs a stored analysis again (`analysis.run`), timing a population fit like a run of its

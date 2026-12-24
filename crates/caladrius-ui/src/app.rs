@@ -3,6 +3,7 @@
 //! commands and then reads the new state back. Nothing here computes a number or reads a file.
 
 use caladrius_engine::Engine;
+use caladrius_engine::project::Purpose;
 use egui::{Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -551,8 +552,15 @@ impl UiApp {
             _ => {}
         }
         match NcaPage::from_view(&view) {
-            Some(page) => {
+            Some(mut page) => {
                 self.refresh_sheet(page.worksheet);
+                let file = self.dose_duration(page.worksheet, &page.subject, Purpose::Nca);
+                if view.pointer("/spec/route").is_some_and(|r| !r.is_null()) {
+                    // The route the analysis was run with stays, whatever the dose row says.
+                    page.file_duration = file;
+                } else {
+                    page.follow_file_duration(file);
+                }
                 self.state.nca = Some(page);
                 self.state.fit = None;
                 self.state.sim = None;
@@ -586,6 +594,7 @@ impl UiApp {
         let Some(mut page) = self.state.nca.take() else {
             return;
         };
+        page.follow_file_duration(self.dose_duration(page.worksheet, &page.subject, Purpose::Nca));
         match self.call("nca.run", page.params()) {
             Ok(view) => {
                 page.adopt(&view);

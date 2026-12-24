@@ -133,6 +133,15 @@ fn inline(list: &[super::SubjectInput]) -> Result<Vec<Raw>, PopError> {
                 ),
             ));
         }
+        if let Some(d) = s.duration.filter(|d| !(d.is_finite() && *d > 0.0)) {
+            return Err(invalid(
+                "subjects",
+                format!(
+                    "the duration of subject {} is {d}; give a finite duration greater than 0, or none for a bolus",
+                    s.id
+                ),
+            ));
+        }
         let finite =
             s.time.iter().all(|t| t.is_finite()) && s.y.iter().flatten().all(|y| y.is_finite());
         if !finite {

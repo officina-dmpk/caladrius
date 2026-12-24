@@ -169,14 +169,39 @@ fn setup(
                 line(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut page.duration)
-                            .hint_text("required")
+                            .hint_text(if page.file_durations.complete() {
+                                "auto"
+                            } else {
+                                "required"
+                            })
                             .desired_width(tokens.size.short_field_width),
                     );
                     let unit = modelpick::unit_of("time", cx.info);
                     if !unit.is_empty() {
                         ui.label(RichText::new(unit).color(muted));
                     }
-                    ui.label(RichText::new("held for every subject").color(muted));
+                    let file = &page.file_durations;
+                    let typed = !page.duration.trim().is_empty();
+                    if !typed && file.complete() {
+                        ui.label(
+                            RichText::new(format!(
+                                "empty: each subject's own, from its dose row ({})",
+                                file.text()
+                            ))
+                            .color(muted),
+                        );
+                    } else {
+                        ui.label(RichText::new("held for every subject").color(muted));
+                        if typed && file.given > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "replaces the durations of the dose rows ({})",
+                                    file.text()
+                                ))
+                                .color(c.warning.color()),
+                            );
+                        }
+                    }
                 });
                 ui.end_row();
             }

@@ -2156,3 +2156,203 @@ fn standard_errors_written_before_the_correlations_still_read() {
     assert!(read.omega_correlation.is_empty());
     assert_eq!(read.theta["cl"], Some(0.1));
 }
+
+/// Three subjects given 100 by infusion over 1, 2 and 4 (or `shared`), with observations around
+/// cl = 10, 12, 9 and v = 18, 23, 21.
+fn infusion_request(shared: Option<f64>, method: &str) -> PopRequest {
+    let times = [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0];
+    let subjects = [
+        ("1", 10.0, 18.0, 1.0),
+        ("2", 12.0, 23.0, 2.0),
+        ("3", 9.0, 21.0, 4.0),
+    ]
+    .into_iter()
+    .map(|(id, cl, v, own)| {
+        let dur = shared.unwrap_or(own);
+        let y: Vec<f64> = times
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                naive_infusion(100.0, cl, v, dur, *t) * if i % 2 == 0 { 1.05 } else { 0.95 }
+            })
+            .collect();
+        SubjectInput {
+            dose: 100.0,
+            duration: Some(dur),
+            ..subject(id, &times, &y)
+        }
+    })
+    .collect();
+    PopRequest {
+        model: Some("pk1.iv_infusion".to_string()),
+        initial: [("cl".to_string(), 10.0), ("v".to_string(), 20.0)].into(),
+        random_effects: Some(vec!["cl".to_string(), "v".to_string()]),
+        omega: Some(vec![vec![0.04, 0.0], vec![0.0, 0.04]]),
+        error_model: Some("additive".to_string()),
+        error_init: Some(vec![0.2]),
+        options: PopOptions {
+            evaluate_only: true,
+            method: Some(method.to_string()),
+            ..PopOptions::default()
+        },
+        subjects: Some(subjects),
+        ..PopRequest::default()
+    }
+}
+
+/// The one-compartment infusion as the convolution integral of the input, by Simpson's rule:
+/// nothing in common with the closed form of the engine.
+fn naive_infusion(dose: f64, cl: f64, v: f64, dur: f64, t: f64) -> f64 {
+    let end = t.min(dur);
+    let n = 2000;
+    let h = end / f64::from(n);
+    let f = |s: f64| dose / dur / v * caladrius_math::exp(-(cl / v) * (t - s));
+    let inner: f64 = (1..n)
+        .map(|i| f(h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    h / 3.0 * (f(0.0) + inner + f(end))
+}
+
+#[test]
+fn subjects_with_their_own_infusion_durations_have_the_fo_objective_of_a_naive_computation() {
+    let request = infusion_request(None, "fo");
+    let answer = run(&request).unwrap();
+    let mut total = 0.0;
+    for s in request.subjects.as_ref().unwrap() {
+        let dur = s.duration.unwrap();
+        let at = |cl: f64, v: f64, t: f64| naive_infusion(100.0, cl, v, dur, t);
+        let h = 1e-4;
+        // V = G Omega G' + a2 I, eliminated without pivoting; the derivatives are differences in eta.
+        let rows: Vec<[f64; 3]> = s
+            .time
+            .iter()
+            .zip(&s.y)
+            .map(|(&t, y)| {
+                let up = caladrius_math::exp(h);
+                [
+                    (at(10.0 * up, 20.0, t) - at(10.0 / up, 20.0, t)) / (2.0 * h),
+                    (at(10.0, 20.0 * up, t) - at(10.0, 20.0 / up, t)) / (2.0 * h),
+                    y.unwrap() - at(10.0, 20.0, t),
+                ]
+            })
+            .collect();
+        let n = rows.len();
+        let mut m: Vec<Vec<f64>> = (0..n)
+            .map(|i| {
+                let mut row: Vec<f64> = (0..n)
+                    .map(|j| {
+                        0.04 * (rows[i][0] * rows[j][0] + rows[i][1] * rows[j][1])
+                            + if i == j { 0.04 } else { 0.0 }
+                    })
+                    .collect();
+                row.push(rows[i][2]);
+                row
+            })
+            .collect();
+        for k in 0..n {
+            let pivot = m[k].clone();
+            total += caladrius_math::log(2.0 * std::f64::consts::PI * pivot[k])
+                + pivot[n] * pivot[n] / pivot[k];
+            for row in m.iter_mut().skip(k + 1) {
+                let factor = row[k] / pivot[k];
+                for (x, p) in row.iter_mut().zip(&pivot) {
+                    *x -= factor * p;
+                }
+            }
+        }
+    }
+    let ofv = answer.ofv;
+    assert!((ofv - total).abs() < 1e-6, "{ofv} against {total}");
+}
+
+/// The values printed by `oracle/scripts/pop_infusion_durations.R`, which writes the linearised
+/// objective from its definition and minimises it with `optim`.
+#[test]
+fn the_foce_i_fit_with_own_durations_is_that_of_an_independent_program() {
+    let start = run(&infusion_request(None, "foce_i")).unwrap();
+    assert!((start.ofv + 11.20805486503).abs() < 1e-7, "{}", start.ofv);
+    let mut request = infusion_request(None, "foce_i");
+    request.options.evaluate_only = false;
+    let fit = run(&request).unwrap();
+    assert!((fit.ofv + 25.91319301455).abs() < 1e-7, "{}", fit.ofv);
+    let e = fit.estimate.unwrap();
+    for (name, got, want) in [
+        ("cl", e.theta["cl"], 10.24893894421),
+        ("v", e.theta["v"], 20.35179095587),
+        ("a", e.xi["a"], 0.09658277080),
+        ("var cl", e.omega_diagonal["cl"], 0.01265549190),
+        ("var v", e.omega_diagonal["v"], 0.00636387891),
+    ] {
+        assert!(
+            (got / want - 1.0).abs() < 1e-4,
+            "{name}: {got} against {want}"
+        );
+    }
+}
+
+#[test]
+fn a_duration_carried_by_every_subject_is_the_same_fit_as_the_typical_value() {
+    for (method, evaluate_only) in [("fo", true), ("foce_i", true), ("foce_i", false)] {
+        let mut own = infusion_request(Some(2.0), method);
+        own.options.evaluate_only = evaluate_only;
+        let mut typical = own.clone();
+        typical.fixed.insert("dur".to_string(), 2.0);
+        for s in typical.subjects.as_mut().unwrap() {
+            s.duration = None;
+        }
+        let (own, typical) = (run(&own).unwrap(), run(&typical).unwrap());
+        assert_eq!(own.ofv.to_bits(), typical.ofv.to_bits());
+        let (own, mut typical) = (own.estimate, typical.estimate);
+        // The answer lists the typical `dur`; nothing else differs.
+        if let Some(e) = typical.as_mut() {
+            assert_eq!(e.theta.remove("dur"), Some(2.0));
+        }
+        assert_eq!(own, typical);
+    }
+}
+
+#[test]
+fn a_two_stage_start_and_a_fit_run_with_the_durations_of_the_subjects() {
+    let mut request = infusion_request(None, "foce_i");
+    request.options.evaluate_only = false;
+    request.initial.clear();
+    request.omega = None;
+    request.error_init = None;
+    let theta = run(&request).unwrap().estimate.unwrap().theta;
+    // The data were made around the geometric means of 10, 12, 9 and of 18, 23, 21.
+    assert!((theta["cl"] / 10.26 - 1.0).abs() < 0.05, "{:?}", theta);
+    assert!((theta["v"] / 20.56 - 1.0).abs() < 0.05, "{:?}", theta);
+}
+
+#[test]
+fn a_duration_that_is_missing_or_not_positive_is_refused() {
+    let mut request = infusion_request(None, "fo");
+    request.subjects.as_mut().unwrap()[2].duration = None;
+    let error = run(&request).unwrap_err();
+    assert!(
+        error.message.contains("needs the parameter `dur`"),
+        "{}",
+        error.message
+    );
+    request.options.exclude_subjects = vec!["3".to_string()];
+    assert!(run(&request).is_ok());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut request = infusion_request(None, "fo");
+        request.subjects.as_mut().unwrap()[1].duration = Some(bad);
+        let error = run(&request).unwrap_err();
+        assert!(
+            error.message.contains("the duration of subject 2"),
+            "{}",
+            error.message
+        );
+    }
+    // A zero-order absorption keeps its duration as a parameter.
+    let mut request = infusion_request(None, "fo");
+    request.model = Some("pk1.oral_0".to_string());
+    assert!(
+        run(&request)
+            .unwrap_err()
+            .message
+            .contains("needs the parameter `dur`")
+    );
+}

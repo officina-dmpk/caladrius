@@ -3,6 +3,7 @@
 //! (`fit.initial_estimates`, `model.simulate`, `fit.evaluate`, `fit.run`); nothing is computed here.
 //! The live calls are quiet: a refused value shows its sentence on the page, not in the status bar.
 
+use caladrius_engine::project::{Purpose, WorksheetId};
 use serde_json::Value;
 
 use crate::app::{Notice, NoticeKind, Selection, UiApp};
@@ -28,6 +29,25 @@ impl UiApp {
                 .or_else(|| self.state.plot.as_ref().and_then(|p| p.worksheet())),
             _ => None,
         }
+    }
+
+    /// The infusion duration that the dose row of a subject gives (DAT-USE-01, DAT-USE-02): the
+    /// project's own reading of the worksheet. `None` when the row is not an infusion, or when the
+    /// subject cannot be read (the command then says why).
+    pub(crate) fn dose_duration(
+        &self,
+        worksheet: u64,
+        subject: &str,
+        purpose: Purpose,
+    ) -> Option<f64> {
+        let ws = self
+            .engine
+            .project()
+            .worksheet(WorksheetId(worksheet))
+            .ok()?;
+        ws.subject_data(&ws.dataset(), Some(subject), purpose)
+            .ok()?
+            .infusion_duration
     }
 
     /// A command that is asked at every change: its refusal is a sentence for the page.
@@ -89,6 +109,13 @@ impl UiApp {
         };
         self.refresh_sheet(page.worksheet);
         page.preview.dose = page.view.as_ref().and_then(|v| v.dose);
+        let file = self.dose_duration(page.worksheet, &page.subject, Purpose::Fit);
+        if view.pointer("/spec/options/fixed/dur").is_some() {
+            // The duration the fit was run with stays, whatever the dose row says.
+            page.file_duration = file.filter(|_| page.input == crate::modelinfo::Input::Infusion);
+        } else {
+            page.follow_file_duration(file);
+        }
         if page.initial.is_empty() {
             let from_trace = page.ok().and_then(|ok| {
                 let row = ok.trace.first()?;
@@ -118,6 +145,14 @@ impl UiApp {
     /// The page changed: generate the starting values again when asked, then redraw the live curve.
     pub(crate) fn fit_changed(&mut self, regenerate: bool) {
         if regenerate {
+            let file = self
+                .state
+                .fit
+                .as_ref()
+                .and_then(|p| self.dose_duration(p.worksheet, &p.subject, Purpose::Fit));
+            if let Some(page) = self.state.fit.as_mut() {
+                page.follow_file_duration(file);
+            }
             // The engine generates starting values for one compartment only (specs/fit.md OF-08);
             // for two, the page asks the person for every one and offers placeholders to edit.
             let automatic = self.state.fit.as_ref().map(FitPage::automatic_estimates);

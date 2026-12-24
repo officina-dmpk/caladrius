@@ -96,6 +96,21 @@ pub fn central(
                 if unit_field(ui, &mut page.duration, 1.0e-4..=1.0e6, time) {
                     regenerate = true;
                 }
+                match page.file_duration {
+                    Some(file) if file == page.duration => {
+                        ui.label(RichText::new("from the dose row").color(c.text_muted.color()));
+                    }
+                    Some(file) => {
+                        ui.label(
+                            RichText::new(format!(
+                                "replaces the {} of the dose row",
+                                fmt::exact(file)
+                            ))
+                            .color(c.warning.color()),
+                        );
+                    }
+                    None => {}
+                }
             });
         }
         ui.add_space(tokens.spacing.small);

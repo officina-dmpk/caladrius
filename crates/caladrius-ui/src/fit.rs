@@ -97,6 +97,9 @@ pub struct FitPage {
     pub set: ParameterSet,
     /// The fixed duration of an infusion or a zero-order input.
     pub duration: f64,
+    /// The infusion duration that the subject's dose row gives, when the model is an infusion.
+    #[serde(default)]
+    pub file_duration: Option<f64>,
     pub dose_override: Option<f64>,
     /// The weighting id.
     pub weighting: String,
@@ -129,6 +132,7 @@ impl FitPage {
             lag: false,
             set: ParameterSet::default(),
             duration: defaults::DURATION,
+            file_duration: None,
             dose_override: None,
             weighting: "uniform".to_owned(),
             initial: BTreeMap::new(),
@@ -179,6 +183,7 @@ impl FitPage {
             lag: model.lag,
             set: ParameterSet::of(initial.keys().map(String::as_str)),
             duration,
+            file_duration: None,
             dose_override: spec.get("dose").and_then(Value::as_f64),
             weighting: spec
                 .get("weighting")
@@ -256,6 +261,17 @@ impl FitPage {
     /// The person accepts the values shown.
     pub fn accept_placeholders(&mut self) {
         self.pending.clear();
+    }
+
+    /// Takes the infusion duration that the dose row of the subject gives. The field follows it as
+    /// long as the person has not typed another value.
+    pub fn follow_file_duration(&mut self, file: Option<f64>) {
+        let offered = |file: Option<f64>| file.unwrap_or(defaults::DURATION);
+        let file = file.filter(|_| self.input == Input::Infusion);
+        if self.duration == offered(self.file_duration) {
+            self.duration = offered(file);
+        }
+        self.file_duration = file;
     }
 
     /// The parameters held at a value (the duration of the input).

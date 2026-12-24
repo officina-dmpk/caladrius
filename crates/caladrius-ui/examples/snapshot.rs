@@ -889,6 +889,51 @@ fn pop_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
         }
         app
     });
+    // The dose rows give the durations: 1 for the odd subjects, 2 for the even ones.
+    let infusions = || {
+        let mut csv = String::new();
+        for (i, line) in theoph_demo_csv().lines().enumerate() {
+            let fields: Vec<&str> = line.split(',').collect();
+            let id: u32 = fields
+                .first()
+                .and_then(|f| f.trim().parse().ok())
+                .unwrap_or(0);
+            let duration = match fields.get(4).map(|f| f.trim()) {
+                _ if i == 0 => "DUR",
+                Some("1") if id % 2 == 1 => "1",
+                Some("1") => "2",
+                _ => "",
+            };
+            csv.push_str(&format!("{line},{duration}\n"));
+        }
+        let mut app = UiApp::new();
+        app.load_csv("infusions.csv", csv.as_bytes());
+        app.perform(vec![Action::ImportConfirm]);
+        app
+    };
+    add("77-pop-setup-own-durations-light", &|| {
+        let mut app = infusions();
+        app.perform(vec![Action::NewPopFit]);
+        if let Some(page) = app.state.pop.as_mut() {
+            page.set_model("pk1.iv_infusion");
+        }
+        app
+    });
+    add("78-fit-duration-of-the-dose-row-light", &|| {
+        let mut app = infusions();
+        app.perform(vec![Action::NewFit]);
+        if let Some(page) = app.state.fit.as_mut() {
+            page.input = Input::Infusion;
+            page.subject = "2".to_owned();
+        }
+        app.perform(vec![Action::FitChanged { regenerate: true }]);
+        app
+    });
+    add("79-nca-duration-of-the-dose-row-light", &|| {
+        let mut app = infusions();
+        app.perform(vec![Action::NewAnalysis]);
+        app
+    });
     scenes
 }
 
