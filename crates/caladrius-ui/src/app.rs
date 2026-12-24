@@ -3,6 +3,7 @@
 //! commands and then reads the new state back. Nothing here computes a number or reads a file.
 
 use caladrius_engine::Engine;
+use caladrius_engine::project::Purpose;
 use egui::{Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -551,8 +552,10 @@ impl UiApp {
             _ => {}
         }
         match NcaPage::from_view(&view) {
-            Some(page) => {
+            Some(mut page) => {
                 self.refresh_sheet(page.worksheet);
+                let file = self.dose_duration(page.worksheet, &page.subject, Purpose::Nca);
+                page.follow_file_duration(file);
                 self.state.nca = Some(page);
                 self.state.fit = None;
                 self.state.sim = None;
@@ -586,6 +589,7 @@ impl UiApp {
         let Some(mut page) = self.state.nca.take() else {
             return;
         };
+        page.follow_file_duration(self.dose_duration(page.worksheet, &page.subject, Purpose::Nca));
         match self.call("nca.run", page.params()) {
             Ok(view) => {
                 page.adopt(&view);
@@ -679,6 +683,7 @@ impl UiApp {
                     }
                     self.refresh_overview();
                     self.refresh_sheet(worksheet);
+                    self.follow_dose_rows();
                     if self
                         .state
                         .fit
@@ -704,6 +709,15 @@ impl UiApp {
                     let _ = self.call("data.set_column", params);
                     self.refresh_overview();
                     self.refresh_sheet(worksheet);
+                    self.follow_dose_rows();
+                    if self
+                        .state
+                        .fit
+                        .as_ref()
+                        .is_some_and(|p| p.worksheet == worksheet)
+                    {
+                        self.fit_preview();
+                    }
                 }
                 Action::ImportReload => {
                     if let Some(mut p) = self.pending.take() {

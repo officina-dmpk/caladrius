@@ -826,6 +826,15 @@ fn fit_evaluate(engine: &mut Engine, params: Value) -> Result<Value, CommandErro
     let mut options = p.options;
     options.max_iterations = 1;
     options.n_curve = 0;
+    // The duration of the dose row, as `fit.run` takes it; the notes are those of the fit.
+    run::file_duration(
+        p.model,
+        data.duration,
+        &data.subject,
+        &mut options.fixed,
+        &p.initial,
+        &mut Vec::new(),
+    );
     let input = caladrius_fit::FitInput {
         model: p.model,
         dose: data.dose,
@@ -860,7 +869,7 @@ fn fit_evaluate(engine: &mut Engine, params: Value) -> Result<Value, CommandErro
 pub(crate) const FIT_EVALUATE: CommandDef = CommandDef {
     id: "fit.evaluate",
     title: "Objective at the starting values",
-    description: "The weighted sum of squares of one subject's observations for the given starting values (or the generated ones when none are given), as the first row of a fit's trace. Reads only: nothing is stored. A page uses it to show how far the starting curve is from the data while the person edits the estimates.",
+    description: "The weighted sum of squares of one subject's observations for the given starting values (or the generated ones when none are given), as the first row of a fit's trace. An infusion takes its duration from the dose row unless `dur` is given, as in `fit.run`. Reads only: nothing is stored. A page uses it to show how far the starting curve is from the data while the person edits the estimates.",
     mutates: false,
     params: || {
         root(

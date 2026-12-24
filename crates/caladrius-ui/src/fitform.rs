@@ -94,7 +94,27 @@ pub fn central(
                 ui.label("Duration of the input (fixed, not fitted)");
                 let time = info.unit_of("time").unwrap_or("");
                 if unit_field(ui, &mut page.duration, 1.0e-4..=1.0e6, time) {
+                    page.duration_typed = true;
                     regenerate = true;
+                }
+                match page.file_duration {
+                    Some(_) if page.duration_from_file() => {
+                        ui.label(RichText::new("from the dose row").color(c.text_muted.color()));
+                    }
+                    Some(file) => {
+                        ui.label(
+                            RichText::new(format!(
+                                "replaces the {} of the dose row",
+                                fmt::exact(file)
+                            ))
+                            .color(c.warning.color()),
+                        );
+                        if ui.small_button("Use the dose row").clicked() {
+                            page.use_file_duration();
+                            regenerate = true;
+                        }
+                    }
+                    None => {}
                 }
             });
         }

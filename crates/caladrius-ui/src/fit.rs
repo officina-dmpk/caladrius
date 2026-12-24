@@ -97,6 +97,12 @@ pub struct FitPage {
     pub set: ParameterSet,
     /// The fixed duration of an infusion or a zero-order input.
     pub duration: f64,
+    /// The infusion duration that the subject's dose row gives, when the model is an infusion.
+    #[serde(default)]
+    pub file_duration: Option<f64>,
+    /// The person typed the duration, or the stored fit held it: the dose row does not change it.
+    #[serde(default)]
+    pub duration_typed: bool,
     pub dose_override: Option<f64>,
     /// The weighting id.
     pub weighting: String,
@@ -129,6 +135,8 @@ impl FitPage {
             lag: false,
             set: ParameterSet::default(),
             duration: defaults::DURATION,
+            file_duration: None,
+            duration_typed: false,
             dose_override: None,
             weighting: "uniform".to_owned(),
             initial: BTreeMap::new(),
@@ -150,10 +158,7 @@ impl FitPage {
             .and_then(Value::as_str)
             .and_then(modelinfo::by_id)?;
         let mut options = spec.get("options").cloned().unwrap_or(Value::Null);
-        let duration = options
-            .pointer("/fixed/dur")
-            .and_then(Value::as_f64)
-            .unwrap_or(defaults::DURATION);
+        let duration = options.pointer("/fixed/dur").and_then(Value::as_f64);
         if let Some(fixed) = options.get_mut("fixed").and_then(Value::as_object_mut) {
             fixed.remove("dur");
         }
@@ -178,7 +183,9 @@ impl FitPage {
             input: model.input,
             lag: model.lag,
             set: ParameterSet::of(initial.keys().map(String::as_str)),
-            duration,
+            duration: duration.unwrap_or(defaults::DURATION),
+            file_duration: None,
+            duration_typed: duration.is_some(),
             dose_override: spec.get("dose").and_then(Value::as_f64),
             weighting: spec
                 .get("weighting")
@@ -256,6 +263,33 @@ impl FitPage {
     /// The person accepts the values shown.
     pub fn accept_placeholders(&mut self) {
         self.pending.clear();
+    }
+
+    /// Takes the infusion duration that the dose row of the subject gives: the field shows it unless
+    /// the person has typed one.
+    pub fn follow_file_duration(&mut self, file: Option<f64>) {
+        self.file_duration = file.filter(|_| self.input == Input::Infusion);
+        if !self.duration_typed {
+            self.duration = self.file_duration.unwrap_or(defaults::DURATION);
+        }
+    }
+
+    /// The person types a duration: it stays, for another subject too, until they go back to the
+    /// dose row.
+    pub fn type_duration(&mut self, duration: f64) {
+        self.duration = duration;
+        self.duration_typed = true;
+    }
+
+    /// The person goes back to the duration of the dose row.
+    pub fn use_file_duration(&mut self) {
+        self.duration_typed = false;
+        self.follow_file_duration(self.file_duration);
+    }
+
+    /// Whether the duration is the one of the dose row, which the engine then reads itself.
+    pub fn duration_from_file(&self) -> bool {
+        !self.duration_typed && self.file_duration.is_some()
     }
 
     /// The parameters held at a value (the duration of the input).
@@ -397,7 +431,8 @@ impl FitPage {
         }
     }
 
-    /// The options for a command: what the person set, plus the fixed duration.
+    /// The options for a command: what the person set, plus the fixed duration. The duration of the
+    /// dose row is not sent: the engine reads it again at every run.
     fn command_options(&self) -> Value {
         let mut options = if self.options.is_object() {
             self.options.clone()
@@ -405,7 +440,7 @@ impl FitPage {
             json!({})
         };
         let fixed = self.fixed();
-        if !fixed.is_empty() {
+        if !fixed.is_empty() && !self.duration_from_file() {
             let mut merged = options
                 .get("fixed")
                 .and_then(Value::as_object)

@@ -133,6 +133,15 @@ fn inline(list: &[super::SubjectInput]) -> Result<Vec<Raw>, PopError> {
                 ),
             ));
         }
+        if let Some(d) = s.duration.filter(|d| !(d.is_finite() && *d > 0.0)) {
+            return Err(invalid(
+                "subjects",
+                format!(
+                    "the duration of subject {} is {d}; give a finite duration greater than 0, or none for a bolus",
+                    s.id
+                ),
+            ));
+        }
         let finite =
             s.time.iter().all(|t| t.is_finite()) && s.y.iter().flatten().all(|y| y.is_finite());
         if !finite {
@@ -287,6 +296,17 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
             let duration = cell(&fields, dur_col)
                 .map(|d| number(d, line_no, "DUR"))
                 .transpose()?;
+            if let Some(d) = duration.filter(|d| *d < 0.0) {
+                return Err(invalid(
+                    "dataset_file",
+                    format!(
+                        "line {line_no} of the table: the duration `DUR` of subject {} is {d}; give one greater than 0, or 0 for a bolus",
+                        subject.id
+                    ),
+                ));
+            }
+            // 0 is a bolus, as an empty cell: the subject carries no duration.
+            let duration = duration.filter(|d| *d > 0.0);
             subject.doses.push((time, amount, duration));
             subject.rows.push((data_row, time, false));
         } else {

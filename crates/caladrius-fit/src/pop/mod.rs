@@ -857,12 +857,45 @@ fn check_given(
     Ok(())
 }
 
+/// The duration of the first subject, when the model is an intravenous infusion without a typical
+/// `dur` and every subject of the fit carries its own duration (POP-API-01 item 11).
+fn own_duration(
+    request: &PopRequest,
+    structure: &Structure,
+    theta: &BTreeMap<String, f64>,
+) -> Result<Option<f64>, PopError> {
+    let infusion = matches!(
+        structure,
+        Structure::Catalogue(ModelId::IvInfusion | ModelId::Pk2IvInfusion)
+    );
+    if !infusion || theta.contains_key("dur") {
+        return Ok(None);
+    }
+    let subjects = data::subjects(request)?;
+    let without = |s: &&data::Subject| !s.duration.is_some_and(|d| d > 0.0);
+    match subjects.iter().find(without) {
+        None => {}
+        Some(_) if subjects.iter().all(|s| without(&s)) => return Ok(None),
+        Some(s) => {
+            return Err(invalid(
+                "dur",
+                format!(
+                    "subject {} gives no infusion duration and others do; give one for every subject, or none and the parameter `dur`",
+                    s.id
+                ),
+            ));
+        }
+    }
+    Ok(subjects.first().and_then(|s| s.duration))
+}
+
 /// The checks of the typical values against the model.
 fn check_theta(
     request: &PopRequest,
     theta: &BTreeMap<String, f64>,
     structure: &Structure,
     random_effects: &[String],
+    own_duration: Option<f64>,
 ) -> Result<(), PopError> {
     match structure {
         Structure::IdentityLinear { z_powers } => {
@@ -895,8 +928,13 @@ fn check_theta(
                 }
             }
             check_given(request, theta, *model)?;
-            // The names and the parameter set, checked by the model itself.
-            if let Err(e) = model.predict(1.0, theta, &[0.0]) {
+            // The names and the parameter set, checked by the model itself; a duration that every
+            // subject carries stands for the typical value.
+            let mut complete = theta.clone();
+            if let Some(d) = own_duration {
+                complete.insert("dur".to_string(), d);
+            }
+            if let Err(e) = model.predict(1.0, &complete, &[0.0]) {
                 return Err(invalid("initial", format!("{e}")));
             }
         }
@@ -1317,13 +1355,17 @@ impl Setup {
             Structure::Catalogue(model) => missing_theta(*model, &theta, &random_effects, fit),
             Structure::IdentityLinear { .. } => Vec::new(),
         };
+        let own_duration = own_duration(request, &structure, &theta)?;
         // Without a two-stage start the checks keep the order of the evaluation (T-153).
         if missing.is_empty() {
-            check_theta(request, &theta, &structure, &random_effects)?;
+            check_theta(request, &theta, &structure, &random_effects, own_duration)?;
         } else if let Structure::Catalogue(model) = &structure {
             // What the request gives is checked before the individual fits use it.
             check_given(request, &theta, *model)?;
-            if model.input_parameters().contains(&"dur") && !theta.contains_key("dur") {
+            if model.input_parameters().contains(&"dur")
+                && !theta.contains_key("dur")
+                && own_duration.is_none()
+            {
                 return Err(invalid(
                     "initial",
                     format!(
@@ -1425,7 +1467,7 @@ impl Setup {
             }
         }
         if !missing.is_empty() {
-            check_theta(request, &theta, &structure, &random_effects)?;
+            check_theta(request, &theta, &structure, &random_effects, own_duration)?;
         }
         let l = match (factor0, &two_stage) {
             (Some(l), _) => l,
