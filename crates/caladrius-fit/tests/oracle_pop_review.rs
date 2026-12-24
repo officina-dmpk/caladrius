@@ -464,7 +464,7 @@ fn a_far_start_is_never_converged_above_the_optimum() {
         }
     }
     p.finish("far starts");
-    assert!(converged >= 80, "{converged} of 160 converged");
+    assert!(converged >= 115, "{converged} of 160 converged");
 }
 
 /// A fit that overshot to a variance of 0 is taken back up (POP-EST-03): from starting standard deviations 100 to
@@ -489,6 +489,97 @@ fn a_fit_that_overshot_to_a_variance_of_0_comes_back_to_the_optimum() {
         }
     }
     p.finish("back from a variance of 0");
+}
+
+/// In a block, a variance that overshot to 0 leaves the entries of L under it with any sign: raised with the wrong
+/// one the fit looks no better, and it was called `converged` tens of units above the optimum. The effects in the
+/// order (slope, intercept) for the exact case, and three effects with the optimum of an independent program.
+#[test]
+fn a_block_that_overshot_with_the_wrong_sign_is_not_converged_above_the_optimum() {
+    let mut p = Problems::new();
+    let mut converged = 0;
+    let mut check = |what: String, request: &Value, ofv: f64| {
+        let answer = fit_ok(request, &what);
+        let excess = answer["ofv"].as_f64().unwrap() - ofv;
+        if answer["status"] == "converged" {
+            converged += 1;
+            if excess > AbsoluteTolerance::POP_OFV.abs {
+                p.say(format!("{what}: OFV {excess:.3e} above the optimum"));
+            }
+        }
+        // A step that takes a variance back up has no nu, and every row lowers the OFV.
+        let trace = answer["trace"].as_array().unwrap();
+        for pair in trace.windows(2) {
+            let (a, b) = (
+                pair[0]["ofv"].as_f64().unwrap(),
+                pair[1]["ofv"].as_f64().unwrap(),
+            );
+            assert!(b < a, "{what}: the OFV goes from {a} to {b}");
+        }
+    };
+    let case = fit_case("fit_q2_block");
+    let optimum = f(&case.expected.ofv_full);
+    for which in [&[0][..], &[1], &[0, 1]] {
+        for step in 0..12 {
+            let by = caladrius_math::pow(10.0, 1.0 + 0.25 * f64::from(step));
+            let mut request = from_sd(&case, which, by);
+            let omega = request["omega"].clone();
+            request["omega"] = json!([[omega[1][1], omega[1][0]], [omega[0][1], omega[0][0]]]);
+            let effects = request["random_effects"].clone();
+            request["random_effects"] = json!([effects[1], effects[0]]);
+            request["model_options"] = json!({ "z_powers": [1, 0] });
+            check(
+                format!("fit_q2_block reversed {which:?} x {by:.0}"),
+                &request,
+                optimum,
+            );
+        }
+    }
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../oracle/expected/pop/rank_deficient_block.json"
+    ))
+    .unwrap();
+    let optimum = oracle["rank_one"]["ofv"].as_f64().unwrap();
+    for order in [[0usize, 1, 2], [2, 1, 0]] {
+        for step in 0..9 {
+            let by = caladrius_math::pow(10.0, 0.5 * f64::from(step));
+            let variance = |k: usize| [4.0, 0.04, 0.0004][k] * by * by;
+            let omega: Vec<Vec<f64>> = (0..3)
+                .map(|i| {
+                    (0..3)
+                        .map(|j| if i == j { variance(order[i]) } else { 0.0 })
+                        .collect()
+                })
+                .collect();
+            let request = rank_deficient_request(&oracle, "rank_one", &order, &omega);
+            check(format!("rank one {order:?} x {by:.0}"), &request, optimum);
+        }
+    }
+    p.finish("block, wrong sign");
+    assert!(converged >= 20, "{converged} of 54 converged");
+}
+
+/// The fit of a data set of `rank_deficient_block.json` with the random effects in `order`.
+fn rank_deficient_request(
+    oracle: &Value,
+    name: &str,
+    order: &[usize],
+    omega: &[Vec<f64>],
+) -> Value {
+    let subjects: Vec<Value> = oracle[name]["y"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, y)| json!({ "id": format!("S{i}"), "dose": 1.0, "time": oracle["time"], "y": y }))
+        .collect();
+    json!({
+        "model": "identity_linear", "initial": { "theta1": 10.0, "theta2": -0.8 },
+        "random_effects": order.iter().map(|k| format!("t{k}")).collect::<Vec<_>>(),
+        "omega": omega, "omega_shape": "block", "error_model": "additive", "error_init": [1.0],
+        "options": { "method": "foce_i", "ofv_convention": "full" },
+        "model_options": { "z_powers": order }, "subjects": subjects,
+    })
 }
 
 /// A variance under the ratio of its start is not at 0 when the start was far too large: it keeps its exact
@@ -565,23 +656,7 @@ fn a_block_that_lost_several_ranks_has_the_same_standard_errors_in_every_order()
                         .collect()
                 })
                 .collect();
-            let subjects: Vec<Value> = reference["y"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .enumerate()
-                .map(|(i, y)| json!({ "id": format!("S{i}"), "dose": 1.0, "time": oracle["time"], "y": y }))
-                .collect();
-            let answer = fit_ok(
-                &json!({
-                    "model": "identity_linear", "initial": { "theta1": 10.0, "theta2": -0.8 },
-                    "random_effects": order.iter().map(|k| format!("t{k}")).collect::<Vec<_>>(),
-                    "omega": omega, "omega_shape": "block", "error_model": "additive", "error_init": [1.0],
-                    "options": { "method": "foce_i", "ofv_convention": "full" },
-                    "model_options": { "z_powers": order }, "subjects": subjects,
-                }),
-                name,
-            );
+            let answer = fit_ok(&rank_deficient_request(&oracle, name, order, &omega), name);
             let what = format!("{name} {order:?}");
             let block = &answer["covariance"];
             let lost = if name == "zero" { q } else { q - 1 };
