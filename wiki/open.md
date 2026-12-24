@@ -11,8 +11,10 @@ What was still open when the board was removed (December 2026), carried over fro
 
 ## Population fit
 
-- A random effect whose variance collapses to 0: the curvature of its logarithm is rounding noise, so the sign of the last pivot of R can still decide between `converged` with `omega_collapse` and `singular`. A model that cannot be identified for another reason is now always `singular` (POP-EST-03).
-- From the review of the estimation (Q-029, T-154, T-188): no rule for the `s` covariance when a variance collapses; the two-stage start drops most subjects with a combined error; some code comments contradict the spec.
+- An additive error whose variance is near or under 1e-6 in the unit of the data: the step of its differences has a floor of that size (`XI_STEP_FLOOR`), and the fit is `converged` 1.5e-5 to 6e-4 above the best OFV (measured on exact cases with the data in units 1e3 and 1e5 times larger). Another unit avoids it.
+- A start of Ω far below the generating value can end `inner_failed` (block Ω of `fit_q2_block_boundary`, seen with a starting variance 3e-3 and 3e-2 times it; 58 of 240 variants of start and unit in all). None of the 32 block variants of the test does (0.3 to 1000 times it, data multiplied by 0.37 to 12.7).
+- Influence (`pop.influence`) still keeps a collapsed variance in its one-step matrices; the covariance of the fit holds it (POP-COV-03).
+- From the review of the estimation (Q-029, T-154, T-188): the two-stage start drops most subjects with a combined error; some code comments contradict the spec.
 - The NCA page follows an infusion of the dose row, but not a route column: without an infusion it sends the route it shows.
 - An individual fit stored with an estimated duration (`initial.dur`, from the CLI or the MCP server) is run with a held one when it is run again from its page.
 

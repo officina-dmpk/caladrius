@@ -863,6 +863,7 @@ pub(crate) fn pop_fit_result(extra: Vec<(&str, Value)>, extra_required: &[&str])
                         json!({ "type": "object", "additionalProperties": nullable(number()) }),
                     ),
                     ("flags", array_of(string())),
+                    ("collapsed", array_of(string())),
                 ],
                 &["printed", "labels", "flags"],
             ),

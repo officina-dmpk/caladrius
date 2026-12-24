@@ -770,6 +770,34 @@ pub struct Summary {
     pub notes: Vec<String>,
 }
 
+/// What a collapsed variance means, in a sentence (`covariance.collapsed`, POP-COV-03).
+fn collapse_notes(answer: &Value) -> Vec<String> {
+    let block = answer.get("covariance");
+    let list = |key: &str| -> Vec<&str> {
+        block
+            .and_then(|b| b.get(key))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let singular = list("flags").contains(&"omega_singular");
+    list("collapsed")
+        .into_iter()
+        .map(|name| {
+            let name = modelinfo::parameter_label(name, false);
+            if singular {
+                format!(
+                    "The random effect on {name} varies only together with the others (Ω is singular): the data do not separate them. A correlation held at ±1 has no standard error; try a diagonal Ω or one random effect fewer."
+                )
+            } else {
+                format!(
+                    "The variance of the random effect on {name} fell to 0: the data show no difference between subjects for it. It is held there and has no standard error; try the model without this random effect."
+                )
+            }
+        })
+        .collect()
+}
+
 /// The keys of `estimate` that are not typical values.
 const NOT_TYPICAL: [&str; 5] = [
     "omega_diagonal",
@@ -880,7 +908,7 @@ pub fn summary(answer: &Value, order: &[&str]) -> Summary {
                 .collect()
         })
         .unwrap_or_default();
-    let notes = answer
+    let notes: Vec<String> = answer
         .get("notes")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(fmt::plain).collect())
@@ -900,7 +928,7 @@ pub fn summary(answer: &Value, order: &[&str]) -> Summary {
         aic: number(answer.get("aic")),
         bic: number(answer.get("bic")),
         refused,
-        notes,
+        notes: [collapse_notes(answer), notes].concat(),
     }
 }
 
@@ -1646,6 +1674,24 @@ mod tests {
         let mut page = PopPage::from_view(&stored_view()).unwrap();
         page.set_model("pk1.oral_1");
         assert!(page.params().unwrap().get("omega").is_some());
+    }
+
+    #[test]
+    fn a_collapsed_variance_is_said_in_a_sentence() {
+        let answer = |flag: &str| {
+            json!({ "notes": ["kept"],
+                "covariance": { "flags": [flag], "collapsed": ["v"] } })
+        };
+        let notes = collapse_notes(&answer("omega_collapse"));
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].contains("random effect on V fell to 0"),
+            "{notes:?}"
+        );
+        let notes = collapse_notes(&answer("omega_singular"));
+        assert!(notes[0].contains("Ω is singular"), "{notes:?}");
+        assert!(collapse_notes(&json!({ "covariance": { "flags": [] } })).is_empty());
+        assert_eq!(summary(&answer("omega_collapse"), &[]).notes.len(), 2);
     }
 
     #[test]

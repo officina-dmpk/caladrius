@@ -1,8 +1,8 @@
 //! The covariance of the estimates (POP-COV-01 to POP-COV-04) and the flags of POP-EST-04.
 //!
-//! On the free coordinates of φ that are not on a bound: R, the Hessian of the OFV by second
-//! differences (the confirmation Hessian of the stop when it was taken there, with the entries of
-//! the error parameters recomputed by [`Problem::covariance_hessian`], Q-033), and S = Σ_i g_i·g_iᵀ
+//! On the free coordinates of φ that are neither on a bound nor a collapsed variance: R, the
+//! Hessian of the OFV by second differences (the confirmation Hessian of the stop when it was
+//! taken there, with the entries of the error parameters recomputed by [`Problem::covariance_hessian`], Q-033), and S = Σ_i g_i·g_iᵀ
 //! from the per-subject central differences, summed in subject order. Then `sandwich` = R⁻¹·S·R⁻¹,
 //! `r` = 2·R⁻¹ and `s` = 4·S⁻¹, each with its own NC reasons, carried to the user's scale by the
 //! delta method (the Jacobian of [`Layout::user_jacobian`]).
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::linalg::{Mat, symmetric_eigenvalues};
 
-use super::outer::{Outcome, Problem, Status, spd_inverse};
-use super::phi::{Layout, at};
+use super::outer::{Outcome, Problem, Status, principal, spd_inverse};
+use super::phi::{Coord, Layout, at};
 
 /// The ratio ω̂_k/ω_k⁰ (standard deviations, the fitted value over the start used) below which the
 /// flag `omega_collapse` is raised (POP-EST-04). OP-11, waits for Q-026. Measured (T-154): on the
@@ -65,9 +65,14 @@ pub struct CovarianceBlock {
     pub condition_number: Option<f64>,
     /// RSE = 100·SE/|estimate| of the printed kind, by label; null at an estimate of 0 or NC.
     pub rse: BTreeMap<String, Option<f64>>,
-    /// `at_bound`, `omega_collapse`, `high_eta_shrinkage`, `few_subjects`, `few_observations`,
-    /// `slow_convergence`.
+    /// `at_bound`, `omega_collapse`, `omega_singular`, `high_eta_shrinkage`, `few_subjects`,
+    /// `few_observations`, `slow_convergence`.
     pub flags: Vec<String>,
+    /// The random effects whose variance collapsed, or for a block Ω the ones that add nothing to
+    /// the effects before them: held in the covariance, which is conditional on them (POP-COV-03).
+    /// Absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<String>,
 }
 
 /// The standard errors of every user quantity, by kind, in the order of
@@ -96,6 +101,16 @@ pub(crate) struct Counts {
     /// ω̂_k (standard deviations).
     pub omega_sd: Vec<f64>,
     pub eta_shrinkage: Vec<Option<f64>>,
+}
+
+impl Counts {
+    /// Whether ω̂_k is under [`OMEGA_COLLAPSE_RATIO`] times its start.
+    fn variance_collapsed(&self, k: usize) -> bool {
+        match (self.omega_sd.get(k), self.omega_start_sd.get(k)) {
+            (Some(w), Some(w0)) => *w < OMEGA_COLLAPSE_RATIO * w0,
+            _ => false,
+        }
+    }
 }
 
 fn reason(x: &str) -> Vec<String> {
@@ -144,18 +159,24 @@ fn rows_of(a: &Mat, keep: &[usize]) -> Vec<Vec<f64>> {
 }
 
 /// The flags of POP-EST-04 that do not need the matrices.
-fn flags(status: Status, iterations: usize, counts: &Counts, p: usize) -> Vec<String> {
+fn flags(
+    status: Status,
+    iterations: usize,
+    counts: &Counts,
+    p: usize,
+    singular: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if status == Status::AtBound {
         out.push("at_bound");
     }
-    let collapsed = counts
-        .omega_sd
-        .iter()
-        .zip(&counts.omega_start_sd)
-        .any(|(w, w0)| *w < OMEGA_COLLAPSE_RATIO * w0);
-    if matches!(status, Status::Converged | Status::AtBound) && collapsed {
-        out.push("omega_collapse");
+    if matches!(status, Status::Converged | Status::AtBound) {
+        if (0..counts.omega_sd.len()).any(|k| counts.variance_collapsed(k)) {
+            out.push("omega_collapse");
+        }
+        if singular {
+            out.push("omega_singular");
+        }
     }
     if counts
         .eta_shrinkage
@@ -195,7 +216,14 @@ pub(crate) fn covariance(
         &problem.setup.random_effects,
         super::error_keys(problem.setup.error_model),
     );
-    let flags = flags(outcome.status, outcome.iterations, counts, p_all);
+    let gone = problem.collapsed(&outcome.phi);
+    let flags = flags(
+        outcome.status,
+        outcome.iterations,
+        counts,
+        p_all,
+        layout.block && !gone.is_empty(),
+    );
     let empty = |why: &str| Errors {
         block: CovarianceBlock {
             printed: printed.to_string(),
@@ -217,6 +245,7 @@ pub(crate) fn covariance(
             condition_number: None,
             rse: BTreeMap::new(),
             flags: flags.clone(),
+            collapsed: Vec::new(),
         },
         by_kind: ["sandwich", "r", "s"]
             .iter()
@@ -227,9 +256,11 @@ pub(crate) fn covariance(
     if !matches!(outcome.status, Status::Converged | Status::AtBound) {
         return empty("not_converged");
     }
-    // The free coordinates not on a bound (FIT-BND-02: the others are conditioned on).
+    // The free coordinates not on a bound (FIT-BND-02: the others are conditioned on). A collapsed
+    // variance is conditioned on too: its log cannot reach the bound 0, and left in, its score
+    // spoils `s` and its own standard error is noise (POP-COV-03).
     let free: Vec<usize> = (0..p_all)
-        .filter(|&j| !layout.on_bound(&outcome.phi, j))
+        .filter(|&j| !layout.on_bound(&outcome.phi, j) && !gone.contains(&j))
         .collect();
     let pf = free.len();
     let Some(gradient) = &outcome.gradient else {
@@ -237,7 +268,12 @@ pub(crate) fn covariance(
     };
     let warm = outcome.evaluation.warm(problem.setup.random_effects.len());
     let plain = match &outcome.hessian {
-        Some((set, r)) if *set == free => Ok(r.clone()),
+        Some((set, r)) if free.iter().all(|j| set.contains(j)) => {
+            let keep: Vec<usize> = (0..set.len())
+                .filter(|&a| set.get(a).is_some_and(|j| free.contains(j)))
+                .collect();
+            Ok(principal(r, &keep))
+        }
         _ => problem.hessian(&outcome.phi, &free, &warm),
     };
     let Ok(plain) = plain else {
@@ -295,6 +331,26 @@ pub(crate) fn covariance(
     let moving: Vec<usize> = (0..n_user)
         .filter(|&i| (0..pf).any(|a| jac.at(i, a) != 0.0))
         .collect();
+    // A correlation at ±1 because Ω is singular is held there, not estimated.
+    let omega = params.omega();
+    let held_pairs: Vec<bool> = layout
+        .correlation_pairs()
+        .into_iter()
+        .map(|(i, j)| {
+            let spread = 1.0 - omega.at(i, j) * omega.at(i, j) / (omega.at(i, i) * omega.at(j, j));
+            let at_one = spread.is_nan() || spread < OMEGA_COLLAPSE_RATIO * OMEGA_COLLAPSE_RATIO;
+            (!gone.is_empty() && at_one)
+                || counts.variance_collapsed(i)
+                || counts.variance_collapsed(j)
+        })
+        .collect();
+    let collapsed: Vec<String> = gone
+        .iter()
+        .filter_map(|&j| match layout.coords.get(j) {
+            Some(Coord::OmegaLog(k)) => problem.setup.random_effects.get(*k).cloned(),
+            _ => None,
+        })
+        .collect();
     let labels: Vec<String> = moving
         .iter()
         .map(|&i| names.get(i).cloned().unwrap_or_default())
@@ -311,7 +367,8 @@ pub(crate) fn covariance(
                 let rho_se: Vec<Option<f64>> = (0..rho.rows())
                     .map(|i| {
                         let v = rho.at(i, i);
-                        let moves = (0..pf).any(|a| correlation_jac.at(i, a) != 0.0);
+                        let moves = (0..pf).any(|a| correlation_jac.at(i, a) != 0.0)
+                            && !held_pairs.get(i).copied().unwrap_or(false);
                         (moves && v.is_finite() && v >= 0.0).then(|| v.sqrt())
                     })
                     .collect();
@@ -393,6 +450,7 @@ pub(crate) fn covariance(
             condition_number,
             rse,
             flags,
+            collapsed,
         },
         by_kind,
         correlations_by_kind,

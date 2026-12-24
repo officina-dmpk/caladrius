@@ -207,6 +207,17 @@ pub(crate) fn spd_inverse(a: &Mat) -> Option<Mat> {
     Some(inv)
 }
 
+/// The rows and columns `keep` of a square matrix.
+pub(crate) fn principal(a: &Mat, keep: &[usize]) -> Mat {
+    let mut out = Mat::zeros(keep.len(), keep.len());
+    for (x, &i) in keep.iter().enumerate() {
+        for (y, &j) in keep.iter().enumerate() {
+            out.set(x, y, a.at(i, j));
+        }
+    }
+    out
+}
+
 /// The least eigenvalue of k_i·R_ij·k_j over the coordinates `kept`; −∞ when it is not finite.
 fn least_change(r: &Mat, steps: &[f64], kept: &[usize]) -> f64 {
     let n = kept.len();
@@ -593,6 +604,46 @@ impl Problem<'_> {
             .collect()
     }
 
+    /// The coordinates λ_k = ln L_kk of the variances that collapsed: L_kk is under
+    /// [`OMEGA_COLLAPSE_RATIO`] times its start (POP-EST-04). For a diagonal Ω, L_kk = ω_k; for a
+    /// block, it is what the random effect k adds to the ones before it, and Ω is singular at 0.
+    pub fn collapsed(&self, phi: &[f64]) -> Vec<usize> {
+        let start = self.layout.phi(&self.setup.start);
+        let limit = caladrius_math::log(OMEGA_COLLAPSE_RATIO);
+        (0..phi.len())
+            .filter(|&j| {
+                matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
+                    && at(phi, j) - at(&start, j) < limit
+            })
+            .collect()
+    }
+
+    /// The stop test of a candidate with collapsed variances whose R is not positive definite
+    /// (POP-EST-03): their curvature is rounding noise, so they are held and the Newton decrement
+    /// is that of the others. What going on to a variance of 0 can still gain is added: near 0 the
+    /// OFV is linear in L_kk², so it is half the derivative in λ_k. `None` when no variance
+    /// collapsed, one would rather grow, or the rest is not positive definite.
+    fn decrement_without_collapsed(
+        &self,
+        phi: &[f64],
+        set: &[usize],
+        r: &Mat,
+        g: &[f64],
+    ) -> Option<f64> {
+        let gone = self.collapsed(phi);
+        let (held, kept): (Vec<usize>, Vec<usize>) =
+            (0..set.len()).partition(|&a| set.get(a).is_some_and(|j| gone.contains(j)));
+        let gradient = |a: &usize| set.get(*a).map_or(0.0, |&j| at(g, j));
+        if held.is_empty() || held.iter().any(|a| gradient(a) < -EPS_OUT) {
+            return None;
+        }
+        let left: f64 = held.iter().map(|a| 0.5 * gradient(a).abs()).sum();
+        let inverse = spd_inverse(&principal(r, &kept))?;
+        let g_kept: Vec<f64> = kept.iter().map(gradient).collect();
+        let (_, delta) = direction(&inverse, &g_kept, &set_local(&kept));
+        Some(delta + left)
+    }
+
     fn row(
         &self,
         iteration: usize,
@@ -642,16 +693,9 @@ impl Problem<'_> {
             .map(|(value, subject)| value.core.abs() + subject.y.len() as f64)
             .sum();
         let floor = HESSIAN_NOISE_UNITS * set.len() as f64 * f64::EPSILON * size;
-        let start = self.layout.phi(&self.setup.start);
+        let gone = self.collapsed(phi);
         let kept: Vec<usize> = (0..set.len())
-            .filter(|&a| {
-                let Some(&j) = set.get(a) else {
-                    return false;
-                };
-                let collapsed = matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
-                    && at(phi, j) - at(&start, j) < caladrius_math::log(OMEGA_COLLAPSE_RATIO);
-                !collapsed
-            })
+            .filter(|&a| set.get(a).is_some_and(|j| !gone.contains(j)))
             .collect();
         let steps: Vec<f64> = set
             .iter()
@@ -792,6 +836,29 @@ impl Problem<'_> {
                         decrement = delta;
                     }
                     None => {
+                        let delta = self
+                            .decrement_without_collapsed(&phi, &set, &r, &grad.total)
+                            .filter(|delta| resolved && *delta <= EPS_OUT);
+                        if delta.is_some() {
+                            if let Some(last) = trace.last_mut() {
+                                last.decrement = delta;
+                            }
+                            let on_bound = (0..p).any(|j| self.layout.on_bound(&phi, j));
+                            let status = if on_bound {
+                                Status::AtBound
+                            } else {
+                                Status::Converged
+                            };
+                            return finish(
+                                status,
+                                phi,
+                                current,
+                                Some(grad),
+                                Some((set, r)),
+                                trace,
+                                iterations,
+                            );
+                        }
                         let close = last_singular.as_ref().is_some_and(|prev| {
                             set.iter().all(|&j| {
                                 let k = self.step_of(&phi, j, self.hessian_fraction(j));

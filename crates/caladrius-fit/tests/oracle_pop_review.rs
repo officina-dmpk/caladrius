@@ -255,7 +255,167 @@ macro_rules! se_tests {
     };
 }
 
-se_tests!(fit_q1_h38, fit_q2_diag, fit_q2_block);
+se_tests!(
+    fit_q1_h38,
+    fit_q2_diag,
+    fit_q2_block,
+    fit_q1_boundary,
+    fit_q2_diag_boundary
+);
+
+/// A collapsed variance is held in the covariance (POP-COV-03): it has no standard error in any kind and is not
+/// among the labels, the answer names its random effect, and the fit is `converged` with the flag.
+#[test]
+fn a_collapsed_variance_is_held_and_has_no_standard_error() {
+    for (name, effect, label) in [
+        ("fit_q1_boundary", "intercept", "omega_full[0][0]"),
+        ("fit_q2_diag_boundary", "slope", "omega_full[1][1]"),
+    ] {
+        for start in ["generating_values", "far"] {
+            let case = fit_case(name);
+            let answer = fit_ok(&case_request(&case, start), name);
+            let block = &answer["covariance"];
+            assert_eq!(answer["status"], "converged", "{name}");
+            assert_eq!(block["collapsed"], json!([effect]), "{name}: {block}");
+            let flags = block["flags"].as_array().unwrap();
+            assert!(flags.contains(&json!("omega_collapse")), "{flags:?}");
+            assert!(!flags.contains(&json!("omega_singular")), "{flags:?}");
+            let labels = block["labels"].as_array().unwrap();
+            assert!(
+                !labels.contains(&json!(format!("omega[{effect},{effect}]"))),
+                "{labels:?}"
+            );
+            for kind in KINDS {
+                let se = &answer["se_by_kind"][kind];
+                assert_eq!(labelled(se, label), None, "{name} {kind}");
+                assert!(se["omega_sd"][effect].is_null(), "{name} {kind}: {se}");
+            }
+        }
+    }
+    // Nothing is held, and nothing is said, at an interior maximum.
+    let case = fit_case("fit_q2_diag");
+    let answer = fit_ok(&case_request(&case, "far"), "fit_q2_diag");
+    assert!(answer["covariance"].get("collapsed").is_none());
+}
+
+/// The curvature of a collapsed variance is rounding noise and its sign is chance: it does not decide the status
+/// (POP-EST-03). 64 variants (the unit of the data, the start of the variance that collapses) all converge to the
+/// exact maximum; when the sign decided, 94 of 240 variants of the diagonal case and 19 of the block were `singular`.
+#[test]
+fn the_rounding_of_a_collapsed_variance_does_not_make_a_fit_singular() {
+    let mut p = Problems::new();
+    for name in ["fit_q2_diag_boundary", "fit_q2_block_boundary"] {
+        let case = fit_case(name);
+        let n_obs: usize = case.subjects.iter().map(|s| s.y.len()).sum();
+        for unit in [1.0, 0.37, 7.3, 12.7] {
+            for step in 0..8 {
+                let ratio = caladrius_math::pow(10.0, 0.5 * f64::from(step) - 0.5);
+                let mut request = case_request(&case, "generating_values");
+                let scale = |x: &mut Value, by: f64| *x = json!(x.as_f64().unwrap() * by);
+                for subject in request["subjects"].as_array_mut().unwrap() {
+                    for y in subject["y"].as_array_mut().unwrap() {
+                        scale(y, unit);
+                    }
+                }
+                for x in request["initial"].as_object_mut().unwrap().values_mut() {
+                    scale(x, unit);
+                }
+                scale(&mut request["omega"][0][0], unit * unit);
+                scale(&mut request["omega"][1][1], unit * unit * ratio);
+                scale(&mut request["error_init"][0], unit);
+                let answer = fit_ok(&request, name);
+                let ofv = answer["ofv"].as_f64().unwrap()
+                    - 2.0 * n_obs as f64 * caladrius_math::log(unit);
+                let excess = (ofv - f(&case.expected.ofv_full)).abs();
+                let held = &answer["covariance"]["collapsed"];
+                if answer["status"] != "converged"
+                    || excess > AbsoluteTolerance::POP_OFV.abs
+                    || held != &json!(["slope"])
+                {
+                    p.say(format!(
+                        "{name}, unit {unit}, start x {ratio:e}: {}, held {held}, OFV off by {excess:e}",
+                        answer["status"]
+                    ));
+                }
+            }
+        }
+    }
+    p.finish("collapsed variance, status");
+}
+
+/// The rank-one maximum of a block Omega: the second effect adds nothing to the first (`omega_singular`), and the
+/// standard errors are those of `Omega = l l'`. The values are printed by `oracle/scripts/pop_rank_one_se.R`.
+#[test]
+fn a_rank_one_block_has_the_standard_errors_of_an_independent_program() {
+    let labels = [
+        "theta1",
+        "theta2",
+        "omega_full[0][0]",
+        "omega_full[1][0]",
+        "omega_full[1][1]",
+        "xi.a",
+    ];
+    let expected = [
+        (
+            "sandwich",
+            [
+                0.686813722014,
+                0.0455637350756,
+                2.15171338177,
+                0.0755451989570,
+                0.00232029056000,
+                0.0838420763511,
+            ],
+        ),
+        (
+            "r",
+            [
+                0.689690020711,
+                0.0490892876850,
+                2.32613793834,
+                0.1231757145730,
+                0.00395040024501,
+                0.1003057717297,
+            ],
+        ),
+        (
+            "s",
+            [
+                1.127211610965,
+                0.0597432733641,
+                3.34377273046,
+                0.3382903296356,
+                0.01123104438728,
+                0.1351746414795,
+            ],
+        ),
+    ];
+    let case = fit_case("fit_q2_block_boundary");
+    let mut p = Problems::new();
+    for start in ["generating_values", "far"] {
+        let answer = fit_ok(&case_request(&case, start), start);
+        let block = &answer["covariance"];
+        assert_eq!(answer["status"], "converged");
+        assert_eq!(block["collapsed"], json!(["slope"]), "{block}");
+        assert_eq!(block["flags"], json!(["omega_singular"]), "{block}");
+        for (kind, values) in &expected {
+            let se = &answer["se_by_kind"][*kind];
+            for (label, value) in labels.iter().zip(values) {
+                let actual = labelled(se, label).unwrap_or(f64::NAN);
+                let error = Tolerance::POP_SE.error(actual, *value);
+                eprintln!("{start} {kind} {label}: relative error {error:.2e}");
+                if !Tolerance::POP_SE.accepts(actual, *value) {
+                    p.say(format!(
+                        "{start} {kind} {label}: engine {actual:e}, expected {value:e}, relative error {error:.2e}"
+                    ));
+                }
+            }
+            // A correlation at -1 because Omega is singular is held, not estimated.
+            assert!(se["omega_correlation"][1][0].is_null(), "{kind}: {se}");
+        }
+    }
+    p.finish("rank-one block");
+}
 
 // ---------------------------------------------------------------- item 1b: the printed kind (POP-COV-01)
 

@@ -2,6 +2,9 @@
 //! `cargo run -p caladrius-ui --example snapshot`. Each scene is set up through the application's
 //! own actions and engine commands, then drawn by the real `UiApp::ui`.
 
+// The curves of the scenes are drawn, not compared: the platform's maths library will do.
+#![allow(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 
 use caladrius_ui::entry::EntryRow;
@@ -887,6 +890,25 @@ fn pop_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
         if let Some(page) = app.state.pop.as_mut() {
             page.set_model("pk1.iv_infusion");
         }
+        app
+    });
+    // Six subjects who differ by their clearance only: the variance of V falls to 0.
+    add("84-pop-collapsed-variance-light", &|| {
+        let mut csv = String::from("ID,TIME,DV,AMT,EVID\n");
+        for (i, cl) in [6.0, 8.0, 10.0, 12.0, 15.0, 9.0_f64].iter().enumerate() {
+            csv.push_str(&format!("{0},0,,100,1\n", i + 1));
+            for (j, t) in [0.5, 1.0, 2.0, 4.0, 6.0, 8.0_f64].iter().enumerate() {
+                let c = 5.0 * (-cl / 20.0 * t).exp() * [1.06, 0.95, 0.97, 1.05][(i + j) % 4];
+                csv.push_str(&format!("{},{t},{c:.5},,0\n", i + 1));
+            }
+        }
+        let mut app = UiApp::new();
+        app.load_csv("clearance.csv", csv.as_bytes());
+        app.perform(vec![Action::ImportConfirm, Action::NewPopFit]);
+        if let Some(page) = app.state.pop.as_mut() {
+            page.set_model("pk1.iv_bolus");
+        }
+        app.perform(vec![Action::RunPopFit]);
         app
     });
     // The dose rows give the durations: 1 for the odd subjects, 2 for the even ones.
