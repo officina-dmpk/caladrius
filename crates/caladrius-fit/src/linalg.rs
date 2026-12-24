@@ -168,8 +168,32 @@ pub(crate) fn inverse_gram_from_r(r: &Mat) -> Option<Mat> {
 
 /// Eigenvalues of a symmetric matrix by cyclic Jacobi rotations, in decreasing order.
 pub(crate) fn symmetric_eigenvalues(a: &Mat) -> Vec<f64> {
+    let (m, _) = jacobi(a);
+    let mut values: Vec<f64> = (0..m.rows()).map(|i| m.at(i, i)).collect();
+    values.sort_by(|a, b| b.total_cmp(a));
+    values
+}
+
+/// The least eigenvalue of a symmetric matrix and its unit eigenvector; `None` for an empty matrix
+/// or one that is not finite.
+pub(crate) fn least_eigenpair(a: &Mat) -> Option<(f64, Vec<f64>)> {
+    let (m, v) = jacobi(a);
+    let n = m.rows();
+    let k = (0..n).min_by(|&i, &j| m.at(i, i).total_cmp(&m.at(j, j)))?;
+    let vector: Vec<f64> = (0..n).map(|i| v.at(i, k)).collect();
+    let finite = m.at(k, k).is_finite() && vector.iter().all(|x| x.is_finite());
+    finite.then(|| (m.at(k, k), vector))
+}
+
+/// The cyclic Jacobi rotations of a symmetric matrix: the matrix they make diagonal, and their
+/// product, whose columns are the eigenvectors.
+fn jacobi(a: &Mat) -> (Mat, Mat) {
     let n = a.rows();
     let mut m = a.clone();
+    let mut v = Mat::zeros(n, n);
+    for i in 0..n {
+        v.set(i, i, 1.0);
+    }
     for _sweep in 0..100 {
         let mut off = 0.0;
         let mut diag = 0.0;
@@ -209,17 +233,42 @@ pub(crate) fn symmetric_eigenvalues(a: &Mat) -> Vec<f64> {
                     m.set(p, k, c * mpk - s * mqk);
                     m.set(q, k, s * mpk + c * mqk);
                 }
+                for k in 0..n {
+                    let (vkp, vkq) = (v.at(k, p), v.at(k, q));
+                    v.set(k, p, c * vkp - s * vkq);
+                    v.set(k, q, s * vkp + c * vkq);
+                }
             }
         }
     }
-    let mut values: Vec<f64> = (0..n).map(|i| m.at(i, i)).collect();
-    values.sort_by(|a, b| b.total_cmp(a));
-    values
+    (m, v)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_least_eigenpair_satisfies_its_definition() {
+        let mut a = Mat::zeros(3, 3);
+        let rows = [[2.0, -1.0, 0.5], [-1.0, -3.0, 0.25], [0.5, 0.25, 1.0]];
+        for (i, row) in rows.iter().enumerate() {
+            for (j, x) in row.iter().enumerate() {
+                a.set(i, j, *x);
+            }
+        }
+        let (value, v) = least_eigenpair(&a).unwrap();
+        assert_eq!(Some(&value), symmetric_eigenvalues(&a).last());
+        for i in 0..3 {
+            let av: f64 = (0..3).map(|j| a.at(i, j) * v[j]).sum();
+            assert!((av - value * v[i]).abs() < 1e-14, "{av} {value} {v:?}");
+        }
+        assert!((v.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() < 1e-14);
+        a.set(0, 1, f64::NAN);
+        a.set(1, 0, f64::NAN);
+        assert!(least_eigenpair(&a).is_none());
+        assert!(least_eigenpair(&Mat::zeros(0, 0)).is_none());
+    }
 
     #[test]
     fn least_squares_of_a_line_and_its_covariance() {
