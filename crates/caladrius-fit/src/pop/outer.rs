@@ -9,7 +9,7 @@
 //! **The constants of OP-11** below are working values chosen from measurements of this card; each
 //! waits for Q-026, which sets them from the engine's own measurements.
 
-use crate::linalg::{Mat, symmetric_eigenvalues};
+use crate::linalg::{Mat, least_eigenpair, symmetric_eigenvalues};
 
 use super::covariance::OMEGA_COLLAPSE_RATIO;
 use super::curvature::H_COVARIANCE_XI;
@@ -40,6 +40,11 @@ const HESSIAN_NOISE_UNITS: f64 = 4.0;
 const COLLAPSE_CURVATURE: f64 = 1e-3;
 /// How far under its start, in λ_k, a collapsed variance is raised from: e⁻³⁰ of the start is 0.
 const COLLAPSE_DEPTH: f64 = 30.0;
+/// The change of the OFV at the scale of one effect in [`Problem::larger_omega`]: far above the
+/// rounding of the OFV, and small enough for e⁻⁶ of it to be linear.
+const DIRECTION_CHANGE: f64 = 1e-2;
+/// Steps of a factor e, down from the start to find that scale and up along the direction found.
+const DIRECTION_STEPS: usize = 40;
 
 /// K_max, the limit of accepted outer iterations. OP-11, waits for Q-026. Measured (T-154): the
 /// 12 exact fit cases take 5 to 40 iterations (40 on `fit_q2_block_boundary` from the far start,
@@ -224,6 +229,29 @@ pub(crate) fn principal(a: &Mat, keep: &[usize]) -> Mat {
         }
     }
     out
+}
+
+/// The Cholesky factor of L·Lᵀ + x·xᵀ, by plane rotations: exact when L is singular, where
+/// factoring the sum would fail.
+fn add_square(l: &Mat, x: &[f64]) -> Mat {
+    let mut l = l.clone();
+    let mut x = x.to_vec();
+    for k in 0..l.rows() {
+        let (a, b) = (l.at(k, k), at(&x, k));
+        let m = a.abs().max(b.abs());
+        if b == 0.0 || !m.is_finite() {
+            continue;
+        }
+        let r = m * ((a / m) * (a / m) + (b / m) * (b / m)).sqrt();
+        let (c, s) = (a / r, b / r);
+        l.set(k, k, r);
+        for i in k + 1..l.rows() {
+            let (lik, xi) = (l.at(i, k), at(&x, i));
+            l.set(i, k, c * lik + s * xi);
+            put(&mut x, i, c * xi - s * lik);
+        }
+    }
+    l
 }
 
 /// The least eigenvalue of k_i·R_ij·k_j over the coordinates `kept`; −∞ when it is not finite.
@@ -671,6 +699,79 @@ impl Problem<'_> {
         best
     }
 
+    /// The best point along the direction in which adding to a block Ω lowers the OFV most, when a
+    /// variance is under its start as in [`Self::collapsed`] and the point beats `current` by more
+    /// than ε_out (POP-EST-03). A maximum of the likelihood with a singular Ω needs G = ∂OFV/∂Ω to
+    /// have no negative eigenvalue; the coordinates of L do not show it, since the derivative along
+    /// a column of L vanishes with the column. G is taken here by adding s·x·xᵀ to Ω itself.
+    fn larger_omega(&self, phi: &[f64], current: &Evaluation) -> Option<(Vec<f64>, Evaluation)> {
+        if !self.layout.block || self.collapsed(phi).is_empty() {
+            return None;
+        }
+        let l = self.layout.params(phi).l;
+        let start = self.setup.start.omega();
+        let q = l.rows();
+        let add = |x: &[f64]| -> Option<(Vec<f64>, Evaluation)> {
+            let l = add_square(&l, x);
+            let mut trial = phi.to_vec();
+            for (c, coord) in self.layout.coords.iter().enumerate() {
+                match coord {
+                    Coord::OmegaLog(k) => put(&mut trial, c, caladrius_math::log(l.at(*k, *k))),
+                    Coord::OmegaOff(i, j) => put(&mut trial, c, l.at(*i, *j)),
+                    _ => {}
+                }
+            }
+            let e = self.eval_from(&trial, phi, current).ok()?;
+            Some((trial, e))
+        };
+        let change = |x: &[f64]| add(x).map(|(_, e)| e.core - current.core);
+        let unit = |i: usize, by: f64| -> Vec<f64> {
+            (0..q).map(|k| if k == i { by } else { 0.0 }).collect()
+        };
+        // The scale of each effect: the largest standard deviation, from its start down, whose
+        // square on the diagonal changes the OFV little; then e⁻³ of it, where it is linear.
+        let mut scale = Vec::with_capacity(q);
+        for i in 0..q {
+            let top = start.at(i, i).sqrt();
+            let d = (0..DIRECTION_STEPS)
+                .map(|n| top * caladrius_math::exp(-(n as f64)))
+                .find(|&d| change(&unit(i, d)).is_some_and(|c| c.abs() <= DIRECTION_CHANGE))?;
+            scale.push(d * caladrius_math::exp(-3.0));
+        }
+        let mut g = Mat::zeros(q, q);
+        for i in 0..q {
+            g.set(i, i, change(&unit(i, at(&scale, i)))?);
+            for j in 0..i {
+                let pair = |sign: f64| {
+                    let mut x = unit(i, at(&scale, i));
+                    put(&mut x, j, sign * at(&scale, j));
+                    change(&x)
+                };
+                let gij = 0.25 * (pair(1.0)? - pair(-1.0)?);
+                g.set(i, j, gij);
+                g.set(j, i, gij);
+            }
+        }
+        let (value, vector) = least_eigenpair(&g)?;
+        if value >= 0.0 {
+            return None;
+        }
+        let mut best: Option<(Vec<f64>, Evaluation)> = None;
+        for n in 0..DIRECTION_STEPS {
+            let by = caladrius_math::exp(n as f64);
+            let x: Vec<f64> = vector.iter().zip(&scale).map(|(v, d)| by * v * d).collect();
+            let limit = best
+                .as_ref()
+                .map_or(current.core - EPS_OUT, |(_, b)| b.core);
+            match add(&x) {
+                Some((trial, e)) if e.core < limit => best = Some((trial, e)),
+                _ if best.is_some() => break,
+                _ => {}
+            }
+        }
+        best
+    }
+
     /// `phi` with the entries of L under the diagonal entry `j` negated; `None` when all are 0.
     fn other_sign(&self, phi: &[f64], j: usize) -> Option<Vec<f64>> {
         let Some(&Coord::OmegaLog(k)) = self.layout.coords.get(j) else {
@@ -859,7 +960,10 @@ impl Problem<'_> {
             if decrement <= EPS_OUT || decrement.is_nan() {
                 // The candidate. A variance that overshot to 0 is taken back up first, and the
                 // iteration starts again from there with a new matrix.
-                if let Some((up, mut evaluation)) = self.larger_variance(&phi, &current) {
+                if let Some((up, mut evaluation)) = self
+                    .larger_variance(&phi, &current)
+                    .or_else(|| self.larger_omega(&phi, &current))
+                {
                     self.setup
                         .refresh_obs_hess(&self.layout.params(&up), &mut evaluation);
                     phi = up;
@@ -1194,4 +1298,36 @@ fn one_sided(base: &Evaluation, near: &Evaluation, far: &Evaluation, h: f64) -> 
         .zip(&far.subjects)
         .map(|((f0, f1), f2)| (-3.0 * f0.core + 4.0 * f1.core - f2.core) / (2.0 * h))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_square_is_added_to_a_singular_factor() {
+        // The second diagonal entry is an overshoot: its square is 0.
+        let mut l = Mat::zeros(3, 3);
+        for (i, j, x) in [
+            (0, 0, 2.0),
+            (1, 0, -0.5),
+            (1, 1, 1e-200),
+            (2, 0, 0.3),
+            (2, 1, 0.7),
+            (2, 2, 0.1),
+        ] {
+            l.set(i, j, x);
+        }
+        for x in [[0.4, -1.5, 2.0], [0.0, 1e-3, 0.0], [0.0, 0.0, 0.0]] {
+            let new = add_square(&l, &x);
+            for i in 0..3 {
+                assert!(new.at(i, i) > 0.0);
+                for j in 0..=i {
+                    let product = |m: &Mat| (0..=j).map(|k| m.at(i, k) * m.at(j, k)).sum::<f64>();
+                    let expected = product(&l) + x[i] * x[j];
+                    assert!((product(&new) - expected).abs() < 1e-14, "{i} {j}: {new:?}");
+                }
+            }
+        }
+    }
 }

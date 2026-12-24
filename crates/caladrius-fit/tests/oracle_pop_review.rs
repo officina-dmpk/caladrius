@@ -556,7 +556,53 @@ fn a_block_that_overshot_with_the_wrong_sign_is_not_converged_above_the_optimum(
         }
     }
     p.finish("block, wrong sign");
-    assert!(converged >= 20, "{converged} of 54 converged");
+    assert!(converged >= 38, "{converged} of 54 converged");
+}
+
+/// Where the correlation left by an overshoot hides the better point whatever its sign, the direction of growth is
+/// read on Omega itself (POP-EST-03). Without it, fits of these data were `converged` 16 and 0.3 units too high. The
+/// optima are those of `oracle/scripts/pop_block_ofv.R`.
+#[test]
+fn a_block_is_converged_only_where_no_larger_omega_is_better() {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../oracle/expected/pop/block_far_start.json"
+    ))
+    .unwrap();
+    let mut p = Problems::new();
+    let mut converged = 0;
+    let sd = [2.0, 0.3, 0.05];
+    for (name, order, which) in [
+        ("two", &[1usize, 0][..], 0),
+        ("two", &[0, 1], 1),
+        ("three", &[0, 1, 2], 1),
+        ("three", &[2, 1, 0], 1),
+    ] {
+        let optimum = oracle[name]["ofv"].as_f64().unwrap();
+        for step in 0..9 {
+            let by = caladrius_math::pow(10.0, 0.5 * f64::from(step));
+            let q = order.len();
+            let start = |i: usize| sd[order[i]] * if i == which { by } else { 1.0 };
+            let omega: Vec<Vec<f64>> = (0..q)
+                .map(|i| {
+                    (0..q)
+                        .map(|j| if i == j { start(i) * start(i) } else { 0.0 })
+                        .collect()
+                })
+                .collect();
+            let answer = fit_ok(&rank_deficient_request(&oracle, name, order, &omega), name);
+            let excess = answer["ofv"].as_f64().unwrap() - optimum;
+            if answer["status"] == "converged" {
+                converged += 1;
+                if excess.abs() > AbsoluteTolerance::POP_OFV.abs {
+                    p.say(format!(
+                        "{name} {order:?} x {by:.0}: OFV {excess:.3e} above the optimum"
+                    ));
+                }
+            }
+        }
+    }
+    p.finish("block, larger Omega");
+    assert!(converged >= 20, "{converged} of 36 converged");
 }
 
 /// The fit of a data set of `rank_deficient_block.json` with the random effects in `order`.
