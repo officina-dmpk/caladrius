@@ -889,6 +889,41 @@ fn a_run_of_an_analysis_that_holds_its_route_or_duration_shows_them_as_held() {
     let page = app.fit_page().unwrap();
     assert_eq!((page.duration, page.file_duration), (1.0, Some(2.0)));
     assert!(!page.duration_from_file());
+    // The curve and the objective are those of the duration shown.
+    let shown = page.preview.wrss;
+    app.perform(vec![Action::FitChanged { regenerate: false }]);
+    assert_eq!(app.fit_page().unwrap().preview.wrss, shown);
+}
+
+#[test]
+fn a_run_of_the_stored_analysis_leaves_what_was_typed_since() {
+    let mut app = infusion_app("4");
+    app.perform(vec![Action::NewFit]);
+    app.state.fit.as_mut().unwrap().input = crate::modelinfo::Input::Infusion;
+    app.perform(vec![
+        Action::FitChanged { regenerate: true },
+        Action::RunFit,
+    ]);
+    let id = app.fit_page().unwrap().analysis.unwrap();
+    // Untouched on another subject, the page keeps following that subject's dose row.
+    app.state.fit.as_mut().unwrap().subject = "3".to_owned();
+    app.perform(vec![
+        Action::FitChanged { regenerate: true },
+        Action::RunAgain(id),
+    ]);
+    let page = app.fit_page().unwrap();
+    assert!(page.duration_from_file() && page.duration == 4.0);
+    for subject in ["1", "3"] {
+        let page = app.state.fit.as_mut().unwrap();
+        page.subject = subject.to_owned();
+        page.type_duration(3.0);
+        app.perform(vec![
+            Action::FitChanged { regenerate: true },
+            Action::RunAgain(id),
+        ]);
+        let page = app.fit_page().unwrap();
+        assert!(page.duration_typed && page.duration == 3.0);
+    }
 }
 
 #[test]

@@ -211,8 +211,11 @@ impl UiApp {
                 }
                 self.adopt_run(&view);
                 // The run used what the analysis stores: a stored route or duration shows as such.
+                // What the person typed since, or the page of another subject or model, stays.
                 if let Some(page) = self.state.nca.as_mut().filter(|p| p.analysis == Some(id))
                     && let Some(stored) = crate::nca::NcaPage::from_view(&view)
+                    && !page.route_chosen
+                    && page.subject == stored.subject
                 {
                     page.route = stored.route;
                     page.infusion_duration = stored.infusion_duration;
@@ -220,11 +223,22 @@ impl UiApp {
                 }
                 if let Some(page) = self.state.fit.as_mut().filter(|p| p.analysis == Some(id))
                     && let Some(stored) = crate::fit::FitPage::from_view(&view)
+                    && !page.duration_typed
+                    && page.subject == stored.subject
+                    && page.model().id == stored.model().id
                 {
                     page.duration = stored.duration;
                     page.duration_typed = stored.duration_typed;
                 }
                 self.follow_dose_rows();
+                if self
+                    .state
+                    .fit
+                    .as_ref()
+                    .is_some_and(|p| p.analysis == Some(id))
+                {
+                    self.fit_preview();
+                }
                 self.refresh_overview();
             }
             Err(e) => {
