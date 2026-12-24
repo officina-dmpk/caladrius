@@ -352,7 +352,7 @@ A zero or missing value that the policy replaced by a positive number is an ordi
 ### NCA-LZ-02d Option: exclude replaced values from λz
 `lambda_z_exclude_replaced` (default false) removes the replaced points from the automatic candidate sets and from manual selections. It acts on λz only: AUClast still ends at the last positive replaced value (NCA-DAT-07b). Offered for users who consider a substituted value not to be a measurement.
 - Status: `assumed`
-- Sources: reader's first guess for the replaced points (formerly NCA-LZ-02b), kept as an option by the maintainer's decision on T-012; implemented in T-013 (E-06).
+- Sources: reader's first guess for the replaced points (formerly NCA-LZ-02b), kept as an option by the decision on T-012; implemented in T-013 (E-06).
 
 ### NCA-LZ-03 Candidate sets
 Let the eligible points be e_1 < … < e_m in time (e_m is Tlast). The candidates are the sets {e_{m−n+1}, …, e_m} for n = `lambda_z_min_points` (default 3) up to m. If m < min points, λz is NC with reason `too_few_points`.
@@ -714,14 +714,14 @@ Each open item names the card or person who can settle it.
 | O-03 | CLOSED 2026-10-08 (T-012, T-013): Tlag is the time of the sample before the first rise, read before the BLQ policy (`edge_oral`, `edge_blq_*`). | OBS-04 | settled by the edge cases |
 | O-04 | CLOSED for the public oracle: IV bolus AUC uses the C0 point added by the script (IV-02b) and the PKNCA percent back-extrapolated (IV-03). | IV-02b, IV-03 | settled by `indometh*` and `edge_iv*` |
 | O-07 | CLOSED 2026-10-08 (T-012, T-013): PKNCA does not exclude replaced points from λz; they are ordinary points for areas and λz, and AUClast ends at the last positive replaced point (`edge_blq_set`, `edge_missing_replace`). The exclusion is the option of LZ-02d, default off. | LZ-02b, DAT-07b | settled by the edge cases |
-| O-08 | CLOSED for the engine default 2026-10-08 (maintainer, T-004a): `auto`. | DAT-08 | decided |
-| O-09 | Negative-concentration default | DAT-04 | maintainer |
+| O-08 | CLOSED for the engine default 2026-10-08 (T-004a): `auto`. | DAT-08 | decided |
+| O-09 | Negative-concentration default | DAT-04 | open |
 | O-10 | CLOSED 2026-10-08 (T-012): with a negative value PKNCA's lin-up/log-down areas are NaN, so no oracle value exists and the guard "> 0" is ours; the linear rule is the testable one | DAT-04, AUC-06 | settled |
 | O-11 | PKNCA version drift: this file follows 0.12.1 (CRAN 2025-08-19); the oracle files record R 4.5.2 and PKNCA 0.12.1, which agree | all PKNCA rules | a newer CRAN version means re-reading the NEWS file and regenerating the oracle |
 | O-12 | Textbook section and page numbers | AUC, LZ, EXT | someone holding the books; S-17 and S-18 are cited at book level or through S-01 only |
 | O-15 | Engine-side lookup is by PKNCA name (T-003 API); user-facing ids differ (section 10) | section 10 | interface agent maps the two columns; no engine change |
 | O-17 | Still outside every oracle case: Corr_XY (not reported), manual λz selection, `lambda_z_allow_tmax`, `tmax_tie = last`, `negative = set_zero`, an infusion whose Cmax lies before the end of the infusion, the `zero` start policy, `lin_log`, an all-zero or one-point profile, a stored non-zero BLQ flag, unit checks | LZ-01b, LZ-08, LZ-14, OBS-02, DAT-04, DAT-08, AUC-07, DAT-09, DAT-05b, UNIT-02 | new oracle cases (synthetic profiles where possible) before the engine claims them |
-| O-18 | Should Caladrius offer a consistent AUCinf when the area runs past Tlast (add the tail to the area up to Tlast, W9), next to the PKNCA-compatible default? | EXT-01b, EXT-03 | maintainer decision |
+| O-18 | Should Caladrius offer a consistent AUCinf when the area runs past Tlast (add the tail to the area up to Tlast, W9), next to the PKNCA-compatible default? | EXT-01b, EXT-03 | open |
 | O-19 | CLOSED as a product default: the quality-flag thresholds (0.9, 2, 20 %, 3 points) are PKNCA's conventions for its optional helpers (NCA-LZ-12) and the engine's flag defaults (NCA-LZ-12b). | LZ-12b | decided |
 
 **Not specified here** (candidates for later cards, none started): partial or interval AUC with interpolation and extrapolation (PKNCA extrapolates beyond Tlast with the log rule whatever the method); steady-state and multiple-dose parameters (AUCτ, Cavg, fluctuation, accumulation, λz after the last dose); urine and excretion parameters; sparse sampling; effective half-life and Kel; AUC above or time above a threshold; bioavailability and ratios; weighted λz regression; superposition.

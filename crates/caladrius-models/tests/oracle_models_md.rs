@@ -19,7 +19,7 @@
 //! The regimen is carried by the present `ModelInput`, through named parameters. This encoding is
 //! provisional (MOD-MD-11 only proposes the names `tau`, `n_doses` and the record fields `time`,
 //! `dose`, `dur`): the engine card may replace it by a proper type and then changes the one helper
-//! `input_of` below, in agreement with the maintainer; the tolerances are never to be touched.
+//! `input_of` below, in agreement with `AGENTS.md` section 5; the tolerances are never to be touched.
 //!
 //! - `params` as for a single dose (`v`, `cl`; or `cl, vc, q, vp`; or `a, b, alpha, beta`; plus `ka`,
 //!   `dur`, `tlag` as the id needs) and, for the regimen:

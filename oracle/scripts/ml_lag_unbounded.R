@@ -1,4 +1,4 @@
-# The lagged routes and the unbounded likelihood (FIT-ML-13c, decision of the maintainer on the
+# The lagged routes and the unbounded likelihood (FIT-ML-13c, decided on the
 # review of T-149). Sourced by fit_ml.R; it needs PREC, mp(), num(), write_lines_lf() from there.
 #
 # On a route with a lag (pk1.oral_1_lag, pk1.oral_0_lag) the prediction is exactly 0 for every t <= tlag,

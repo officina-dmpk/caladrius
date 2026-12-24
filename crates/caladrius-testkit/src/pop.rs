@@ -174,8 +174,8 @@ pub struct PopInfluenceFamilies {
 /// full-data fit (covariance kind `r`). Each bound of each case below is the measured value times about 1.5
 /// (never above 2), rounded up, and its comment carries the measurement. They were measured on PR #26 (branch
 /// `feat/pop-mubble-influence`), 2026-12-12, by `pop::tests_influence::print_the_measurements` in
-/// `caladrius-fit`; every refit ended `converged`. They are proposed with that test, not agreed with the human,
-/// and wait on Q-034. These bounds are a snapshot of the engine's own error against the engine's own refits, not
+/// `caladrius-fit`; every refit ended `converged`. They are proposed with that test, not settled
+/// (`wiki/open.md`). These bounds are a snapshot of the engine's own error against the engine's own refits, not
 /// an accuracy tolerance, and the "worst" bounds (Omega 13 500, Cook factor 810) assert little; the median, bulk
 /// and ranking asserts carry the test.
 ///

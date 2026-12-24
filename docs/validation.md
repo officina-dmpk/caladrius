@@ -50,7 +50,7 @@ with a versioned script (`README.md`, "Where the numbers come from").
    in `caladrius-testkit`, never the same function tested against itself (`AGENTS.md` section 5).
    Two instances: every fit statistic is recomputed naively and the optimality condition
    `Jᵀ W r = 0` is re-checked in `crates/caladrius-testkit/tests/step3_consistency.rs`
-   (`docs/history.md`, "One oracle was wrong once, and was corrected"), and the parameter relations
+   (`specs/differences.md`, D-02: one oracle was wrong once, and was corrected), and the parameter relations
    of the NCA edge cases are checked in `crates/caladrius-testkit/tests/edge_consistency.rs`
    (`specs/differences.md`, D-01 cross-check).
 
@@ -101,6 +101,31 @@ implementations differ by rounding only; a fit is a search, and two optimizers s
 points (`AGENTS.md` section 5; `specs/fit.md` section 10). The five-point example is small enough to
 be worked on paper and is held to 1e-6 on every parameter and statistic; that shows 1e-4 is a
 margin of caution, not that the fit statistics were verified by hand (`specs/fit.md` section 10).
+
+**Maximum likelihood and population fitting, next to what other tools do.** There is no accepted numerical
+threshold for population software: none was found in a search of the literature (2026-12-24, abstracts and
+search summaries; the full texts were not read). The comparison is therefore with the tests of open tools,
+read in their source on that date:
+
+| Quantity | Caladrius (`ml.rs`, `pop.rs`) | Measured on the engine | Other tools |
+|---|---|---|---|
+| Objective at given parameters or at the minimum | absolute 1e-7 | 9.9e-9 against an independent fit (200 datasets) | `nlmixr2est` 7.2.1: relative 1e-3 against published reference values; 1e-8 to 1e-4 between two of its own routes |
+| Typical values of a population fit | relative 1e-4 | 4.3e-6 (the same 200) | `nlmixr2est`: 1e-2 to 5e-2 between two methods, 1e-6 or less between two routes of one method |
+| Individual parameters, predictions, residuals | absolute 1e-10 on eta, 1e-5 on residuals | held by every `ofv` and exact case | `nlmixr2est` and `posologyr` 1.2.8: relative 1e-3 against a reference program; Tucuxi (2025): most predictions within 0.1 % |
+| Standard errors | relative 1e-4 | 2.8e-5 against exact values | `nlmixr2est`: 1e-2 |
+
+The default stopping rule of those fits explains the difference: `nlmixr2est` asks for 3 significant digits (a
+relative change of 1e-4), `nlme` for 1e-5 to 1e-6, and Caladrius for a gain in the objective below its
+tolerance. The tolerances here are thus stricter than what those tools ask when they compare with another program. That is possible because the references
+are exact (256 bits) or minimise the same objective, and it is why they stay as they are: they detect an error
+of the engine, they do not say that an estimate is known to four digits. The uncertainty of an estimate is its
+standard error. The bounds on the one-step influence screen (`POP_INFLUENCE_*`) are not in this table: they
+describe the error of an approximation, not an accuracy.
+
+Sources: `nlmixr2est` tests (`helper-wang2007.R`, `test-focei-wang2007-basic.R`, `test-agq-fast-grad.R`,
+`test-cov-analytic.R`) and the defaults of `foceiControl`; `posologyr` tests (`test_map_*.R`); `nlmeControl` of
+`nlme`; Schoemaker et al. 2019 (doi:10.1002/psp4.12471, which reports a close match and, in what was read, no
+threshold); the numerical verification of Tucuxi, 2025 (doi:10.1002/psp4.70077), summary level.
 
 ### 2.4 The gates
 
@@ -249,11 +274,13 @@ tolerance to widen (`AGENTS.md` section 5).
 
 The `assumed` rules are design choices or formulas not yet exercised by an oracle case. None is presented as settled. T-129 dropped the rules whose only source was a screen.
 
-- **Pending questions.** `wiki/open.md` still holds Q-004 (licence of the public datasets and
-  PKNCA output) without a human answer. Q-002 and Q-005 to Q-012 are closed by T-129: the project
+- **Licence of the public data (Q-004).** Settled: the datasets and the PKNCA results stay in `oracle/`. They
+  are measurements and computed values, no code or text of those packages is copied, their origin and licence
+  are in `ATTRIBUTION.md`, and `oracle/` is part of no published crate.
+- **Closed questions.** Q-002 and Q-005 to Q-012 are closed by T-129: the project
   does not compare with a commercial program and does not use its documentation, exports or
   screenshots. That closure is not a ruling on what a licence permits.
-- **Q-014 is settled.** The human answered option 2 on 2026-10-09: the default fit uses closed-form
+- **Q-014 is settled.** Option 2 was chosen on 2026-10-09: the default fit uses closed-form
   derivatives and the tight stop, and the other iteration settings stay as the preset
   `reference_conventions` (Q-014; `specs/differences.md`, D-04).
 - **OM-14.** The 393 derivative entries the two-compartment oracle omits (condition number above
