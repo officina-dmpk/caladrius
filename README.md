@@ -21,7 +21,7 @@ Open-source pharmacokinetic analysis in Rust: non-compartmental analysis, compar
 
 ## Build
 
-Requires Rust 1.85 or newer, installed with rustup (`rust-toolchain.toml` pins 1.99.1, the compiler the guarantees of `docs/reproducibility.md` are checked with; rustup installs it by itself). The WebAssembly check also needs the `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`. Prebuilt binaries for Linux and Windows are attached to each release: <https://github.com/abdou-rgd/caladrius/releases>.
+Requires Rust 1.85 or newer, installed with rustup (`rust-toolchain.toml` pins 1.99.1, the compiler the guarantees of `docs/reproducibility.md` are checked with; rustup installs it by itself). The WebAssembly check also needs the `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`. Prebuilt binaries for Linux and Windows are attached to each release: <https://github.com/officina-dmpk/caladrius/releases>.
 
 ```sh
 cargo build --workspace

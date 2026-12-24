@@ -8,7 +8,7 @@
 //!   (`conc`, `auc`, `aumc` at `t=<time>`) and their scalars. The group `scalar` holds the scalars
 //!   the engine is held to; the group `scalar_ill` holds the scalars whose condition number with
 //!   respect to the parameters of the case exceeds 1e3 (written with their conditions in the
-//!   options; whether the engine owes them is the maintainer's decision). [`Pk3Kind::Values`].
+//!   options; whether the engine owes them is open). [`Pk3Kind::Values`].
 //! - `model_pk3_<name>` of kind `model_macro_free`: macro inputs in the free zones of MOD-3C-08, [`Pk3Kind::Free`].
 //! - `model_pk3_cond_*` (kind `model_conditioning`): scalars only, for the ill-conditioned
 //!   parameter points of OM-22. [`Pk3Kind::Conditioning`].

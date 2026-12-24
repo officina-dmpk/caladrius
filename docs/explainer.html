@@ -202,7 +202,7 @@
     <tr><td>Least-squares fit: estimates and every statistic</td><td>R <code>nls</code> and <code>nlsLM</code>, two different optimisers</td><td class="num">1e-4</td><td>Two-compartment fits (no reference fit yet); real, non-synthetic profiles for the infusion and lag models</td></tr>
   </table>
   <h3>The time the oracle was wrong</h3>
-  <p>On nine fits with a particular weighting, the engine and the first R script disagreed. The easy move is to widen the tolerance until the test passes. The project instead wrote the disagreement down as a documented difference and investigated. The engine's points were checked by hand and upheld; the R script had accepted degenerate solutions. The script was corrected, its cases regenerated, and a second, naive re-computation of every statistic was added so that the same class of error would be caught next time. The lesson stated in docs/history.md: the oracle is not infallible, and a tolerance is never loosened to hide a disagreement.</p>
+  <p>On nine fits with a particular weighting, the engine and the first R script disagreed. The easy move is to widen the tolerance until the test passes. The project instead wrote the disagreement down as a documented difference and investigated. The engine's points were checked by hand and upheld; the R script had accepted degenerate solutions. The script was corrected, its cases regenerated, and a second, naive re-computation of every statistic was added so that the same class of error would be caught next time. The lesson: the oracle is not infallible, and a tolerance is never loosened to hide a disagreement.</p>
 </section>
 
 <section id="gate">
@@ -245,7 +245,7 @@
 
 <section id="build">
   <h2>6. How it is built</h2>
-  <p><b>By AI agents, under a contract.</b> The code is written by coding agents (Claude Code, with a DeepSeek agent as a second contributor). They work from a written contract, <code>AGENTS.md</code>, and a task board. The human answers questions, reviews, and decides what is published. The contract's main rules: reproduce behaviour from textbooks and public documentation, never from the commercial software's code (clean room); no change without a test; the conformance counts can only go up; never crash on bad input.</p>
+  <p><b>By AI agents, under a contract.</b> The code is written by coding agents (Claude Code, with a DeepSeek agent as a second contributor). They work from a written contract, <code>AGENTS.md</code>. The contract's main rules: reproduce behaviour from textbooks and public documentation, never from the commercial software's code (clean room); no change without a test; the conformance counts can only go up; never crash on bad input.</p>
   <p><b>In Rust.</b> Not for speed. The compiler forces every "this value may be missing" case to be handled where it occurs, the linter forbids the patterns that crash, and the result is one file with no runtime to install, on Windows, Linux and a Mac, and in a browser through WebAssembly. The layer rules (numerical code may not depend on the interface; the interface holds no numerical code) are checked by a command in the continuous integration.</p>
   <p><b>Every analysis is a command.</b> The desktop window, the command line and the AI all call the same command with the same parameters and get the same result. Nothing is computed twice in two places.</p>
   <p><b>With a memory that forgets nothing.</b> OptChat, an idea by Victor Taelin: the whole conversation stays on disk; the model sees recent messages verbatim and older ones merged into summary lines, arranged as a tree, so a long session fits in a bounded context.</p>
@@ -272,7 +272,7 @@
 </section>
 </main>
 <footer>
-  Caladrius, MIT OR Apache-2.0. Code and validation report: <span class="mono">github.com/abdou-rgd/caladrius</span>. The curve in section 2 is a one-compartment oral model with first-order absorption drawn by this page; it is an illustration, not an output of the engine.
+  Caladrius, MIT OR Apache-2.0. Code and validation report: <span class="mono">github.com/officina-dmpk/caladrius</span>. The curve in section 2 is a one-compartment oral model with first-order absorption drawn by this page; it is an illustration, not an output of the engine.
 </footer>
 <script>
 (function () {

@@ -27,7 +27,7 @@
 //! - `ModelInput::with_regimen` for the regimens of the multiple-dosing tests, as for `pk1`/`pk2`.
 //!
 //! Tolerances: `Tolerance::MODEL_VALUES` for every value and `Tolerance::MODEL_DERIVATIVES` for
-//! every derivative, never changed. Two decisions are left to the maintainer and are marked in the
+//! every derivative, never changed. Two decisions are open and are marked in the
 //! tests: the scalars of the group `scalar_ill` (condition number above 1e3 with respect to the
 //! parameters of the case, so that the 1e-12 relative tolerance cannot be demanded of any double
 //! precision implementation) are in tests marked `#[ignore]`; run them with `--ignored`. The
@@ -398,7 +398,7 @@ macro_rules! conversion_tests {
 }
 
 /// The scalars with a condition number above 1e3 (`scalar_ill`), for the cases that have such rows only
-/// (the generated lists `ILL_*`): the tolerance decision is the maintainer's, so the tests are ignored.
+/// (the generated lists `ILL_*`): their tolerance is open (`wiki/open.md`), so the tests are ignored.
 macro_rules! ill_tests {
     ($module:ident, $kind:ident; $($case:ident),* $(,)?) => {
         mod $module {
@@ -406,7 +406,7 @@ macro_rules! ill_tests {
                 mod $case {
                     use super::super::{check, Pk3Kind};
                     #[test]
-                    #[ignore = "ill-conditioned scalars (kappa > 1e3): the tolerance decision is the maintainer's"]
+                    #[ignore = "ill-conditioned scalars (kappa > 1e3): the tolerance is open, wiki/open.md"]
                     fn scalars() { check(concat!("model_pk3_", stringify!($case)), Pk3Kind::$kind, "scalar_ill"); }
                 }
             )*
