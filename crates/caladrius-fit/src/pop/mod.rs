@@ -1221,6 +1221,31 @@ fn generated_lower(name: &str, start: f64) -> f64 {
     }
 }
 
+/// The bounds of the request name free typical values and leave room between their ends.
+fn check_bounds(request: &PopRequest, free: &[String]) -> Result<(), PopError> {
+    for (name, b) in &request.bounds {
+        if !free.contains(name) {
+            return Err(invalid(
+                "bounds",
+                format!(
+                    "`{name}` is not a free typical value of the fit; bound free typical values only"
+                ),
+            ));
+        }
+        if let (Some(lo), Some(hi)) = (b.lower, b.upper) {
+            if lo.is_nan() || hi.is_nan() || lo >= hi {
+                return Err(invalid(
+                    "bounds",
+                    format!(
+                        "the bounds of `{name}` are [{lo}, {hi}]; give a lower bound below the upper one"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The bounds of the free typical values of a fit (POP-EST-02), checked: a bound names a free
 /// typical value, its lower end is below its upper end, and the start lies inside.
 fn bounds_of(
@@ -1229,16 +1254,12 @@ fn bounds_of(
     fixed: &[String],
     structure: &Structure,
 ) -> Result<BTreeMap<String, (f64, f64)>, PopError> {
-    for name in request.bounds.keys() {
-        if !theta.contains_key(name) || fixed.contains(name) {
-            return Err(invalid(
-                "bounds",
-                format!(
-                    "`{name}` is not a free typical value of the fit; bound free typical values only"
-                ),
-            ));
-        }
-    }
+    let free: Vec<String> = theta
+        .keys()
+        .filter(|n| !fixed.contains(n))
+        .cloned()
+        .collect();
+    check_bounds(request, &free)?;
     let mut out = BTreeMap::new();
     for (name, &x) in theta {
         if fixed.contains(name) {
@@ -1302,6 +1323,15 @@ impl Setup {
         } else if let Structure::Catalogue(model) = &structure {
             // What the request gives is checked before the individual fits use it.
             check_given(request, &theta, *model)?;
+            if model.input_parameters().contains(&"dur") && !theta.contains_key("dur") {
+                return Err(invalid(
+                    "initial",
+                    format!(
+                        "model {} needs the parameter `dur`; give its value",
+                        model.id()
+                    ),
+                ));
+            }
         }
         let omega0 = omega_given(request, q, block, fit && catalogue)?;
         let fixed_omega = fixed_omega_of(request, &random_effects, block, omega0.as_ref())?;
@@ -1354,6 +1384,7 @@ impl Setup {
                 .cloned()
                 .chain(missing.iter().cloned())
                 .collect();
+            check_bounds(request, &names)?;
             let held: BTreeMap<String, f64> = fixed_theta
                 .iter()
                 .filter_map(|n| theta.get(n).map(|x| (n.clone(), *x)))
@@ -1366,6 +1397,7 @@ impl Setup {
                 error_model,
                 &held,
                 &request.initial,
+                &request.bounds,
                 &start::Needs {
                     theta: &missing,
                     omega: omega0.is_none(),
