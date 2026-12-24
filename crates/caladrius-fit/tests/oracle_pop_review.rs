@@ -605,6 +605,107 @@ fn a_block_is_converged_only_where_no_larger_omega_is_better() {
     assert!(converged >= 20, "{converged} of 36 converged");
 }
 
+/// The request of `block_far_start.json` with only the times `keep` of each subject.
+fn at_times(mut request: Value, keep: &[usize]) -> Value {
+    for s in request["subjects"].as_array_mut().unwrap() {
+        for key in ["time", "y"] {
+            s[key] = keep.iter().map(|&k| s[key][k].clone()).collect();
+        }
+    }
+    request
+}
+
+/// A valley of equal OFV is `singular` (POP-EST-03). With two times per subject the data give three moments of the
+/// covariance of y, and a block Omega of two effects with sigma^2 has four parameters; the same count holds for three
+/// effects and three times (6 against 7), and for an effect entered twice, block or diagonal, whatever the times. With
+/// one more time the parameters are determined, and the same fits must be `converged`.
+#[test]
+fn a_valley_of_equal_ofv_is_singular_and_one_more_time_is_converged() {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../oracle/expected/pop/block_far_start.json"
+    ))
+    .unwrap();
+    let sd = [2.0, 0.3, 0.05];
+    let all: &[usize] = &[0, 1, 2, 3, 4, 5];
+    let mut p = Problems::new();
+    let (mut flat, mut determined) = (0, 0);
+    for (name, powers, shape, times, is_flat) in [
+        ("two", &[0usize, 1][..], "block", &[1usize, 4][..], true),
+        ("two", &[0, 1], "block", &[1, 3, 5], false),
+        ("three", &[0, 1, 2], "block", &[1, 3, 5], true),
+        ("three", &[0, 1, 2], "block", &[1, 2, 3, 5], false),
+        ("two", &[0, 0], "block", all, true),
+        ("two", &[0, 0], "diagonal", all, true),
+        ("two", &[0, 1], "diagonal", all, false),
+    ] {
+        for by in [0.3, 1.0, 1.7] {
+            let omega: Vec<Vec<f64>> = (0..powers.len())
+                .map(|i| {
+                    let mut row = vec![0.0; powers.len()];
+                    let start = sd[powers[i]] * by * (1.0 + 0.2 * i as f64);
+                    row[i] = start * start;
+                    row
+                })
+                .collect();
+            let mut request =
+                at_times(rank_deficient_request(&oracle, name, powers, &omega), times);
+            request["omega_shape"] = json!(shape);
+            request["random_effects"] = (0..powers.len()).map(|i| json!(format!("e{i}"))).collect();
+            let answer = fit_ok(&request, name);
+            let status = answer["status"].as_str().unwrap();
+            let what = format!(
+                "{name} {powers:?} {shape} {} times x {by}: {status}",
+                times.len()
+            );
+            if is_flat {
+                flat += usize::from(status == "singular");
+                if status == "converged" || !answer["covariance"]["r"]["matrix"].is_null() {
+                    p.say(what);
+                }
+            } else {
+                determined += usize::from(status == "converged");
+                if status == "singular" {
+                    p.say(what);
+                }
+            }
+        }
+    }
+    p.finish("valley of equal OFV");
+    assert!(
+        flat >= 9 && determined >= 8,
+        "{flat} of 12 singular, {determined} of 9 converged"
+    );
+}
+
+/// A variance that goes to 0 is an optimum, not a valley, although its logarithm no longer changes the OFV: from
+/// starts so small that it is not a collapse (POP-EST-04) the fit stays `converged` (POP-EST-03).
+#[test]
+fn a_variance_near_0_is_not_a_valley() {
+    let mut p = Problems::new();
+    let mut converged = 0;
+    for name in ["fit_q1_boundary", "fit_q2_diag_boundary"] {
+        let case = fit_case(name);
+        for step in 0..16 {
+            let mut request = case_request(&case, "generating_values");
+            scale_all(
+                &mut request["omega"],
+                caladrius_math::pow(10.0, -0.5 * f64::from(step)),
+            );
+            let answer = fit_ok(&request, name);
+            let status = answer["status"].as_str().unwrap().to_owned();
+            converged += usize::from(status == "converged");
+            if status == "singular" {
+                p.say(format!(
+                    "{name} variances x 1e-{}: {status}",
+                    0.5 * f64::from(step)
+                ));
+            }
+        }
+    }
+    p.finish("variance near 0");
+    assert!(converged == 32, "{converged} of 32 converged");
+}
+
 /// The fit of a data set of `rank_deficient_block.json` with the random effects in `order`.
 fn rank_deficient_request(
     oracle: &Value,
