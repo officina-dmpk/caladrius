@@ -637,25 +637,32 @@ impl Problem<'_> {
             .collect()
     }
 
-    /// Whether a variance of [`Self::collapsed`] is better larger. Far under the optimum the OFV is
-    /// flat in λ_k (its derivative is that in L_kk² times 2·L_kk²), so a step that overshot to a
-    /// variance of 1e-200 looks like an optimum. Each is raised by steps of 1 up to its start, from
-    /// no lower than [`COLLAPSE_DEPTH`] under it, the others unchanged.
-    fn a_variance_would_grow(&self, phi: &[f64], current: &Evaluation) -> bool {
+    /// The best point with one variance of [`Self::collapsed`] larger, when it beats `current` by
+    /// more than ε_out. Far under the optimum the OFV is flat in λ_k (its derivative is that in
+    /// L_kk² times 2·L_kk²), so a step that overshot to a variance of 1e-200 looks like an optimum.
+    /// Each is raised by steps of 1 up to its start, from no lower than [`COLLAPSE_DEPTH`] under
+    /// it, the others unchanged.
+    fn larger_variance(&self, phi: &[f64], current: &Evaluation) -> Option<(Vec<f64>, Evaluation)> {
         let start = self.layout.phi(&self.setup.start);
-        self.collapsed(phi).into_iter().any(|j| {
+        let mut best: Option<(Vec<f64>, Evaluation)> = None;
+        for j in self.collapsed(phi) {
             let top = at(&start, j);
             let from = at(phi, j).max(top - COLLAPSE_DEPTH);
-            (1..=COLLAPSE_DEPTH as usize)
-                .map(|n| from + n as f64)
-                .take_while(|x| *x <= top)
-                .any(|x| {
-                    let mut trial = phi.to_vec();
-                    put(&mut trial, j, x);
-                    self.eval_from(&trial, phi, current)
-                        .is_ok_and(|e| e.core < current.core - EPS_OUT)
-                })
-        })
+            let heights = (1..=COLLAPSE_DEPTH as usize).map(|n| from + n as f64);
+            for x in heights.take_while(|x| *x <= top) {
+                let mut trial = phi.to_vec();
+                put(&mut trial, j, x);
+                if let Ok(e) = self.eval_from(&trial, phi, current) {
+                    let limit = best
+                        .as_ref()
+                        .map_or(current.core - EPS_OUT, |(_, b)| b.core);
+                    if e.core < limit {
+                        best = Some((trial, e));
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// The stop test of a candidate with variances at 0 whose R is not positive definite
@@ -830,7 +837,32 @@ impl Problem<'_> {
             let mut confirmed: Option<(Vec<usize>, Mat)> = None;
             let mut steepest = false;
             if decrement <= EPS_OUT || decrement.is_nan() {
-                // The candidate: confirm by the Hessian.
+                // The candidate. A variance that overshot to 0 is taken back up first, and the
+                // iteration starts again from there with a new matrix.
+                if let Some((up, mut evaluation)) = self.larger_variance(&phi, &current) {
+                    self.setup
+                        .refresh_obs_hess(&self.layout.params(&up), &mut evaluation);
+                    phi = up;
+                    current = evaluation;
+                    iterations += 1;
+                    trace.push(self.row(iterations, &current, &phi, None, 0, None));
+                    grad = match self.gradient(&phi, &current) {
+                        Ok(g) => g,
+                        Err(f) => {
+                            let status = Status::of_failure(&f);
+                            return finish(status, phi, current, None, None, trace, iterations);
+                        }
+                    };
+                    let set = self.free_set(&phi, &grad.total);
+                    if let Ok(r) = self.hessian(&phi, &set, &current.warm(self.q())) {
+                        install(&mut h, &set, &r);
+                    }
+                    fresh = true;
+                    scaled = false;
+                    last_singular = None;
+                    continue;
+                }
+                // Confirm by the Hessian.
                 let r = match self.hessian(&phi, &set, &current.warm(self.q())) {
                     Ok(r) => r,
                     Err(f) => {
@@ -856,9 +888,7 @@ impl Problem<'_> {
                                 last.decrement = Some(delta);
                             }
                             let on_bound = (0..p).any(|j| self.layout.on_bound(&phi, j));
-                            let status = if self.a_variance_would_grow(&phi, &current) {
-                                Status::Singular
-                            } else if on_bound {
+                            let status = if on_bound {
                                 Status::AtBound
                             } else {
                                 Status::Converged
@@ -886,9 +916,7 @@ impl Problem<'_> {
                                 last.decrement = delta;
                             }
                             let on_bound = (0..p).any(|j| self.layout.on_bound(&phi, j));
-                            let status = if self.a_variance_would_grow(&phi, &current) {
-                                Status::Singular
-                            } else if on_bound {
+                            let status = if on_bound {
                                 Status::AtBound
                             } else {
                                 Status::Converged

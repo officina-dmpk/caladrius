@@ -436,7 +436,7 @@ fn from_sd(case: &PopFitCase, which: &[usize], by: f64) -> Value {
 #[test]
 fn a_far_start_is_never_converged_above_the_optimum() {
     let mut p = Problems::new();
-    let (mut converged, mut trapped) = (0, 0);
+    let mut converged = 0;
     for (name, which) in [
         ("fit_q1_h38", &[0][..]),
         ("fit_q2_diag", &[0]),
@@ -460,17 +460,35 @@ fn a_far_start_is_never_converged_above_the_optimum() {
                         answer["estimate"]["omega_full"]
                     ));
                 }
-            } else if excess > 1.0 {
-                trapped += 1;
             }
         }
     }
     p.finish("far starts");
-    // The trap is met: many of these starts do end on it, and are not called converged.
-    assert!(
-        converged >= 20 && trapped >= 20,
-        "{converged} converged, {trapped} trapped"
-    );
+    assert!(converged >= 80, "{converged} of 160 converged");
+}
+
+/// A fit that overshot to a variance of 0 is taken back up (POP-EST-03): from starting standard deviations 100 to
+/// 500 times too large (the slope of the diagonal case) and 100 to 10 000 times (the intercept of the block), every
+/// fit reaches the exact optimum. Before, 24 of 29 such starts of the first did not converge.
+#[test]
+fn a_fit_that_overshot_to_a_variance_of_0_comes_back_to_the_optimum() {
+    let mut p = Problems::new();
+    for (name, which, last) in [("fit_q2_diag", &[1][..], 2.7), ("fit_q2_block", &[0], 4.0)] {
+        let case = fit_case(name);
+        for step in 0..15 {
+            let exponent = 2.0 + (last - 2.0) * f64::from(step) / 14.0;
+            let by = caladrius_math::pow(10.0, exponent);
+            let answer = fit_ok(&from_sd(&case, which, by), name);
+            let excess = answer["ofv"].as_f64().unwrap() - f(&case.expected.ofv_full);
+            if answer["status"] != "converged" || excess.abs() > AbsoluteTolerance::POP_OFV.abs {
+                p.say(format!(
+                    "{name} {which:?} x {by:.0}: {}, OFV {excess:.3e} above the optimum",
+                    answer["status"]
+                ));
+            }
+        }
+    }
+    p.finish("back from a variance of 0");
 }
 
 /// A variance under the ratio of its start is not at 0 when the start was far too large: it keeps its exact

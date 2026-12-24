@@ -158,6 +158,24 @@ fn rows_of(a: &Mat, keep: &[usize]) -> Vec<Vec<f64>> {
         .collect()
 }
 
+/// The correlation matrix of the rows and columns `keep` of a covariance. A variance that underflows
+/// to 0 is correlated with nothing.
+fn correlation_of(c: &Mat, keep: &[usize]) -> Mat {
+    let mut out = Mat::zeros(keep.len(), keep.len());
+    for (a, &i) in keep.iter().enumerate() {
+        for (b, &j) in keep.iter().enumerate() {
+            let scale = (c.at(i, i) * c.at(j, j)).sqrt();
+            let value = if scale > 0.0 {
+                c.at(i, j) / scale
+            } else {
+                f64::from(u8::from(a == b))
+            };
+            out.set(a, b, value);
+        }
+    }
+    out
+}
+
 /// The flags of POP-EST-04 that do not need the matrices.
 fn flags(
     status: Status,
@@ -442,19 +460,7 @@ pub(crate) fn covariance(
     let (correlation, eigenvalues, condition_number) = match &printed_cov {
         Some(c) => {
             let k = moving.len();
-            let mut corr = Mat::zeros(k, k);
-            for (a, &i) in moving.iter().enumerate() {
-                for (b, &j) in moving.iter().enumerate() {
-                    let scale = (c.at(i, i) * c.at(j, j)).sqrt();
-                    // A variance that underflows to 0 is correlated with nothing.
-                    let value = if scale > 0.0 {
-                        c.at(i, j) / scale
-                    } else {
-                        f64::from(u8::from(a == b))
-                    };
-                    corr.set(a, b, value);
-                }
-            }
+            let corr = correlation_of(c, &moving);
             let e = symmetric_eigenvalues(&corr);
             let cond = match (e.first(), e.last()) {
                 (Some(max), Some(min)) if *min > 0.0 => Some(max / min),
@@ -481,5 +487,21 @@ pub(crate) fn covariance(
         },
         by_kind,
         correlations_by_kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_variance_that_underflows_gives_no_nan_in_the_correlation() {
+        let mut c = Mat::zeros(3, 3);
+        for (i, j, x) in [(0, 0, 4.0), (1, 1, 9.0), (0, 1, 3.0), (1, 0, 3.0)] {
+            c.set(i, j, x);
+        }
+        // The third variance is about (1e-170)^2: 0.
+        let rows = rows_of(&correlation_of(&c, &[0, 1, 2]), &[0, 1, 2]);
+        assert_eq!(rows, [[1.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     }
 }
