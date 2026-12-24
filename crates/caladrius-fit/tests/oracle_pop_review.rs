@@ -553,8 +553,7 @@ fn the_standard_error_of_an_omega_standard_deviation_follows_the_delta_method() 
 
 /// The correlation of a block has the delta-method SE of C_12 / sqrt(C_11 C_22) from the 3 by 3 covariance of
 /// (Omega_11, Omega_21, Omega_22) (POP-COV-04). The key `se.omega_correlation` mirrors `estimate.omega_correlation`;
-/// its name is the plainest, not the spec's. Fails today: the answer has no SE for the correlations (the review's
-/// blocker 2, card T-154 goal 4).
+/// its name is the plainest.
 #[test]
 fn the_standard_error_of_an_omega_correlation_follows_the_delta_method() {
     let (answer, c, idx, v) = block_fit();
@@ -1403,7 +1402,7 @@ fn theta_only_request() -> Value {
 }
 
 /// `initial` and `omega` given, `error_init` not: the error parameters are the two-stage means (POP-EST-05 item 2),
-/// so the start is `mixed` and `xi.a`, `xi.b` say `two_stage`. Fails today: kind `user`, source `moments`.
+/// so the start is `mixed` and `xi.a`, `xi.b` say `two_stage`.
 #[test]
 fn error_parameters_not_given_are_started_by_the_two_stage_method() {
     let mut p = Problems::new();
@@ -1621,4 +1620,166 @@ fn an_unidentifiable_slope_is_never_converged_in_any_unit() {
         "{} of 120 variants: {wrong:?}",
         wrong.len()
     );
+}
+
+/// POP-EST-05: the volume, the clearance and `ka` of a model whose only random effect is on `v` are all started.
+#[test]
+fn every_typical_value_left_out_is_started_by_the_two_stage_method() {
+    let answer = fit_ok(
+        &bare_request(None, &[], &["v"], "diagonal"),
+        "only v varies",
+    );
+    for k in ["cl", "v", "ka", "omega[v,v]", "xi.a", "xi.b"] {
+        assert_eq!(
+            answer["start"]["sources"][k].as_str(),
+            Some("two_stage"),
+            "start.sources[{k}]"
+        );
+    }
+}
+
+/// POP-EST-05 item 3: with theta and Omega given, too few individual fits do not refuse the fit. The error parameters
+/// start from the residuals and the answer says so.
+/// Six subjects of `pk1.oral_1`, with a lag per subject and a 3 % proportional pattern of fixed signs
+/// as the error (no random number).
+fn start_request(model: &str, lags: [f64; 6], times: impl Fn(usize) -> Vec<f64>) -> Value {
+    let subjects: Vec<Value> = lags
+        .iter()
+        .enumerate()
+        .map(|(i, lag)| {
+            let spread = [0.8, 1.25, 0.9, 1.1, 1.3, 0.75][i];
+            let (cl, v, ka) = (5.0 * spread, 50.0 * (2.0 - spread), 1.5);
+            let k: f64 = cl / v;
+            let time = times(i);
+            let conc: Vec<f64> = time
+                .iter()
+                .enumerate()
+                .map(|(j, t)| {
+                    let s = (t - lag).max(0.0);
+                    let sign = [1.0, -1.0, -1.0, 1.0][(i + j) % 4];
+                    100.0 * ka / (v * (ka - k))
+                        * (caladrius_math::exp(-k * s) - caladrius_math::exp(-ka * s))
+                        * (1.0 + 0.03 * sign)
+                })
+                .collect();
+            json!({ "id": format!("{}", i + 1), "dose": 100.0, "time": time, "y": conc })
+        })
+        .collect();
+    json!({
+        "model": model, "subjects": subjects, "random_effects": ["cl", "v"],
+        "omega_shape": "diagonal", "error_model": "proportional",
+    })
+}
+
+fn full_times(_: usize) -> Vec<f64> {
+    vec![0.25, 0.5, 1.0, 1.5, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0]
+}
+
+#[test]
+fn a_value_left_out_is_started_whatever_the_request_fixes() {
+    for (fixed, value, re) in [
+        ("ka", 1.5, "v"),
+        ("cl", 5.0, "v"),
+        ("k", 0.1, "v"),
+        ("v", 50.0, "cl"),
+    ] {
+        let mut req = start_request("pk1.oral_1", [0.0; 6], full_times);
+        req["random_effects"] = json!([re]);
+        req["fixed"] = json!({ fixed: value });
+        let answer = fit_ok(&req, &format!("`{fixed}` fixed"));
+        assert_eq!(answer["estimate"][fixed].as_f64(), Some(value), "{fixed}");
+        assert_eq!(answer["start"]["sources"][fixed].as_str(), Some("fixed"));
+        assert_eq!(answer["start"]["sources"][re].as_str(), Some("two_stage"));
+    }
+}
+
+#[test]
+fn a_computed_lag_does_not_pass_the_first_samples() {
+    let lags = [0.1, 0.1, 0.9, 0.9, 0.9, 0.9];
+    let req = start_request("pk1.oral_1_lag", lags, |i| {
+        let mut t = full_times(i);
+        if i > 1 {
+            t.drain(..2); // sampled from 1 h, after the lag
+        }
+        t
+    });
+    let answer = fit_ok(&req, "lags on both sides of the first sample");
+    assert_eq!(
+        answer["start"]["sources"]["tlag"].as_str(),
+        Some("two_stage")
+    );
+}
+
+#[test]
+fn the_computed_start_respects_the_bounds() {
+    let mut req = start_request("pk1.oral_1", [0.0; 6], full_times);
+    req["bounds"] = json!({ "ka": { "lower": 2.0, "upper": 6.0 } });
+    let answer = fit_ok(&req, "`ka` bounded away from its individual values");
+    let ka = answer["estimate"]["ka"].as_f64().unwrap();
+    assert!((2.0..=6.0).contains(&ka), "ka {ka}");
+
+    // The refusal of a 0 before the first positive observation says to bound `tlag`: it must work.
+    let mut req = start_request("pk1.oral_1_lag", [0.3; 6], full_times);
+    let refused = population_fit(&req).unwrap_err();
+    assert!(
+        refused.to_string().contains("bound or fix `tlag`"),
+        "{refused}"
+    );
+    req["bounds"] = json!({ "tlag": { "upper": 0.2 } });
+    match population_fit(&req) {
+        Ok(a) => assert!(a["estimate"]["tlag"].as_f64().unwrap() <= 0.2),
+        Err(e) => panic!("`tlag` bounded as the message says: {e}"),
+    }
+}
+
+#[test]
+fn a_missing_duration_is_named_whatever_else_is_missing() {
+    let mut req = start_request("pk1.iv_infusion", [0.0; 6], full_times);
+    req["random_effects"] = json!(["v"]);
+    for initial in [
+        json!({}),
+        json!({ "v": 50.0 }),
+        json!({ "v": 50.0, "cl": 5.0 }),
+    ] {
+        req["initial"] = initial;
+        let refused = population_fit(&req).unwrap_err().to_string();
+        assert!(refused.contains("needs the parameter `dur`"), "{refused}");
+    }
+}
+
+#[test]
+fn error_parameters_start_from_the_residuals_when_no_individual_fit_converges() {
+    let ids = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    let mut req = bare_request(Some(&[]), &ids, &["cl", "v"], "diagonal");
+    req["initial"] = json!({ "cl": 5.0, "v": 50.0, "ka": 1.5 });
+    req["omega"] = json!([[0.1, 0.0], [0.0, 0.1]]);
+    let answer = fit_ok(&req, "two observations per subject");
+    for k in ["xi.a", "xi.b"] {
+        assert_eq!(answer["start"]["sources"][k].as_str(), Some("moments"));
+    }
+    let note = answer["start"]["note"].as_str().unwrap_or_default();
+    assert!(note.contains("error_init"), "note: {note:?}");
+}
+
+/// POP-COV-04: no standard error on the diagonal of the correlations, none for a diagonal Omega, none for a fixed
+/// block, and the matrix is symmetric in the three kinds.
+#[test]
+fn the_correlations_that_are_not_estimated_have_no_standard_error() {
+    let (block, ..) = block_fit();
+    for kind in KINDS {
+        let m = &block["se_by_kind"][kind]["omega_correlation"];
+        assert!(m[0][0].is_null() && m[1][1].is_null(), "{kind}: {m}");
+        assert!(m[0][1].as_f64().is_some_and(|x| x > 0.0), "{kind}: {m}");
+        assert_eq!(m[0][1], m[1][0], "{kind}");
+    }
+    let diagonal = fit_ok(
+        &case_request(&fit_case("fit_q2_diag"), "generating_values"),
+        "diagonal",
+    );
+    let (fixed, _) = fixed_block_fit(&fit_case("fit_q2_block"));
+    for answer in [&diagonal, &fixed] {
+        let m = &answer["se"]["omega_correlation"];
+        assert_eq!(m.as_array().map(Vec::len), Some(2), "{m}");
+        assert!(!has_number(m), "{m}");
+    }
 }

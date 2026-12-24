@@ -469,11 +469,16 @@ impl PopPage {
         out
     }
 
-    /// The parameters without a random effect and without a starting value: the engine needs a
-    /// value for each (its two-stage start computes only those with a random effect).
+    /// The parameters that need a starting value and have none. The two-stage start computes those
+    /// of a one-compartment model, except the duration of the input; with two compartments it
+    /// computes none without a random effect.
     pub fn missing_values(&self) -> Vec<&'static str> {
+        let one = self
+            .model_info()
+            .is_some_and(|m| m.compartments == Compartments::One);
         self.parameters()
             .into_iter()
+            .filter(|n| !one || *n == "dur")
             .filter(|n| !self.random_effects.iter().any(|r| r == n))
             .filter(|n| self.initial.get(*n).is_none_or(|t| t.trim().is_empty()))
             .collect()
@@ -1111,10 +1116,14 @@ mod tests {
     }
 
     #[test]
-    fn starting_values_are_optional_text_and_a_parameter_without_effect_needs_one() {
+    fn starting_values_are_optional_text_and_only_what_the_engine_cannot_start_is_missing() {
         let mut page = PopPage::new(1);
         page.set_model("pk1.oral_1_lag");
-        assert_eq!(page.missing_values(), ["tlag"]);
+        assert!(page.missing_values().is_empty());
+        page.set_model("pk2.oral_1");
+        page.set_random_effect("ka", false);
+        assert_eq!(page.missing_values(), ["ka"]);
+        page.set_model("pk1.oral_1_lag");
         page.initial.insert("tlag".to_owned(), "0,5".to_owned());
         page.initial.insert("cl".to_owned(), "  ".to_owned());
         assert!(page.missing_values().is_empty());

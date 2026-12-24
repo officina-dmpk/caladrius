@@ -3,7 +3,7 @@
 //! the error parameters on the variance scale.
 //!
 //! It runs only for a fit (not for `evaluate_only`), only for the catalogue models (the test model
-//! has no individual fit), and only when the request leaves a typical value of a random effect or Ω
+//! has no individual fit), and only when the request leaves a typical value, Ω or an error parameter
 //! out. A value the request gives is used as given (POP-EST-05: "the user's initial values, where
 //! given, are used").
 
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use caladrius_models::ModelId;
 
 use crate::linalg::Mat;
-use crate::{ErrorModel, FitInput, FitOptions, FitStatus, Weighting};
+use crate::{Bounds, ErrorModel, FitFlag, FitInput, FitOptions, FitStatus, Weighting};
 
 use super::data::Subject;
 use super::phi::at;
@@ -35,6 +35,13 @@ pub(crate) struct TwoStage {
     pub note: Option<String>,
 }
 
+/// What the request leaves out besides the error parameters. Only a part that is needed can refuse
+/// the start (POP-EST-05 item 3).
+pub(crate) struct Needs<'a> {
+    pub theta: &'a [String],
+    pub omega: bool,
+}
+
 /// One parameter of an individual result, converting between the rate constant and the clearance
 /// of a one-compartment model (cl = k·v) when the individual fit used the other one (FIT-INI-01
 /// gives v and k). `None` when the result has neither.
@@ -50,6 +57,52 @@ fn individual_value(values: &BTreeMap<String, f64>, name: &str) -> Option<f64> {
     }
 }
 
+/// The largest share of a subject's first positive sampling time a computed lag may take, the rule
+/// FIT-INI-03 applies to one subject.
+const LAG_SHARE: f64 = 0.9;
+
+/// `x` brought inside the bounds the request gives for `name`.
+fn inside(bounds: &BTreeMap<String, Bounds>, name: &str, x: f64) -> f64 {
+    let b = bounds.get(name).copied().unwrap_or_default();
+    x.max(b.lower.unwrap_or(f64::NEG_INFINITY))
+        .min(b.upper.unwrap_or(f64::INFINITY))
+}
+
+/// The initial estimates of one individual fit in the parameters `names`, when the values FIT-INI-01
+/// generates cannot be used as they are: a parameter is held, bounded, or is a duration the request
+/// gives. The generated values are converted to the parameters of the population fit, the user's
+/// values replace them, and the bounds hold them. `None` when the data give no estimate.
+fn individual_start(
+    model: ModelId,
+    names: &[String],
+    held: &BTreeMap<String, f64>,
+    initial: &BTreeMap<String, f64>,
+    bounds: &BTreeMap<String, Bounds>,
+    s: &Subject,
+) -> Option<BTreeMap<String, f64>> {
+    let mut input = held.clone();
+    if let Some(d) = initial.get("dur") {
+        input.entry("dur".to_string()).or_insert(*d);
+    }
+    let generated = crate::initial_estimates(model, s.dose, &s.times, &s.y, &input).ok()?;
+    names
+        .iter()
+        .map(|n| {
+            let x = initial
+                .get(n)
+                .or_else(|| generated.get(n))
+                .copied()
+                .or_else(|| match n.as_str() {
+                    "cl" => {
+                        Some(generated.get("k")? * held.get("v").or_else(|| generated.get("v"))?)
+                    }
+                    _ => None,
+                })?;
+            Some((n.clone(), inside(bounds, n, x)))
+        })
+        .collect()
+}
+
 /// POP-EST-05 for the parameters `names` (the typical values of the population fit that are not
 /// fixed), given `fixed` (held typical values, passed to every individual fit) and `initial` (the
 /// user's values, used as the initial estimates of each individual fit when they name every
@@ -63,9 +116,16 @@ pub(crate) fn two_stage(
     error_model: ErrorModel,
     fixed: &BTreeMap<String, f64>,
     initial: &BTreeMap<String, f64>,
+    bounds: &BTreeMap<String, Bounds>,
+    needs: &Needs<'_>,
     subjects: &[Subject],
 ) -> Result<TwoStage, PopError> {
     let complete = names.iter().all(|n| initial.contains_key(n));
+    // FIT-INI-01 generates every parameter, as `v` and `k`, except a held `dur` or `tlag`.
+    let generated = !complete
+        && fixed.keys().all(|n| n == "dur" || n == "tlag")
+        && bounds.is_empty()
+        && !initial.contains_key("dur");
     let mut rows: Vec<Vec<f64>> = Vec::new();
     let mut xis: Vec<Vec<f64>> = Vec::new();
     let mut left_out = Vec::new();
@@ -78,24 +138,46 @@ pub(crate) fn two_stage(
         if let Some(d) = s.duration {
             options.fixed.insert("dur".to_string(), d);
         }
+        options.bounds = bounds.clone();
+        let start = if generated {
+            Some(BTreeMap::new())
+        } else if complete {
+            Some(
+                names
+                    .iter()
+                    .filter_map(|n| initial.get(n).map(|x| (n.clone(), inside(bounds, n, *x))))
+                    .collect(),
+            )
+        } else {
+            individual_start(model, names, &options.fixed, initial, bounds, s)
+        };
+        let Some(start) = start else {
+            left_out.push(s.id.clone());
+            continue;
+        };
         let input = FitInput {
             model,
             dose: s.dose,
             time: s.times.clone(),
             conc: s.y.clone(),
             weighting: Weighting::Uniform,
-            initial: if complete {
-                names
-                    .iter()
-                    .filter_map(|n| initial.get(n).map(|x| (n.clone(), *x)))
-                    .collect()
-            } else {
-                BTreeMap::new()
-            },
+            initial: start,
             options,
         };
         let row = crate::run(&input).ok().and_then(|r| {
-            if r.status() != FitStatus::Converged {
+            // On a bound the request gives, the value is the one the fit may use; on any other the
+            // subject is left out.
+            let usable = match r.status() {
+                FitStatus::Converged => true,
+                FitStatus::AtBound => r.flags().iter().all(|f| match f {
+                    FitFlag::AtBound { parameter, bound } => bounds
+                        .get(parameter)
+                        .is_some_and(|b| b.lower == Some(*bound) || b.upper == Some(*bound)),
+                    _ => true,
+                }),
+                _ => false,
+            };
+            if !usable {
                 return None;
             }
             let values = r.values();
@@ -120,10 +202,18 @@ pub(crate) fn two_stage(
     }
     let m2 = rows.len();
     if m2 < 2 {
+        let (option, give) = if needs.theta.is_empty() {
+            ("omega", "give the matrix `omega`")
+        } else {
+            (
+                "initial",
+                "give the typical values in `initial` and the matrix `omega`",
+            )
+        };
         return Err(invalid(
-            "initial",
+            option,
             format!(
-                "the two-stage start needs at least 2 subjects whose individual fit converges and {m2} did; give the typical values in `initial` and the matrix `omega`"
+                "the two-stage start needs at least 2 subjects whose individual fit converges and {m2} did; {give}"
             ),
         ));
     }
@@ -132,7 +222,7 @@ pub(crate) fn two_stage(
     for (j, name) in names.iter().enumerate() {
         let column: Vec<f64> = rows.iter().map(|r| at(r, j)).collect();
         let value = if random_effects.contains(name) {
-            if column.iter().any(|x| x.is_nan() || *x <= 0.0) {
+            if needs.theta.contains(name) && column.iter().any(|x| x.is_nan() || *x <= 0.0) {
                 return Err(invalid(
                     "initial",
                     format!(
@@ -144,7 +234,20 @@ pub(crate) fn two_stage(
         } else {
             column.iter().sum::<f64>() / n2
         };
-        theta.insert(name.clone(), value);
+        // The mean of the lags can pass the first samples of a subject, where the population
+        // prediction would then be 0.
+        let value = if name == "tlag" {
+            let first = subjects
+                .iter()
+                .flat_map(|s| s.times.iter().zip(&s.y))
+                .filter(|(t, y)| **t > 0.0 && **y > 0.0)
+                .map(|(t, _)| *t)
+                .fold(f64::INFINITY, f64::min);
+            value.min(LAG_SHARE * first)
+        } else {
+            value
+        };
+        theta.insert(name.clone(), inside(bounds, name, value));
     }
     // Ω⁰: the sample covariance of the logarithms, divisor m₂ − 1.
     let q = random_effects.len();
@@ -182,7 +285,7 @@ pub(crate) fn two_stage(
     }
     for (k, re) in random_effects.iter().enumerate() {
         let d = omega.at(k, k);
-        if !(d.is_finite() && d > 0.0) {
+        if needs.omega && !(d.is_finite() && d > 0.0) {
             return Err(invalid(
                 "omega",
                 format!(
@@ -192,7 +295,7 @@ pub(crate) fn two_stage(
         }
     }
     let mut note = None;
-    if block && super::dense::cholesky(&omega).is_none() {
+    if needs.omega && block && super::dense::cholesky(&omega).is_none() {
         for a in 0..q {
             for b in 0..q {
                 if a != b {

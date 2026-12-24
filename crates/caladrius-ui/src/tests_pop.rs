@@ -332,7 +332,12 @@ fn a_refusal_says_what_to_change_and_stores_nothing() {
     let mut app = with_demo();
     app.perform(vec![Action::NewPopFit]);
     if let Some(page) = app.state.pop.as_mut() {
+        // With two compartments the engine computes no starting value.
+        page.set_model("pk2.oral_1");
         page.set_random_effect("ka", false);
+        for (name, value) in [("cl", "3"), ("vc", "30"), ("q", "2"), ("vp", "20")] {
+            page.initial.insert(name.to_owned(), value.to_owned());
+        }
         assert_eq!(page.missing_values(), ["ka"]);
     }
     app.perform(vec![Action::RunPopFit]);

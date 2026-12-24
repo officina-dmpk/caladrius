@@ -864,6 +864,68 @@ pub fn load_pop_sealed(design: &str) -> Result<PopSealed, OracleError> {
     json(&pop_dir().join("sealed").join(format!("{design}.json")))
 }
 
+/// One independent fit of one sealed replicate (`oracle/scripts/pop_sealed_fit.R`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSealedFitRow {
+    pub replicate: usize,
+    /// The form of the objective (POP-OBJ-02, POP-OBJ-04), or `quadrature`.
+    pub form: String,
+    pub ofv: f64,
+    pub cl: f64,
+    pub v: f64,
+    pub ka: f64,
+    /// The largest projected gradient at the end of the reference fit.
+    pub gradient: f64,
+}
+
+impl PopSealedFitRow {
+    /// The typical value `name`, if the reference has it.
+    pub fn typical_value(&self, name: &str) -> Option<f64> {
+        match name {
+            "cl" => Some(self.cl),
+            "v" => Some(self.v),
+            "ka" => Some(self.ka),
+            _ => None,
+        }
+    }
+}
+
+/// The independent fits of a sealed design (`oracle/expected/pop/sealed_fit/<design>.json`, POP-ORA-04, D-06).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSealedFits {
+    pub design: String,
+    /// The form a pass/fail test reads; the others are informational.
+    pub reference_form: String,
+    pub fits: Vec<PopSealedFitRow>,
+}
+
+impl PopSealedFits {
+    /// The fits of one form, in the order of the replicates; an error if a replicate is missing or repeated.
+    pub fn form(
+        &self,
+        form: &str,
+        replicates: usize,
+    ) -> Result<Vec<&PopSealedFitRow>, OracleError> {
+        let mut rows: Vec<&PopSealedFitRow> = self.fits.iter().filter(|r| r.form == form).collect();
+        rows.sort_by_key(|r| r.replicate);
+        if rows.iter().map(|r| r.replicate).eq(1..=replicates) {
+            Ok(rows)
+        } else {
+            Err(OracleError::Inconsistent {
+                path: self.design.clone(),
+                message: format!(
+                    "the form `{form}` does not have one fit per replicate 1 to {replicates}"
+                ),
+            })
+        }
+    }
+}
+
+/// The independent fits of a sealed design.
+pub fn load_pop_sealed_fits(design: &str) -> Result<PopSealedFits, OracleError> {
+    json(&pop_dir().join("sealed_fit").join(format!("{design}.json")))
+}
+
 /// The sealed replicates of a design: dataset of replicate `k` (1-based) as subjects, in the order of the file.
 pub fn load_pop_sealed_replicate(
     sealed: &PopSealed,

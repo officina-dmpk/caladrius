@@ -41,16 +41,23 @@ pub(crate) struct Params {
     pub l: Mat,
     /// The moved error variables (FIT-ML-05).
     pub xi: Vec<f64>,
+    /// The elements of Ω the request holds (POP-EST-02), as given; NaN where Ω is free. L·Lᵀ gives
+    /// them back only to the last bit or two.
+    pub omega_held: Option<Mat>,
 }
 
 impl Params {
-    /// Ω = L·Lᵀ.
+    /// Ω = L·Lᵀ, with the held elements as the request gave them.
     pub fn omega(&self) -> Mat {
         let q = self.l.rows();
         let mut omega = Mat::zeros(q, q);
         for i in 0..q {
             for j in 0..=i {
-                let s: f64 = (0..=j).map(|k| self.l.at(i, k) * self.l.at(j, k)).sum();
+                let held = self.omega_held.as_ref().map(|h| h.at(i, j));
+                let s: f64 = match held {
+                    Some(x) if x.is_finite() => x,
+                    _ => (0..=j).map(|k| self.l.at(i, k) * self.l.at(j, k)).sum(),
+                };
                 omega.set(i, j, s);
                 omega.set(j, i, s);
             }
@@ -331,6 +338,40 @@ impl Layout {
         }
         jac
     }
+
+    /// The pairs (i, j), i > j, of the correlations of a block Ω, in the order of the rows of
+    /// [`Layout::correlation_jacobian`]; none for a diagonal Ω.
+    pub fn correlation_pairs(&self) -> Vec<(usize, usize)> {
+        if !self.block {
+            return Vec::new();
+        }
+        (0..self.base.l.rows())
+            .flat_map(|i| (0..i).map(move |j| (i, j)))
+            .collect()
+    }
+
+    /// ∂ρ_ij/∂φ at `p`, ρ_ij = Ω_ij/√(Ω_ii·Ω_jj): the chain rule on the rows of `user_jacobian`
+    /// (POP-COV-04).
+    pub fn correlation_jacobian(&self, p: &Params, user_jacobian: &Mat) -> Mat {
+        let pairs = self.correlation_pairs();
+        let omega = p.omega();
+        // The row of Ω_ij, i ≥ j, of a block: the lower triangle row by row after θ.
+        let row = |i: usize, j: usize| p.theta.len() + i * (i + 1) / 2 + j;
+        let mut jac = Mat::zeros(pairs.len(), user_jacobian.cols());
+        for (r, &(i, j)) in pairs.iter().enumerate() {
+            let (vi, vj) = (omega.at(i, i), omega.at(j, j));
+            let scale = 1.0 / (vi * vj).sqrt();
+            let rho = omega.at(i, j) * scale;
+            for c in 0..user_jacobian.cols() {
+                let d = scale * user_jacobian.at(row(i, j), c)
+                    - rho / 2.0
+                        * (user_jacobian.at(row(i, i), c) / vi
+                            + user_jacobian.at(row(j, j), c) / vj);
+                jac.set(r, c, d);
+            }
+        }
+        jac
+    }
 }
 
 /// ∂Ω_ij/∂L_ab for Ω = L·Lᵀ: δ_ia·L_jb + δ_ja·L_ib.
@@ -362,6 +403,7 @@ mod tests {
                 .collect(),
             l,
             xi: vec![0.04, 0.01],
+            omega_held: None,
         };
         let bounds = BTreeMap::new();
         let layout = Layout::new(

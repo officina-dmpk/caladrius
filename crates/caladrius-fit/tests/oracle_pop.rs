@@ -73,6 +73,10 @@
 //! asserted. An accepted row of `errors.json` that carries `expect_flags` is run as a full fit and the array
 //! `covariance.flags` of the answer must hold them.
 //!
+//! On `accurate`, every replicate is also compared with an independent FOCEI fit
+//! (`oracle/expected/pop/sealed_fit/accurate.json`, POP-ORA-04 check (i)). The mean of `cl` against the truth is
+//! printed, not asserted: that bias belongs to the FOCEI approximation (D-06, `METHOD_BIAS`).
+//!
 //! If T-153 renames fields, the adapter `population_fit` absorbs it, with one exception: the refusal rows of
 //! `errors.json` carry their own `request` JSON (in the vocabulary above), which the tests also give to the
 //! adapter unchanged, so a renamed request field must be accepted by the adapter in that JSON as well.
@@ -94,10 +98,10 @@ use std::fmt;
 
 use caladrius_testkit::{
     AbsoluteTolerance, POP_FORMS, POP_SEALED_DESIGNS, PopErrorCase, PopExactCase, PopFitCase,
-    PopFitStart, PopModel, PopOfvCase, PopSealed, PopSubject, list_pop_exact_cases,
+    PopFitStart, PopModel, PopOfvCase, PopSealed, PopSubject, Tolerance, list_pop_exact_cases,
     list_pop_fit_cases, list_pop_ofv_cases, load_pop_errors, load_pop_exact_case,
-    load_pop_fit_case, load_pop_ofv_case, load_pop_sealed, load_pop_sealed_replicate, pop_data_dir,
-    verify_pop_sealed,
+    load_pop_fit_case, load_pop_ofv_case, load_pop_sealed, load_pop_sealed_fits,
+    load_pop_sealed_replicate, pop_data_dir, verify_pop_sealed,
 };
 use serde_json::{Value, json};
 
@@ -741,6 +745,46 @@ fn print_recorded(design: &str, what: &str, truth: f64, estimates: &[f64]) {
     );
 }
 
+/// The typical values whose bias belongs to the FOCEI approximation and not to the engine (D-06 of
+/// `specs/differences.md`): their distance to the truth is printed, not asserted. What is asserted instead is
+/// stricter and holds for every typical value of the design: the engine equals the independent FOCEI fit on
+/// every replicate. `the_bias_left_to_the_method_is_in_the_reference` keeps this list honest.
+const METHOD_BIAS: [(&str, &str); 1] = [("accurate", "cl")];
+
+fn is_method_bias(design: &str, par: &str) -> bool {
+    METHOD_BIAS.contains(&(design, par))
+}
+
+/// The list of `METHOD_BIAS` is justified by the reference alone, without the engine: a typical value is on it
+/// exactly when the independent FOCEI fit misses the truth by more than the limit of the sealed file, and the
+/// marginal likelihood by quadrature, on the same data, misses it for none.
+#[test]
+fn the_bias_left_to_the_method_is_in_the_reference() {
+    let sealed = load_pop_sealed("accurate").unwrap();
+    let k = sealed.design.replicates;
+    let reference = load_pop_sealed_fits("accurate").unwrap();
+    assert_eq!(reference.reference_form, "linearised");
+    let c_bias = sealed.aggregate_checks.constants.c_bias;
+    for (par, truth) in &sealed.truth.typical_values {
+        let outside = |form: &str| {
+            let x: Vec<f64> = reference
+                .form(form, k)
+                .unwrap()
+                .iter()
+                .map(|r| r.typical_value(par).unwrap())
+                .collect();
+            let (mean, sd) = mean_sd(&x);
+            (mean - f(truth)).abs() > c_bias * sd / (k as f64).sqrt()
+        };
+        assert_eq!(
+            outside("linearised"),
+            is_method_bias("accurate", par),
+            "{par}: the independent FOCEI fit and METHOD_BIAS disagree"
+        );
+        assert!(!outside("quadrature"), "{par}: the quadrature is biased");
+    }
+}
+
 fn check_sealed_recovery(design: &str) {
     let sealed = load_pop_sealed(design).expect("the sealed design loads");
     verify_sealed_pinned(&sealed);
@@ -757,6 +801,17 @@ fn check_sealed_recovery(design: &str) {
     let mut not_converged: Vec<usize> = Vec::new();
     let mut at_bound: Vec<usize> = Vec::new();
     let c = &sealed.aggregate_checks.constants;
+    // The independent FOCEI fits, for an asserted design (POP-ORA-04 check (i))
+    let reference = sealed
+        .aggregate_checks
+        .asserted
+        .then(|| load_pop_sealed_fits(design).expect("the independent fits load"));
+    let reference = reference.as_ref().map(|r| {
+        r.form(&r.reference_form, k)
+            .expect("one independent fit per replicate")
+    });
+    let mut worst = (0.0_f64, 0.0_f64);
+    let mut problems = Vec::new();
     for rep in 1..=k {
         let subjects = load_pop_sealed_replicate(&sealed, rep).expect("the replicate loads");
         let request = model_request(&start, &subjects, "foce_i", "full", false);
@@ -771,6 +826,26 @@ fn check_sealed_recovery(design: &str) {
             _ => {
                 not_converged.push(rep);
                 continue;
+            }
+        }
+        if let Some(rows) = &reference {
+            let row = rows[rep - 1];
+            let gap = number(&answer["ofv"], "ofv") - row.ofv;
+            worst.1 = worst.1.max(gap.abs());
+            if gap.abs() > AbsoluteTolerance::POP_OFV.abs {
+                problems.push(format!(
+                    "replicate {rep}: the OFV differs from the independent fit by {gap:e}"
+                ));
+            }
+            for par in &pars {
+                let est = number(&answer["estimate"][par.as_str()], par);
+                let expected = row.typical_value(par).expect("a reference value");
+                worst.0 = worst.0.max((est / expected - 1.0).abs());
+                if !Tolerance::FIT_PARAMETERS.accepts(est, expected) {
+                    problems.push(format!(
+                        "replicate {rep}: {par} is {est:e}, the independent fit has {expected:e}"
+                    ));
+                }
             }
         }
         for (i, par) in pars.iter().enumerate() {
@@ -837,7 +912,12 @@ fn check_sealed_recovery(design: &str) {
             &xi_hat[i],
         );
     }
-    let mut problems = Vec::new();
+    if reference.is_some() {
+        eprintln!(
+            "{design}: against the independent FOCEI fits, largest relative gap of a typical value {:e}, largest OFV gap {:e}",
+            worst.0, worst.1
+        );
+    }
     if share_bad > MAX_NOT_CONVERGED_SHARE {
         problems.push(format!(
             "{} of {k} replicates did not converge (neither `converged` nor `at_bound`), more than the {:.0}% allowed",
@@ -863,7 +943,9 @@ fn check_sealed_recovery(design: &str) {
             mean - truth,
             c.nominal_coverage
         );
-        if (mean - truth).abs() > bias_limit {
+        if is_method_bias(design, par) {
+            eprintln!("{design} {par}: the distance to the truth is recorded, not asserted (D-06)");
+        } else if (mean - truth).abs() > bias_limit {
             problems.push(format!(
                 "{par}: mean {mean:e} differs from the truth {truth:e} by more than {bias_limit:e}"
             ));
