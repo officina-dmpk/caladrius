@@ -672,6 +672,10 @@ impl PopPage {
             }
         }
         if let Some(x) = duration {
+            // A held duration has no bounds; those stored with an estimated one go.
+            if let Some(bounds) = params.get_mut("bounds").and_then(Value::as_object_mut) {
+                bounds.remove("dur");
+            }
             if let Some(fixed) = params["fixed"].as_object_mut() {
                 fixed.insert("dur".to_owned(), json!(x));
             } else {

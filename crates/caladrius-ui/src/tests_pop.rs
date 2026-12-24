@@ -836,6 +836,89 @@ fn a_duration_edited_in_the_worksheet_is_the_one_the_pages_use() {
 }
 
 #[test]
+fn the_fit_button_starts_a_fit_that_follows_the_dose_row() {
+    let mut app = infusion_app("4");
+    app.perform(vec![Action::NewFit]);
+    app.state.fit.as_mut().unwrap().input = crate::modelinfo::Input::Infusion;
+    app.perform(vec![Action::FitChanged { regenerate: true }]);
+    let page = app.fit_page().unwrap();
+    assert!(page.duration_from_file());
+    assert_eq!(page.preview.error, None);
+    // The objective at the starting values is that of the same duration typed.
+    let followed = page.preview.wrss;
+    assert!(followed.is_some());
+    app.state.fit.as_mut().unwrap().type_duration(1.0);
+    app.perform(vec![Action::FitChanged { regenerate: false }]);
+    assert_eq!(app.fit_page().unwrap().preview.wrss, followed);
+    app.state.fit.as_mut().unwrap().use_file_duration();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Fit the model").click();
+    h.run_steps(3);
+    let page = h.state().fit_page().unwrap();
+    assert!(
+        page.analysis.is_some() && page.ok().is_some(),
+        "{:?}",
+        page.error
+    );
+}
+
+#[test]
+fn a_run_of_an_analysis_that_holds_its_route_or_duration_shows_them_as_held() {
+    use crate::nca::RouteChoice::Extravascular;
+    let mut app = infusion_app("4");
+    set_dose_duration(&mut app, "1", "0");
+    app.perform(vec![Action::NewAnalysis]);
+    let id = app.nca_page().unwrap().analysis.unwrap();
+    set_dose_duration(&mut app, "1", "2");
+    app.perform(vec![Action::RunAgain(id)]);
+    let page = app.nca_page().unwrap();
+    assert_eq!((page.route, page.file_duration), (Extravascular, Some(2.0)));
+    assert!(!page.route_from_file());
+
+    set_dose_duration(&mut app, "1", "0");
+    app.perform(vec![Action::NewFit]);
+    app.state.fit.as_mut().unwrap().input = crate::modelinfo::Input::Infusion;
+    app.perform(vec![
+        Action::FitChanged { regenerate: true },
+        Action::RunFit,
+    ]);
+    let id = app.fit_page().unwrap().analysis.unwrap();
+    set_dose_duration(&mut app, "1", "2");
+    app.perform(vec![Action::RunAgain(id)]);
+    let page = app.fit_page().unwrap();
+    assert_eq!((page.duration, page.file_duration), (1.0, Some(2.0)));
+    assert!(!page.duration_from_file());
+}
+
+#[test]
+fn picking_the_route_already_shown_is_a_choice() {
+    let mut app = infusion_app("4");
+    set_dose_duration(&mut app, "1", "0");
+    app.perform(vec![Action::NewAnalysis]);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let label = "Extravascular (oral, other)";
+    // The lists have no name of their own: open each until the routes show.
+    for n in 0..h.get_all_by_role(egui::accesskit::Role::ComboBox).count() {
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .nth(n)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        if h.query_by_label("IV bolus").is_some() {
+            break;
+        }
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+    assert!(!h.state().nca_page().unwrap().route_chosen);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert!(h.state().nca_page().unwrap().route_chosen);
+}
+
+#[test]
 fn a_stored_population_fit_that_estimates_the_duration_still_does_on_its_page() {
     let mut app = infusion_app("4");
     let answer = app
@@ -857,8 +940,11 @@ fn a_stored_population_fit_that_estimates_the_duration_still_does_on_its_page() 
     // A typed duration replaces it, and another model forgets it.
     let page = app.state.pop.as_mut().unwrap();
     page.duration = "2".to_owned();
+    page.kept
+        .insert("bounds".to_owned(), json!({ "dur": { "upper": 5.0 } }));
     let params = page.params().unwrap();
     assert_eq!(params["fixed"]["dur"], 2.0);
+    assert!(params["bounds"].get("dur").is_none());
     assert!(params["initial"].get("dur").is_none());
     page.duration.clear();
     page.set_model("pk1.oral_0");

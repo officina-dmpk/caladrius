@@ -710,6 +710,14 @@ impl UiApp {
                     self.refresh_overview();
                     self.refresh_sheet(worksheet);
                     self.follow_dose_rows();
+                    if self
+                        .state
+                        .fit
+                        .as_ref()
+                        .is_some_and(|p| p.worksheet == worksheet)
+                    {
+                        self.fit_preview();
+                    }
                 }
                 Action::ImportReload => {
                     if let Some(mut p) = self.pending.take() {

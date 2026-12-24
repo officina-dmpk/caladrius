@@ -352,12 +352,15 @@ pub fn central(
                         RouteChoice::IvBolus,
                         RouteChoice::IvInfusion,
                     ] {
-                        ui.selectable_value(&mut page.route, r, r.label());
+                        // Picking the route already shown is a choice too.
+                        if ui.selectable_value(&mut page.route, r, r.label()).clicked() {
+                            page.route_chosen = true;
+                            changed = true;
+                        }
                     }
                 });
             if page.route != before {
                 changed = true;
-                page.route_chosen = true;
             }
             if page.route == RouteChoice::IvInfusion {
                 ui.label("duration");

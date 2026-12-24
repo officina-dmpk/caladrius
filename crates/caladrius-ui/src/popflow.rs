@@ -210,6 +210,20 @@ impl UiApp {
                     run.match_reference(doses.as_ref());
                 }
                 self.adopt_run(&view);
+                // The run used what the analysis stores: a stored route or duration shows as such.
+                if let Some(page) = self.state.nca.as_mut().filter(|p| p.analysis == Some(id))
+                    && let Some(stored) = crate::nca::NcaPage::from_view(&view)
+                {
+                    page.route = stored.route;
+                    page.infusion_duration = stored.infusion_duration;
+                    page.route_chosen = stored.route_chosen;
+                }
+                if let Some(page) = self.state.fit.as_mut().filter(|p| p.analysis == Some(id))
+                    && let Some(stored) = crate::fit::FitPage::from_view(&view)
+                {
+                    page.duration = stored.duration;
+                    page.duration_typed = stored.duration_typed;
+                }
                 self.follow_dose_rows();
                 self.refresh_overview();
             }

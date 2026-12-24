@@ -2411,6 +2411,16 @@ fn a_duration_that_is_missing_or_not_positive_is_refused() {
         let message = run(&request).unwrap_err().message;
         assert!(message.contains(says), "{message}");
     }
+    let mut request = infusion_request(None, "fo");
+    request.subjects = None;
+    request.dataset_file = Some("table.csv".to_string());
+    request.dataset_text = Some(
+        "ID,TIME,DV,AMT,DUR,EVID\n1,0,,100,0,1\n1,1,4,,,0\n2,0,,100,0,1\n2,1,3,,,0\n".to_string(),
+    );
+    let message = run(&request).unwrap_err().message;
+    assert!(message.contains("needs the parameter `dur`"), "{message}");
+    request.fixed.insert("dur".to_string(), 2.0);
+    assert!(run(&request).is_ok());
     // Nobody gives one: the parameter is asked for.
     let mut request = infusion_request(None, "fo");
     for s in request.subjects.as_mut().unwrap() {

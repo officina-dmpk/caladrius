@@ -305,6 +305,8 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
                     ),
                 ));
             }
+            // 0 is a bolus, as an empty cell: the subject carries no duration.
+            let duration = duration.filter(|d| *d > 0.0);
             subject.doses.push((time, amount, duration));
             subject.rows.push((data_row, time, false));
         } else {
