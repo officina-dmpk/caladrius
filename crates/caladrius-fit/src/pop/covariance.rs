@@ -164,19 +164,19 @@ fn flags(
     iterations: usize,
     counts: &Counts,
     p: usize,
+    collapsed: bool,
     singular: bool,
 ) -> Vec<String> {
     let mut out = Vec::new();
     if status == Status::AtBound {
         out.push("at_bound");
     }
-    if matches!(status, Status::Converged | Status::AtBound) {
-        if (0..counts.omega_sd.len()).any(|k| counts.variance_collapsed(k)) {
-            out.push("omega_collapse");
-        }
-        if singular {
-            out.push("omega_singular");
-        }
+    // Both are false when the fit did not converge.
+    if collapsed {
+        out.push("omega_collapse");
+    }
+    if singular {
+        out.push("omega_singular");
     }
     if counts
         .eta_shrinkage
@@ -216,12 +216,35 @@ pub(crate) fn covariance(
         &problem.setup.random_effects,
         super::error_keys(problem.setup.error_model),
     );
-    let gone = problem.collapsed(&outcome.phi);
+    // R over the coordinates not on a bound (FIT-BND-02: the others are conditioned on), when the
+    // fit converged: its diagonal says which variances are at 0.
+    let converged = matches!(outcome.status, Status::Converged | Status::AtBound);
+    let warm = outcome.evaluation.warm(problem.setup.random_effects.len());
+    let unbound: Vec<usize> = (0..p_all)
+        .filter(|&j| !layout.on_bound(&outcome.phi, j))
+        .collect();
+    let whole = converged.then(|| match &outcome.hessian {
+        Some((set, r)) if *set == unbound => Ok(r.clone()),
+        _ => problem.hessian(&outcome.phi, &unbound, &warm),
+    });
+    let gone = match &whole {
+        Some(Ok(r)) => problem.held_variances(&outcome.phi, &unbound, r),
+        Some(Err(_)) => problem.collapsed(&outcome.phi),
+        None => Vec::new(),
+    };
+    let held = |k: usize| {
+        gone.iter()
+            .any(|&j| layout.coords.get(j) == Some(&Coord::OmegaLog(k)))
+    };
+    let at_zero: Vec<bool> = (0..counts.omega_sd.len())
+        .map(|k| held(k) && counts.variance_collapsed(k))
+        .collect();
     let flags = flags(
         outcome.status,
         outcome.iterations,
         counts,
         p_all,
+        at_zero.contains(&true),
         layout.block && !gone.is_empty(),
     );
     let empty = |why: &str| Errors {
@@ -253,32 +276,29 @@ pub(crate) fn covariance(
             .collect(),
         correlations_by_kind: BTreeMap::new(),
     };
-    if !matches!(outcome.status, Status::Converged | Status::AtBound) {
+    let Some(whole) = whole else {
         return empty("not_converged");
-    }
-    // The free coordinates not on a bound (FIT-BND-02: the others are conditioned on). A collapsed
-    // variance is conditioned on too: its log cannot reach the bound 0, and left in, its score
-    // spoils `s` and its own standard error is noise (POP-COV-03).
-    let free: Vec<usize> = (0..p_all)
-        .filter(|&j| !layout.on_bound(&outcome.phi, j) && !gone.contains(&j))
+    };
+    let (Some(gradient), Ok(whole)) = (&outcome.gradient, whole) else {
+        return empty("non_finite");
+    };
+    // A variance at 0 is conditioned on, like a parameter on a bound: its log cannot reach 0, and
+    // left in, its score spoils `s` and its own standard error is noise (POP-COV-03). The entries
+    // of L under it are 0 with it and go too: their score vanishes with them.
+    let keep: Vec<usize> = (0..unbound.len())
+        .filter(
+            |&a| match unbound.get(a).and_then(|&j| layout.coords.get(j)) {
+                Some(Coord::OmegaLog(k) | Coord::OmegaOff(_, k)) => !held(*k),
+                _ => true,
+            },
+        )
+        .collect();
+    let free: Vec<usize> = keep
+        .iter()
+        .filter_map(|&a| unbound.get(a).copied())
         .collect();
     let pf = free.len();
-    let Some(gradient) = &outcome.gradient else {
-        return empty("non_finite");
-    };
-    let warm = outcome.evaluation.warm(problem.setup.random_effects.len());
-    let plain = match &outcome.hessian {
-        Some((set, r)) if free.iter().all(|j| set.contains(j)) => {
-            let keep: Vec<usize> = (0..set.len())
-                .filter(|&a| set.get(a).is_some_and(|j| free.contains(j)))
-                .collect();
-            Ok(principal(r, &keep))
-        }
-        _ => problem.hessian(&outcome.phi, &free, &warm),
-    };
-    let Ok(plain) = plain else {
-        return empty("non_finite");
-    };
+    let plain = principal(&whole, &keep);
     let r = problem.covariance_hessian(&outcome.phi, &free, &warm, &plain);
     // S over the free set, in subject order (POP-DET-01).
     let mut s = Mat::zeros(pf, pf);
@@ -340,8 +360,8 @@ pub(crate) fn covariance(
             let spread = 1.0 - omega.at(i, j) * omega.at(i, j) / (omega.at(i, i) * omega.at(j, j));
             let at_one = spread.is_nan() || spread < OMEGA_COLLAPSE_RATIO * OMEGA_COLLAPSE_RATIO;
             (!gone.is_empty() && at_one)
-                || counts.variance_collapsed(i)
-                || counts.variance_collapsed(j)
+                || at_zero.get(i) == Some(&true)
+                || at_zero.get(j) == Some(&true)
         })
         .collect();
     let collapsed: Vec<String> = gone
@@ -425,7 +445,14 @@ pub(crate) fn covariance(
             let mut corr = Mat::zeros(k, k);
             for (a, &i) in moving.iter().enumerate() {
                 for (b, &j) in moving.iter().enumerate() {
-                    corr.set(a, b, c.at(i, j) / (c.at(i, i) * c.at(j, j)).sqrt());
+                    let scale = (c.at(i, i) * c.at(j, j)).sqrt();
+                    // A variance that underflows to 0 is correlated with nothing.
+                    let value = if scale > 0.0 {
+                        c.at(i, j) / scale
+                    } else {
+                        f64::from(u8::from(a == b))
+                    };
+                    corr.set(a, b, value);
                 }
             }
             let e = symmetric_eigenvalues(&corr);

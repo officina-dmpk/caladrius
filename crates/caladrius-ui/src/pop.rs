@@ -780,18 +780,20 @@ fn collapse_notes(answer: &Value) -> Vec<String> {
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default()
     };
-    let singular = list("flags").contains(&"omega_singular");
+    let labels = list("labels");
     list("collapsed")
         .into_iter()
         .map(|name| {
+            // Its variance still has a standard error: only its own part, beside the others, is 0.
+            let shared = labels.contains(&format!("omega[{name},{name}]").as_str());
             let name = modelinfo::parameter_label(name, false);
-            if singular {
+            if shared {
                 format!(
                     "The random effect on {name} varies only together with the others (Ω is singular): the data do not separate them. A correlation held at ±1 has no standard error; try a diagonal Ω or one random effect fewer."
                 )
             } else {
                 format!(
-                    "The variance of the random effect on {name} fell to 0: the data show no difference between subjects for it. It is held there and has no standard error; try the model without this random effect."
+                    "The variance of the random effect on {name} fell to 0: the data do not show a difference between subjects for it beyond the residual error. It is held there and has no standard error; try the model without this random effect."
                 )
             }
         })
@@ -1678,20 +1680,20 @@ mod tests {
 
     #[test]
     fn a_collapsed_variance_is_said_in_a_sentence() {
-        let answer = |flag: &str| {
+        let answer = |label: &str| {
             json!({ "notes": ["kept"],
-                "covariance": { "flags": [flag], "collapsed": ["v"] } })
+                "covariance": { "flags": [], "labels": [label], "collapsed": ["v"] } })
         };
-        let notes = collapse_notes(&answer("omega_collapse"));
+        let notes = collapse_notes(&answer("omega[cl,cl]"));
         assert_eq!(notes.len(), 1);
         assert!(
             notes[0].contains("random effect on V fell to 0"),
             "{notes:?}"
         );
-        let notes = collapse_notes(&answer("omega_singular"));
+        let notes = collapse_notes(&answer("omega[v,v]"));
         assert!(notes[0].contains("Ω is singular"), "{notes:?}");
         assert!(collapse_notes(&json!({ "covariance": { "flags": [] } })).is_empty());
-        assert_eq!(summary(&answer("omega_collapse"), &[]).notes.len(), 2);
+        assert_eq!(summary(&answer("omega[cl,cl]"), &[]).notes.len(), 2);
     }
 
     #[test]

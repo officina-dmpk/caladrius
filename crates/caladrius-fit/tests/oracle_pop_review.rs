@@ -417,6 +417,209 @@ fn a_rank_one_block_has_the_standard_errors_of_an_independent_program() {
     p.finish("rank-one block");
 }
 
+/// The request of a case with the starting standard deviation of the random effects `which` multiplied by `by`.
+fn from_sd(case: &PopFitCase, which: &[usize], by: f64) -> Value {
+    let mut request = case_request(case, "generating_values");
+    let n = request["omega"].as_array().unwrap().len();
+    let factor = |k: usize| if which.contains(&k) { by } else { 1.0 };
+    for i in 0..n {
+        for j in 0..n {
+            let x = request["omega"][i][j].as_f64().unwrap();
+            request["omega"][i][j] = json!(x * factor(i) * factor(j));
+        }
+    }
+    request
+}
+
+/// From a start far too large the first step can overshoot to a variance of 1e-200, where the OFV is flat in its
+/// log and tens of units above the optimum: that is never `converged` (POP-EST-03).
+#[test]
+fn a_far_start_is_never_converged_above_the_optimum() {
+    let mut p = Problems::new();
+    let (mut converged, mut trapped) = (0, 0);
+    for (name, which) in [
+        ("fit_q1_h38", &[0][..]),
+        ("fit_q2_diag", &[0]),
+        ("fit_q2_diag", &[1]),
+        ("fit_q2_diag", &[0, 1]),
+        ("fit_q2_block", &[0]),
+        ("fit_q2_block", &[0, 1]),
+        ("fit_q2_diag_boundary", &[0, 1]),
+        ("fit_q2_block_boundary", &[0, 1]),
+    ] {
+        let case = fit_case(name);
+        for step in 0..20 {
+            let by = caladrius_math::pow(10.0, 2.0 + 0.15 * f64::from(step));
+            let answer = fit_ok(&from_sd(&case, which, by), name);
+            let excess = answer["ofv"].as_f64().unwrap() - f(&case.expected.ofv_full);
+            if answer["status"] == "converged" {
+                converged += 1;
+                if excess > AbsoluteTolerance::POP_OFV.abs {
+                    p.say(format!(
+                        "{name} {which:?} x {by:.0}: OFV {excess:.3e} above the optimum, Omega {}",
+                        answer["estimate"]["omega_full"]
+                    ));
+                }
+            } else if excess > 1.0 {
+                trapped += 1;
+            }
+        }
+    }
+    p.finish("far starts");
+    // The trap is met: many of these starts do end on it, and are not called converged.
+    assert!(
+        converged >= 20 && trapped >= 20,
+        "{converged} converged, {trapped} trapped"
+    );
+}
+
+/// A variance under the ratio of its start is not at 0 when the start was far too large: it keeps its exact
+/// standard errors, and nothing is said of a collapse (POP-COV-03).
+#[test]
+fn an_estimable_variance_far_under_its_start_keeps_its_standard_errors() {
+    let mut p = Problems::new();
+    let mut checked = 0;
+    for (name, which) in [
+        ("fit_q1_h38", &[0][..]),
+        ("fit_q2_diag", &[1]),
+        ("fit_q2_block", &[0]),
+        ("fit_q2_block", &[1]),
+    ] {
+        let case = fit_case(name);
+        for by in [100.0, 178.0, 316.0, 1000.0, 10_000.0] {
+            let answer = fit_ok(&from_sd(&case, which, by), name);
+            if answer["status"] != "converged" {
+                continue;
+            }
+            checked += 1;
+            let block = &answer["covariance"];
+            if block.get("collapsed").is_some() || block["flags"].to_string().contains("omega_") {
+                p.say(format!("{name} {which:?} x {by}: {}", block["flags"]));
+            }
+            let labels = case.standard_errors["parameters"].as_array().unwrap();
+            for kind in KINDS {
+                for (i, label) in labels.iter().enumerate() {
+                    let expected = case.standard_errors[kind][i].as_f64().unwrap();
+                    let label = label.as_str().unwrap();
+                    let actual = labelled(&answer["se_by_kind"][kind], label).unwrap_or(f64::NAN);
+                    if !Tolerance::POP_SE.accepts(actual, expected) {
+                        p.say(format!(
+                            "{name} {which:?} x {by} {kind} {label}: engine {actual:e}, exact {expected:e}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    p.finish("estimable variance, far start");
+    assert!(checked >= 10, "{checked} of 20 fits converged");
+}
+
+/// A block that has lost two ranks, or all of them: the standard errors do not depend on the order of the random
+/// effects and are those of an independent program (`oracle/scripts/pop_rank_one_se.R`).
+#[test]
+fn a_block_that_lost_several_ranks_has_the_same_standard_errors_in_every_order() {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../oracle/expected/pop/rank_deficient_block.json"
+    ))
+    .unwrap();
+    let start = [4.0, 0.04, 0.0004];
+    let mut p = Problems::new();
+    for (name, orders) in [
+        (
+            "rank_one",
+            &[&[0, 1, 2][..], &[2, 1, 0], &[1, 0, 2], &[2, 0, 1]][..],
+        ),
+        ("zero", &[&[0, 1], &[1, 0]]),
+    ] {
+        let reference = &oracle[name];
+        let expected = |kind: &str, label: &str| {
+            let names = reference["parameters"].as_array().unwrap();
+            let i = names.iter().position(|n| n == label).unwrap();
+            reference[kind][i].as_f64().unwrap()
+        };
+        for order in orders {
+            let q = order.len();
+            let omega: Vec<Vec<f64>> = (0..q)
+                .map(|i| {
+                    (0..q)
+                        .map(|j| if i == j { start[order[i]] } else { 0.0 })
+                        .collect()
+                })
+                .collect();
+            let subjects: Vec<Value> = reference["y"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, y)| json!({ "id": format!("S{i}"), "dose": 1.0, "time": oracle["time"], "y": y }))
+                .collect();
+            let answer = fit_ok(
+                &json!({
+                    "model": "identity_linear", "initial": { "theta1": 10.0, "theta2": -0.8 },
+                    "random_effects": order.iter().map(|k| format!("t{k}")).collect::<Vec<_>>(),
+                    "omega": omega, "omega_shape": "block", "error_model": "additive", "error_init": [1.0],
+                    "options": { "method": "foce_i", "ofv_convention": "full" },
+                    "model_options": { "z_powers": order }, "subjects": subjects,
+                }),
+                name,
+            );
+            let what = format!("{name} {order:?}");
+            let block = &answer["covariance"];
+            let lost = if name == "zero" { q } else { q - 1 };
+            if answer["status"] != "converged"
+                || block["collapsed"].as_array().map(Vec::len) != Some(lost)
+                || !block["flags"].to_string().contains("omega_singular")
+            {
+                p.say(format!(
+                    "{what}: {}, {}, {}",
+                    answer["status"], block["flags"], block["collapsed"]
+                ));
+                continue;
+            }
+            let ofv = answer["ofv"].as_f64().unwrap() - reference["ofv"].as_f64().unwrap();
+            if ofv.abs() > AbsoluteTolerance::POP_OFV.abs {
+                p.say(format!("{what}: OFV off by {ofv:e}"));
+            }
+            assert!(
+                !block["correlation"].to_string().contains("null"),
+                "{block}"
+            );
+            assert!(
+                !block["eigenvalues"].to_string().contains("null"),
+                "{block}"
+            );
+            for kind in KINDS {
+                let se = &answer["se_by_kind"][kind];
+                let mut check = |label: &str, actual: &Value| {
+                    let (actual, expected) =
+                        (actual.as_f64().unwrap_or(f64::NAN), expected(kind, label));
+                    if !Tolerance::POP_SE.accepts(actual, expected) {
+                        p.say(format!(
+                            "{what} {kind} {label}: engine {actual:e}, expected {expected:e}"
+                        ));
+                    }
+                };
+                check("theta1", &se["theta1"]);
+                check("theta2", &se["theta2"]);
+                check("sigma", &se["xi"]["a"]);
+                for i in 0..q {
+                    for j in 0..=i {
+                        let actual = &se["omega_full"][i][j];
+                        assert!(name != "zero" || actual.is_null(), "{what} {kind}: {se}");
+                        // `r` and `sandwich` of Omega hold the step error of R (wiki/open.md).
+                        if name == "rank_one" && kind == "s" {
+                            let (a, b) = (order[i].max(order[j]), order[i].min(order[j]));
+                            check(&format!("omega[{a},{b}]"), actual);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    p.finish("rank-deficient block");
+}
+
 // ---------------------------------------------------------------- item 1b: the printed kind (POP-COV-01)
 
 fn with_covariance_kind(mut request: Value, kind: &str) -> Value {

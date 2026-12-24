@@ -13,6 +13,9 @@ What was still open when the board was removed (December 2026), carried over fro
 
 - An additive error whose variance is near or under 1e-6 in the unit of the data: the step of its differences has a floor of that size (`XI_STEP_FLOOR`), and the fit is `converged` 1.5e-5 to 6e-4 above the best OFV (measured on exact cases with the data in units 1e3 and 1e5 times larger). Another unit avoids it.
 - A start of Ω far below the generating value can end `inner_failed` (block Ω of `fit_q2_block_boundary`, seen with a starting variance 3e-3 and 3e-2 times it; 58 of 240 variants of start and unit in all). None of the 32 block variants of the test does (0.3 to 1000 times it, data multiplied by 0.37 to 12.7).
+- A block Ω whose variances are all 0 often ends `inner_failed` at the optimum (14 of 20 simulated fits), where the diagonal Ω converges.
+- A start of Ω 100 times too large (as a standard deviation) can end `singular`, far above the optimum: the first step overshoots to a variance of 0. It is no longer called `converged`, but the engine does not go back by itself.
+- The `r` and `sandwich` errors of the elements of Ω hold a step error of R when an effect is on a small scale (a slope of t²: up to 0.7 % on a 3×3 block of rank one, depending on the order of the effects). `s` and the typical values do not.
 - Influence (`pop.influence`) still keeps a collapsed variance in its one-step matrices; the covariance of the fit holds it (POP-COV-03).
 - From the review of the estimation (Q-029, T-154, T-188): the two-stage start drops most subjects with a combined error; some code comments contradict the spec.
 - The NCA page follows an infusion of the dose row, but not a route column: without an infusion it sends the route it shows.
