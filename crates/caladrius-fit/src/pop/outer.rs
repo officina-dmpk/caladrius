@@ -33,6 +33,13 @@ pub(crate) const EPS_OUT: f64 = 1e-8;
 /// Units of rounding a second difference of the OFV can hold in one entry of R: its stencil adds four
 /// evaluations, each known to about one ε·Σ(|OFV_i| + n_i) (POP-EST-03, "flat direction").
 const HESSIAN_NOISE_UNITS: f64 = 4.0;
+/// The curvature of the OFV in λ_k = ln L_kk under which a variance far below its start is at 0
+/// (POP-COV-03). At a variance of 0 it vanishes like L_kk²; at an estimable one it is of the order
+/// of the number of subjects. Measured on the exact cases from starts 0.1 to 1e8 times the
+/// generating value: at most 7.5e-5 on 416 variances at 0, at least 19.7 on 436 estimable ones.
+const COLLAPSE_CURVATURE: f64 = 1e-3;
+/// How far under its start, in λ_k, a collapsed variance is raised from: e⁻³⁰ of the start is 0.
+const COLLAPSE_DEPTH: f64 = 30.0;
 
 /// K_max, the limit of accepted outer iterations. OP-11, waits for Q-026. Measured (T-154): the
 /// 12 exact fit cases take 5 to 40 iterations (40 on `fit_q2_block_boundary` from the far start,
@@ -205,6 +212,17 @@ pub(crate) fn spd_inverse(a: &Mat) -> Option<Mat> {
         }
     }
     Some(inv)
+}
+
+/// The rows and columns `keep` of a square matrix.
+pub(crate) fn principal(a: &Mat, keep: &[usize]) -> Mat {
+    let mut out = Mat::zeros(keep.len(), keep.len());
+    for (x, &i) in keep.iter().enumerate() {
+        for (y, &j) in keep.iter().enumerate() {
+            out.set(x, y, a.at(i, j));
+        }
+    }
+    out
 }
 
 /// The least eigenvalue of k_i·R_ij·k_j over the coordinates `kept`; −∞ when it is not finite.
@@ -593,6 +611,79 @@ impl Problem<'_> {
             .collect()
     }
 
+    /// The coordinates λ_k = ln L_kk with L_kk under [`OMEGA_COLLAPSE_RATIO`] times its start: the
+    /// variances that may have collapsed. For a diagonal Ω, L_kk = ω_k; for a block, it is what the
+    /// random effect k adds to the ones before it, and Ω is singular at 0. A start far too large
+    /// passes this ratio at an ordinary optimum too: [`Self::held_variances`] settles it.
+    pub fn collapsed(&self, phi: &[f64]) -> Vec<usize> {
+        let start = self.layout.phi(&self.setup.start);
+        let limit = caladrius_math::log(OMEGA_COLLAPSE_RATIO);
+        (0..phi.len())
+            .filter(|&j| {
+                matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
+                    && at(phi, j) - at(&start, j) < limit
+            })
+            .collect()
+    }
+
+    /// The coordinates of [`Self::collapsed`] whose curvature has vanished (`r` over `set`, under
+    /// [`COLLAPSE_CURVATURE`]): the variances that are at 0, and held (POP-COV-03).
+    pub fn held_variances(&self, phi: &[f64], set: &[usize], r: &Mat) -> Vec<usize> {
+        let low = self.collapsed(phi);
+        set.iter()
+            .enumerate()
+            .filter(|&(a, j)| low.contains(j) && r.at(a, a).abs() < COLLAPSE_CURVATURE)
+            .map(|(_, &j)| j)
+            .collect()
+    }
+
+    /// Whether a variance of [`Self::collapsed`] is better larger. Far under the optimum the OFV is
+    /// flat in λ_k (its derivative is that in L_kk² times 2·L_kk²), so a step that overshot to a
+    /// variance of 1e-200 looks like an optimum. Each is raised by steps of 1 up to its start, from
+    /// no lower than [`COLLAPSE_DEPTH`] under it, the others unchanged.
+    fn a_variance_would_grow(&self, phi: &[f64], current: &Evaluation) -> bool {
+        let start = self.layout.phi(&self.setup.start);
+        self.collapsed(phi).into_iter().any(|j| {
+            let top = at(&start, j);
+            let from = at(phi, j).max(top - COLLAPSE_DEPTH);
+            (1..=COLLAPSE_DEPTH as usize)
+                .map(|n| from + n as f64)
+                .take_while(|x| *x <= top)
+                .any(|x| {
+                    let mut trial = phi.to_vec();
+                    put(&mut trial, j, x);
+                    self.eval_from(&trial, phi, current)
+                        .is_ok_and(|e| e.core < current.core - EPS_OUT)
+                })
+        })
+    }
+
+    /// The stop test of a candidate with variances at 0 whose R is not positive definite
+    /// (POP-EST-03): their curvature is rounding noise, so they are held and the Newton decrement
+    /// is that of the others. What going on to a variance of 0 can still gain is added: near 0 the
+    /// OFV is linear in L_kk², so it is half the derivative in λ_k. `None` when no variance is held
+    /// or the rest is not positive definite.
+    fn decrement_without_collapsed(
+        &self,
+        phi: &[f64],
+        set: &[usize],
+        r: &Mat,
+        g: &[f64],
+    ) -> Option<f64> {
+        let gone = self.held_variances(phi, set, r);
+        let (held, kept): (Vec<usize>, Vec<usize>) =
+            (0..set.len()).partition(|&a| set.get(a).is_some_and(|j| gone.contains(j)));
+        if held.is_empty() {
+            return None;
+        }
+        let gradient = |a: &usize| set.get(*a).map_or(0.0, |&j| at(g, j));
+        let left: f64 = held.iter().map(|a| 0.5 * gradient(a).abs()).sum();
+        let inverse = spd_inverse(&principal(r, &kept))?;
+        let g_kept: Vec<f64> = kept.iter().map(gradient).collect();
+        let (_, delta) = direction(&inverse, &g_kept, &set_local(&kept));
+        Some(delta + left)
+    }
+
     fn row(
         &self,
         iteration: usize,
@@ -642,16 +733,9 @@ impl Problem<'_> {
             .map(|(value, subject)| value.core.abs() + subject.y.len() as f64)
             .sum();
         let floor = HESSIAN_NOISE_UNITS * set.len() as f64 * f64::EPSILON * size;
-        let start = self.layout.phi(&self.setup.start);
+        let gone = self.collapsed(phi);
         let kept: Vec<usize> = (0..set.len())
-            .filter(|&a| {
-                let Some(&j) = set.get(a) else {
-                    return false;
-                };
-                let collapsed = matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
-                    && at(phi, j) - at(&start, j) < caladrius_math::log(OMEGA_COLLAPSE_RATIO);
-                !collapsed
-            })
+            .filter(|&a| set.get(a).is_some_and(|j| !gone.contains(j)))
             .collect();
         let steps: Vec<f64> = set
             .iter()
@@ -772,7 +856,9 @@ impl Problem<'_> {
                                 last.decrement = Some(delta);
                             }
                             let on_bound = (0..p).any(|j| self.layout.on_bound(&phi, j));
-                            let status = if on_bound {
+                            let status = if self.a_variance_would_grow(&phi, &current) {
+                                Status::Singular
+                            } else if on_bound {
                                 Status::AtBound
                             } else {
                                 Status::Converged
@@ -792,6 +878,31 @@ impl Problem<'_> {
                         decrement = delta;
                     }
                     None => {
+                        let delta = self
+                            .decrement_without_collapsed(&phi, &set, &r, &grad.total)
+                            .filter(|delta| resolved && *delta <= EPS_OUT);
+                        if delta.is_some() {
+                            if let Some(last) = trace.last_mut() {
+                                last.decrement = delta;
+                            }
+                            let on_bound = (0..p).any(|j| self.layout.on_bound(&phi, j));
+                            let status = if self.a_variance_would_grow(&phi, &current) {
+                                Status::Singular
+                            } else if on_bound {
+                                Status::AtBound
+                            } else {
+                                Status::Converged
+                            };
+                            return finish(
+                                status,
+                                phi,
+                                current,
+                                Some(grad),
+                                Some((set, r)),
+                                trace,
+                                iterations,
+                            );
+                        }
                         let close = last_singular.as_ref().is_some_and(|prev| {
                             set.iter().all(|&j| {
                                 let k = self.step_of(&phi, j, self.hessian_fraction(j));
