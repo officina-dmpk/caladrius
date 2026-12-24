@@ -919,12 +919,14 @@ fn pop_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
         }
         app
     });
-    add("78-fit-duration-of-the-dose-row-light", &|| {
+    add("78-fit-duration-typed-over-the-dose-row-light", &|| {
         let mut app = infusions();
         app.perform(vec![Action::NewFit]);
         if let Some(page) = app.state.fit.as_mut() {
             page.input = Input::Infusion;
             page.subject = "2".to_owned();
+            // Typed: the page offers the way back to the dose row.
+            page.type_duration(3.0);
         }
         app.perform(vec![Action::FitChanged { regenerate: true }]);
         app

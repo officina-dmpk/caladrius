@@ -555,12 +555,7 @@ impl UiApp {
             Some(mut page) => {
                 self.refresh_sheet(page.worksheet);
                 let file = self.dose_duration(page.worksheet, &page.subject, Purpose::Nca);
-                if view.pointer("/spec/route").is_some_and(|r| !r.is_null()) {
-                    // The route the analysis was run with stays, whatever the dose row says.
-                    page.file_duration = file;
-                } else {
-                    page.follow_file_duration(file);
-                }
+                page.follow_file_duration(file);
                 self.state.nca = Some(page);
                 self.state.fit = None;
                 self.state.sim = None;
@@ -688,6 +683,7 @@ impl UiApp {
                     }
                     self.refresh_overview();
                     self.refresh_sheet(worksheet);
+                    self.follow_dose_rows();
                     if self
                         .state
                         .fit
@@ -713,6 +709,7 @@ impl UiApp {
                     let _ = self.call("data.set_column", params);
                     self.refresh_overview();
                     self.refresh_sheet(worksheet);
+                    self.follow_dose_rows();
                 }
                 Action::ImportReload => {
                     if let Some(mut p) = self.pending.take() {

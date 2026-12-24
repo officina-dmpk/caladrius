@@ -499,13 +499,7 @@ fn an_infusion_on_a_worksheet_without_durations_asks_for_one_and_runs_with_it() 
     let mut h = harness(app);
     h.run_steps(3);
     assert_eq!(labels(&h, "Infusion duration"), 1);
-    assert_eq!(
-        labels(
-            &h,
-            "Give the infusion duration: the population fit holds it for every subject."
-        ),
-        1
-    );
+    assert_eq!(labels(&h, NO_DURATION), 1);
 
     let mut app = indometh_app();
     let made = app
@@ -670,9 +664,9 @@ fn the_individual_fit_follows_the_duration_of_the_dose_row() {
     assert_eq!(set(&mut app, &infusion), 1.0);
     assert_eq!(set(&mut app, &|p| p.subject = "2".to_owned()), 2.0);
     // A typed value stays, also for another subject.
-    assert_eq!(set(&mut app, &|p| p.duration = 3.0), 3.0);
+    assert_eq!(set(&mut app, &|p| p.type_duration(3.0)), 3.0);
     assert_eq!(set(&mut app, &|p| p.subject = "3".to_owned()), 3.0);
-    assert_eq!(set(&mut app, &|p| p.duration = 4.0), 4.0);
+    assert_eq!(set(&mut app, &|p| p.type_duration(4.0)), 4.0);
     app.perform(vec![Action::RunFit]);
     let page = app.state.fit.as_ref().unwrap();
     let id = page.analysis.unwrap_or_else(|| panic!("{:?}", page.error));
@@ -681,6 +675,12 @@ fn the_individual_fit_follows_the_duration_of_the_dose_row() {
         .execute("analysis.get", json!({ "analysis": id }))
         .unwrap();
     assert_eq!(view["spec"]["options"]["fixed"], json!({ "dur": 4.0 }));
+    // It stays even after a subject whose dose row gives the same value.
+    assert_eq!(set(&mut app, &|p| p.subject = "1".to_owned()), 4.0);
+    assert_eq!(set(&mut app, &|p| p.use_file_duration()), 1.0);
+    // Typing the value that an untouched field would show is a choice too.
+    assert_eq!(set(&mut app, &|p| p.type_duration(1.0)), 1.0);
+    assert_eq!(set(&mut app, &|p| p.subject = "2".to_owned()), 1.0);
     // A stored fit keeps the duration it was run with; one stored without it takes the file's.
     for (fixed, shown) in [(json!({ "dur": 1.0 }), 1.0), (json!({}), 4.0)] {
         let made = app
@@ -713,7 +713,8 @@ fn the_nca_takes_the_infusion_of_the_dose_row_until_another_route_is_chosen() {
     app.state.nca.as_mut().unwrap().subject = "2".to_owned();
     app.perform(vec![Action::RunNca]);
     assert_eq!(route(&app), (IvInfusion, 2.0));
-    app.state.nca.as_mut().unwrap().route = Extravascular;
+    let page = app.state.nca.as_mut().unwrap();
+    (page.route, page.route_chosen) = (Extravascular, true);
     app.perform(vec![Action::RunNca]);
     assert_eq!(route(&app).0, Extravascular);
     let id = app.nca_page().unwrap().analysis.unwrap();
@@ -723,6 +724,145 @@ fn the_nca_takes_the_infusion_of_the_dose_row_until_another_route_is_chosen() {
         Action::RunNca,
     ]);
     assert_eq!(route(&app).0, Extravascular);
+}
+
+/// Writes the duration of the dose row of a subject, as the grid does.
+fn set_dose_duration(app: &mut UiApp, subject: &str, text: &str) {
+    let row = infusion_csv("4")
+        .lines()
+        .skip(1)
+        .position(|l| l.starts_with(&format!("{subject},")) && l.contains(",100,"))
+        .unwrap();
+    let column = infusion_csv("4")
+        .lines()
+        .next()
+        .and_then(|h| h.split(',').find(|c| c.eq_ignore_ascii_case("dur")))
+        .unwrap()
+        .to_owned();
+    app.perform(vec![Action::SetCell {
+        worksheet: 1,
+        row,
+        column,
+        text: text.to_owned(),
+    }]);
+    assert!(app.rejected.is_none());
+}
+
+#[test]
+fn a_chosen_route_stays_from_subject_to_subject_and_when_the_analysis_is_opened_again() {
+    use crate::nca::RouteChoice::{Extravascular, IvInfusion};
+    // Subject 1 has no duration: extravascular chosen there is also what the page shows untouched.
+    let mut app = infusion_app("4");
+    set_dose_duration(&mut app, "1", "0");
+    app.perform(vec![Action::NewAnalysis]);
+    let page = app.state.nca.as_mut().unwrap();
+    assert_eq!((page.route, page.file_duration), (Extravascular, None));
+    page.route_chosen = true;
+    app.perform(vec![Action::RunNca]);
+    let id = app.nca_page().unwrap().analysis.unwrap();
+    app.perform(vec![
+        Action::Select(Selection::Worksheet(1)),
+        Action::Select(Selection::Analysis(id)),
+    ]);
+    for subject in ["2", "3"] {
+        app.state.nca.as_mut().unwrap().subject = subject.to_owned();
+        app.perform(vec![Action::RunNca]);
+        assert_eq!(app.nca_page().unwrap().route, Extravascular);
+    }
+    app.state.nca.as_mut().unwrap().use_file_route();
+    app.perform(vec![Action::RunNca]);
+    let page = app.nca_page().unwrap();
+    assert_eq!((page.route, page.infusion_duration), (IvInfusion, 4.0));
+    // What follows the dose row is stored as such, and still follows when opened again.
+    app.perform(vec![
+        Action::Select(Selection::Worksheet(1)),
+        Action::Select(Selection::Analysis(id)),
+    ]);
+    let page = app.nca_page().unwrap();
+    assert!(page.route_from_file());
+    assert_eq!((page.route, page.infusion_duration), (IvInfusion, 4.0));
+}
+
+#[test]
+fn a_duration_edited_in_the_worksheet_is_the_one_the_pages_use() {
+    // The infusion duration that the stored analysis is computed with, against a run that is told.
+    let mut app = infusion_app("4");
+    app.perform(vec![Action::NewAnalysis]);
+    let id = app.nca_page().unwrap().analysis.unwrap();
+    set_dose_duration(&mut app, "1", "3");
+    assert_eq!(app.nca_page().unwrap().infusion_duration, 3.0);
+    app.perform(vec![Action::RunAgain(id)]);
+    let page = app.nca_page().unwrap();
+    assert!(page.route_from_file() && page.infusion_duration == 3.0);
+    let result = |app: &mut UiApp, command: &str, params: Value| {
+        app.engine_mut().execute(command, params).unwrap()
+    };
+    let got = result(&mut app, "analysis.get", json!({ "analysis": id }));
+    let route = json!({ "iv_infusion": { "duration": 3.0 } });
+    let told = result(
+        &mut app,
+        "nca.run",
+        json!({ "worksheet": 1, "subject": "1", "route": route }),
+    );
+    assert_eq!(got["result"], told["result"]);
+    assert!(got["result"].to_string().contains("\"duration\":3.0"));
+
+    app.perform(vec![Action::NewFit]);
+    app.state.fit.as_mut().unwrap().input = crate::modelinfo::Input::Infusion;
+    app.perform(vec![Action::FitChanged { regenerate: true }]);
+    assert_eq!(app.fit_page().unwrap().duration, 3.0);
+    set_dose_duration(&mut app, "1", "2");
+    assert_eq!(app.fit_page().unwrap().duration, 2.0);
+    app.perform(vec![Action::RunFit]);
+    let page = app.fit_page().unwrap();
+    let (id, model) = (page.analysis.unwrap(), page.model().id);
+    let initial = json!(page.initial);
+    let got = result(&mut app, "analysis.get", json!({ "analysis": id }));
+    let told = result(
+        &mut app,
+        "fit.run",
+        json!({ "worksheet": 1, "subject": "1", "model": model, "initial": initial,
+            "options": { "fixed": { "dur": 2.0 } } }),
+    );
+    let parameters = |v: &Value| {
+        crate::model::FitView::from_value(v)
+            .unwrap()
+            .ok()
+            .unwrap()
+            .parameters
+            .clone()
+    };
+    assert_eq!(parameters(&got), parameters(&told));
+}
+
+#[test]
+fn a_stored_population_fit_that_estimates_the_duration_still_does_on_its_page() {
+    let mut app = infusion_app("4");
+    let answer = app
+        .engine_mut()
+        .execute(
+            "pop.fit",
+            json!({ "worksheet": 1, "model": "pk1.iv_infusion", "error_model": "additive",
+                "random_effects": ["cl", "v"], "initial": { "cl": 10.0, "v": 20.0, "dur": 2.0 }, "omega": [[0.04, 0.0], [0.0, 0.04]], "error_init": [0.2],
+                "options": { "method": "fo" } }),
+        )
+        .unwrap();
+    let id = answer["analysis"].as_u64().unwrap();
+    app.refresh_overview();
+    app.perform(vec![Action::Select(Selection::Analysis(id))]);
+    let page = app.pop_page().unwrap();
+    assert!(page.estimates_duration() && !page.duration_missing());
+    assert_eq!(page.params().unwrap()["initial"]["dur"], 2.0);
+    assert!(page.kept_summary().unwrap().contains("initial (dur)"));
+    // A typed duration replaces it, and another model forgets it.
+    let page = app.state.pop.as_mut().unwrap();
+    page.duration = "2".to_owned();
+    let params = page.params().unwrap();
+    assert_eq!(params["fixed"]["dur"], 2.0);
+    assert!(params["initial"].get("dur").is_none());
+    page.duration.clear();
+    page.set_model("pk1.oral_0");
+    assert!(!page.estimates_duration());
 }
 
 #[test]

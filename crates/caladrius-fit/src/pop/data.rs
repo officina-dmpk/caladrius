@@ -296,6 +296,15 @@ fn table(text: &str) -> Result<Vec<Raw>, PopError> {
             let duration = cell(&fields, dur_col)
                 .map(|d| number(d, line_no, "DUR"))
                 .transpose()?;
+            if let Some(d) = duration.filter(|d| *d < 0.0) {
+                return Err(invalid(
+                    "dataset_file",
+                    format!(
+                        "line {line_no} of the table: the duration `DUR` of subject {} is {d}; give one greater than 0, or 0 for a bolus",
+                        subject.id
+                    ),
+                ));
+            }
             subject.doses.push((time, amount, duration));
             subject.rows.push((data_row, time, false));
         } else {

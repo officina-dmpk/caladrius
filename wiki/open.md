@@ -13,7 +13,7 @@ What was still open when the board was removed (December 2026), carried over fro
 
 - A random effect whose variance collapses to 0: the curvature of its logarithm is rounding noise, so the sign of the last pivot of R can still decide between `converged` with `omega_collapse` and `singular`. A model that cannot be identified for another reason is now always `singular` (POP-EST-03).
 - From the review of the estimation (Q-029, T-154, T-188): no rule for the `s` covariance when a variance collapses; the two-stage start drops most subjects with a combined error; some code comments contradict the spec.
-- The NCA page always sends a route: it follows an infusion of the dose row, but not a route column.
+- The NCA page follows an infusion of the dose row, but not a route column: without an infusion it sends the route it shows.
 
 ## Engine, documentation and CI
 

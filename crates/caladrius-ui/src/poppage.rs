@@ -166,10 +166,11 @@ fn setup(
 
             if page.takes_duration() {
                 row_label(ui, "Infusion duration");
+                let given = page.estimates_duration() || page.file_durations.complete();
                 line(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut page.duration)
-                            .hint_text(if page.file_durations.complete() {
+                            .hint_text(if given {
                                 "auto"
                             } else {
                                 "required"
@@ -182,7 +183,12 @@ fn setup(
                     }
                     let file = &page.file_durations;
                     let typed = !page.duration.trim().is_empty();
-                    if !typed && file.complete() {
+                    if page.estimates_duration() {
+                        ui.label(
+                            RichText::new("empty: estimated, as in the stored analysis")
+                                .color(muted),
+                        );
+                    } else if !typed && file.complete() {
                         ui.label(
                             RichText::new(format!(
                                 "empty: each subject's own, from its dose row ({})",
@@ -305,13 +311,11 @@ fn setup(
             .color(c.warning.color()),
         );
     }
-    if page.duration_missing() {
-        ui.label(
-            RichText::new(
-                "Give the infusion duration: the population fit holds it for every subject.",
-            )
-            .color(c.warning.color()),
-        );
+    if let (true, Err(message)) = (page.duration_missing(), page.duration_value()) {
+        // After a run, the error of the page says it already.
+        if page.error.as_ref() != Some(&message) {
+            ui.label(RichText::new(message).color(c.warning.color()));
+        }
     }
     if let Some(kept) = page.kept_summary() {
         ui.label(

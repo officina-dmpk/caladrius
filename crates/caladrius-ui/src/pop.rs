@@ -366,9 +366,13 @@ impl PopPage {
                 kept.insert("options".to_owned(), Value::Object(others));
             }
         }
-        // An infusion's held duration is edited in its own field, not kept as stored.
+        // An infusion's held duration is edited in its own field, not kept as stored; one that was
+        // estimated is not on the page and goes again as stored.
         let mut duration = String::new();
         if modelinfo::by_id(&model).is_some_and(|m| m.input == Input::Infusion) {
+            if let Some(x) = spec.pointer("/initial/dur").and_then(Value::as_f64) {
+                kept.insert("initial".to_owned(), json!({ "dur": x }));
+            }
             let held = kept
                 .get("fixed")
                 .and_then(|f| f.get("dur"))
@@ -431,6 +435,7 @@ impl PopPage {
         let names = structural(model);
         self.initial.retain(|k, _| names.contains(&k.as_str()));
         self.drop_omega();
+        self.kept.remove("initial");
         let errors = error_parameters(&self.error_model);
         let effects = self.random_effects.clone();
         self.retain_kept("fixed", |k| {
@@ -495,7 +500,9 @@ impl PopPage {
                 ("options", Some(options)) => {
                     names.extend(options.keys().map(|k| format!("options.{k}")));
                 }
-                ("fixed" | "bounds", Some(map)) => {
+                // A duration typed on the page replaces the estimated one.
+                ("initial", _) if !self.estimates_duration() => {}
+                ("fixed" | "bounds" | "initial", Some(map)) => {
                     let inner: Vec<&str> = map.keys().map(String::as_str).collect();
                     names.push(format!("{key} ({})", inner.join(", ")));
                 }
@@ -569,9 +576,17 @@ impl PopPage {
             .is_some_and(|m| m.input == Input::Infusion)
     }
 
-    /// Whether the duration is neither typed nor given by every dose row.
+    /// Whether the stored analysis estimates the duration of the infusion and none is typed.
+    pub fn estimates_duration(&self) -> bool {
+        self.kept.contains_key("initial") && self.duration.trim().is_empty()
+    }
+
+    /// Whether the duration is neither typed, nor estimated, nor given by every dose row.
     pub fn duration_missing(&self) -> bool {
-        self.takes_duration() && self.duration.trim().is_empty() && !self.file_durations.complete()
+        self.takes_duration()
+            && self.duration.trim().is_empty()
+            && !self.estimates_duration()
+            && !self.file_durations.complete()
     }
 
     /// The subjects the person leaves out of the fit (`options.exclude_subjects`).
@@ -591,6 +606,9 @@ impl PopPage {
             return Ok(None);
         }
         let text = self.duration.trim();
+        if self.estimates_duration() {
+            return Ok(None);
+        }
         if text.is_empty() {
             let file = &self.file_durations;
             return match &file.first_without {
@@ -638,6 +656,15 @@ impl PopPage {
                 {
                     for (k, v) in stored {
                         sent.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            } else if key == "initial" {
+                if let (true, Some(stored)) = (self.estimates_duration(), x.as_object()) {
+                    if !params["initial"].is_object() {
+                        params["initial"] = json!({});
+                    }
+                    for (k, v) in stored {
+                        params["initial"][k.as_str()] = v.clone();
                     }
                 }
             } else {

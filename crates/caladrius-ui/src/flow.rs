@@ -50,6 +50,28 @@ impl UiApp {
             .infusion_duration
     }
 
+    /// The dose rows may have changed (a cell, the role of a column, a run of a stored analysis):
+    /// the open pages read their infusion durations again.
+    pub(crate) fn follow_dose_rows(&mut self) {
+        if let Some(mut page) = self.state.nca.take() {
+            page.follow_file_duration(self.dose_duration(
+                page.worksheet,
+                &page.subject,
+                Purpose::Nca,
+            ));
+            self.state.nca = Some(page);
+        }
+        if let Some(mut page) = self.state.fit.take() {
+            page.follow_file_duration(self.dose_duration(
+                page.worksheet,
+                &page.subject,
+                Purpose::Fit,
+            ));
+            self.state.fit = Some(page);
+        }
+        self.read_file_durations();
+    }
+
     /// A command that is asked at every change: its refusal is a sentence for the page.
     fn ask(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.engine
@@ -110,12 +132,7 @@ impl UiApp {
         self.refresh_sheet(page.worksheet);
         page.preview.dose = page.view.as_ref().and_then(|v| v.dose);
         let file = self.dose_duration(page.worksheet, &page.subject, Purpose::Fit);
-        if view.pointer("/spec/options/fixed/dur").is_some() {
-            // The duration the fit was run with stays, whatever the dose row says.
-            page.file_duration = file.filter(|_| page.input == crate::modelinfo::Input::Infusion);
-        } else {
-            page.follow_file_duration(file);
-        }
+        page.follow_file_duration(file);
         if page.initial.is_empty() {
             let from_trace = page.ok().and_then(|ok| {
                 let row = ok.trace.first()?;
@@ -225,6 +242,7 @@ impl UiApp {
 
     /// Fits the model from the starting values on the page.
     pub(crate) fn run_fit(&mut self) {
+        self.follow_dose_rows();
         let Some(mut page) = self.state.fit.take() else {
             return;
         };

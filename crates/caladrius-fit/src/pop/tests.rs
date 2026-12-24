@@ -2216,11 +2216,58 @@ fn naive_infusion(dose: f64, cl: f64, v: f64, dur: f64, t: f64) -> f64 {
 #[test]
 fn subjects_with_their_own_infusion_durations_have_the_fo_objective_of_a_naive_computation() {
     let request = infusion_request(None, "fo");
-    let answer = run(&request).unwrap();
+    let total = naive_fo(&request, &|dur, cl, v, t| {
+        naive_infusion(100.0, cl, v, dur, t)
+    });
+    let ofv = run(&request).unwrap().ofv;
+    assert!((ofv - total).abs() < 1e-6, "{ofv} against {total}");
+}
+
+/// Two compartments (q = 5, vp = 30) with an infusion of 100, by the Runge-Kutta method on the
+/// amounts; the end of the infusion falls on a step.
+fn naive_two_compartments(dur: f64, cl: f64, vc: f64, t: f64) -> f64 {
+    let (q, vp) = (5.0, 30.0);
+    let flow = |a: [f64; 2], rate: f64| {
+        let (out, back) = (q * a[0] / vc, q * a[1] / vp);
+        [rate - cl * a[0] / vc - out + back, out - back]
+    };
+    let mut a = [0.0, 0.0];
+    for (span, rate) in [(t.min(dur), 100.0 / dur), ((t - dur).max(0.0), 0.0)] {
+        let h = span / 400.0;
+        for _ in 0..400 {
+            let add = |d: [f64; 2], w: f64| [a[0] + w * d[0], a[1] + w * d[1]];
+            let k1 = flow(a, rate);
+            let k2 = flow(add(k1, h / 2.0), rate);
+            let k3 = flow(add(k2, h / 2.0), rate);
+            let k4 = flow(add(k3, h), rate);
+            for i in 0..2 {
+                a[i] += h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+            }
+        }
+    }
+    a[0] / vc
+}
+
+#[test]
+fn two_compartments_with_own_durations_have_the_fo_objective_of_a_naive_computation() {
+    let mut request = infusion_request(None, "fo");
+    request.model = Some("pk2.iv_infusion".to_string());
+    request.initial = [("cl", 10.0), ("vc", 20.0), ("q", 5.0), ("vp", 30.0)]
+        .map(|(k, x)| (k.to_string(), x))
+        .into();
+    request.random_effects = Some(vec!["cl".to_string(), "vc".to_string()]);
+    let total = naive_fo(&request, &naive_two_compartments);
+    let ofv = run(&request).unwrap().ofv;
+    assert!((ofv - total).abs() < 1e-6, "{ofv} against {total}");
+}
+
+/// The FO objective from its definition, at typical values 10 and 20 of the two parameters with a
+/// random effect, variances 0.04 and an additive error of 0.2.
+fn naive_fo(request: &PopRequest, conc: &dyn Fn(f64, f64, f64, f64) -> f64) -> f64 {
     let mut total = 0.0;
     for s in request.subjects.as_ref().unwrap() {
         let dur = s.duration.unwrap();
-        let at = |cl: f64, v: f64, t: f64| naive_infusion(100.0, cl, v, dur, t);
+        let at = |cl: f64, v: f64, t: f64| conc(dur, cl, v, t);
         let h = 1e-4;
         // V = G Omega G' + a2 I, eliminated without pivoting; the derivatives are differences in eta.
         let rows: Vec<[f64; 3]> = s
@@ -2261,8 +2308,7 @@ fn subjects_with_their_own_infusion_durations_have_the_fo_objective_of_a_naive_c
             }
         }
     }
-    let ofv = answer.ofv;
-    assert!((ofv - total).abs() < 1e-6, "{ofv} against {total}");
+    total
 }
 
 /// The values printed by `oracle/scripts/pop_infusion_durations.R`, which writes the linearised
@@ -2330,7 +2376,9 @@ fn a_duration_that_is_missing_or_not_positive_is_refused() {
     request.subjects.as_mut().unwrap()[2].duration = None;
     let error = run(&request).unwrap_err();
     assert!(
-        error.message.contains("needs the parameter `dur`"),
+        error
+            .message
+            .contains("subject 3 gives no infusion duration"),
         "{}",
         error.message
     );
@@ -2346,6 +2394,30 @@ fn a_duration_that_is_missing_or_not_positive_is_refused() {
             error.message
         );
     }
+    // The same in a table, where 0 is a bolus as in `caladrius-project`.
+    for (dur, says) in [
+        (
+            "-2",
+            "line 4 of the table: the duration `DUR` of subject 2 is -2",
+        ),
+        ("0", "subject 2 gives no infusion duration"),
+    ] {
+        let mut request = infusion_request(None, "fo");
+        request.subjects = None;
+        request.dataset_file = Some("table.csv".to_string());
+        request.dataset_text = Some(format!(
+            "ID,TIME,DV,AMT,DUR,EVID\n1,0,,100,1,1\n1,1,4,,,0\n2,0,,100,{dur},1\n2,1,3,,,0\n"
+        ));
+        let message = run(&request).unwrap_err().message;
+        assert!(message.contains(says), "{message}");
+    }
+    // Nobody gives one: the parameter is asked for.
+    let mut request = infusion_request(None, "fo");
+    for s in request.subjects.as_mut().unwrap() {
+        s.duration = None;
+    }
+    let message = run(&request).unwrap_err().message;
+    assert!(message.contains("needs the parameter `dur`"), "{message}");
     // A zero-order absorption keeps its duration as a parameter.
     let mut request = infusion_request(None, "fo");
     request.model = Some("pk1.oral_0".to_string());

@@ -872,8 +872,19 @@ fn own_duration(
         return Ok(None);
     }
     let subjects = data::subjects(request)?;
-    if !subjects.iter().all(|s| s.duration.is_some_and(|d| d > 0.0)) {
-        return Ok(None);
+    let without = |s: &&data::Subject| !s.duration.is_some_and(|d| d > 0.0);
+    match subjects.iter().find(without) {
+        None => {}
+        Some(_) if subjects.iter().all(|s| without(&s)) => return Ok(None),
+        Some(s) => {
+            return Err(invalid(
+                "dur",
+                format!(
+                    "subject {} gives no infusion duration and others do; give one for every subject, or none and the parameter `dur`",
+                    s.id
+                ),
+            ));
+        }
     }
     Ok(subjects.first().and_then(|s| s.duration))
 }

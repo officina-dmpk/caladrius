@@ -68,7 +68,7 @@ impl UiApp {
 
     /// Reads what the dose rows give as infusion durations, for the subjects that `pop.fit` takes:
     /// the ones the data checks accept and the person does not exclude.
-    fn read_file_durations(&mut self) {
+    pub(crate) fn read_file_durations(&mut self) {
         let Some(page) = self.state.pop.as_ref() else {
             return;
         };
@@ -210,6 +210,7 @@ impl UiApp {
                     run.match_reference(doses.as_ref());
                 }
                 self.adopt_run(&view);
+                self.follow_dose_rows();
                 self.refresh_overview();
             }
             Err(e) => {

@@ -793,7 +793,7 @@ fn the_route_picks_the_model_and_the_starting_values_follow() {
     let mut app = with_fit();
     if let Some(page) = app.state.fit.as_mut() {
         page.input = crate::modelinfo::Input::Infusion;
-        page.duration = 0.5;
+        page.type_duration(0.5);
     }
     app.perform(vec![Action::FitChanged { regenerate: true }]);
     let page = app.fit_page().unwrap();
