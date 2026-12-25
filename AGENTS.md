@@ -2,7 +2,7 @@
 
 Project name: **Caladrius** (crates are prefixed `caladrius-`; the bare name is reserved for the desktop application). The name, the code, the docs and the UI never contain "Phoenix", "WinNonlin" or "Certara", except the trademark notice in the README and the vendor-export guard (`.gitignore`, `cargo xtask lint`).
 
-Caladrius is an open-source pharmacokinetic analysis application written in **Rust only**: non-compartmental analysis (NCA), compartmental models, individual and population fitting, plots. The UI is native egui (eframe on wgpu), and the same code compiles to WebAssembly. **No Tauri, Electron or webview.** License: MIT OR Apache-2.0. It is also the calculation layer of **Apothicaire**, a local DMPK agent in its own repository: every command is callable by a machine (CLI, MCP server) with the same semantics as from the UI.
+Caladrius is an open-source pharmacokinetic analysis application written in **Rust only**: non-compartmental analysis (NCA), compartmental models, individual and population fitting, plots. The UI is native egui (eframe on wgpu), and the same code compiles to WebAssembly. **egui is the only UI: no Leptos, Tauri, Electron or webview, and no work on the old branches that used them.** License: MIT OR Apache-2.0. It is also the calculation layer of **Apothicaire**, a local DMPK agent in its own repository: every command is callable by a machine (CLI, MCP server) with the same semantics as from the UI.
 
 This file is for any coding agent, whatever the tool. It holds lasting rules only: no project state, no figure, no plan. Open points are in `wiki/open.md`, behaviour is in `specs/`, and what is verified is in `docs/validation.md`. Read those when the task needs them, not by default.
 
@@ -111,6 +111,24 @@ One project, a worksheet, an analysis read from top to bottom, and plots: few cl
 - **Small and focused.** No rewrite "while we're at it". After three failed attempts at the same problem, stop and report the diagnosis.
 - **Report faithfully.** A skipped or failing test is named, with its reason. A figure comes with its denominator.
 - **Old identifiers.** `T-xxx` and `Q-xxx` in code, specs and docs point to a board removed in December 2026. Read them with `git show 816a109:board/tasks/T-xxx.md` or `git show 816a109:board/QUESTIONS.md`. Do not create new ones.
+
+### Start and end of a session
+
+Several agents, from several vendors and on several machines, work on this repository. GitHub is the only reference: work that is not pushed does not exist for the others.
+
+At the start:
+
+- `git fetch --prune origin`, then `git status`. Changes or commits you did not make belong to someone else: do not discard them, do not mix them with yours, and report them.
+- Read the open pull requests. If one already covers the task, continue on its branch when asked to, or say so; do not start a second version.
+- Otherwise start a new branch from an up-to-date `origin/main`, never from another agent's branch or an old local one.
+- Name it `<agent>/<topic>`: `claude/...`, `gemini/...`, `gpt/...`. If your tool imposes a name, keep that one.
+- One clone per machine. For two tasks at once, use `git worktree`, not a second clone.
+
+At the end, even if the work is unfinished:
+
+- Commit and push the branch, and open its draft pull request, or update it with what is left to do. Leave nothing only on the machine: no unpushed commit, no stash, no uncommitted file.
+- If you cannot push, say so first in your last message, with the folder and the branch.
+- Once the pull request is merged, delete your local branch and worktree (GitHub deletes the remote branch). Delete a branch that is not merged, or not yours, only when the owner asks.
 
 ## 9. Before you finish
 
