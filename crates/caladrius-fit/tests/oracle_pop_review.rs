@@ -677,6 +677,82 @@ fn a_valley_of_equal_ofv_is_singular_and_one_more_time_is_converged() {
     );
 }
 
+/// A slope at times far from 0 is almost confounded with the intercept, but the data determine it: the optimum is
+/// one point, whose OFV does not depend on the origin of the times, and is not a valley (POP-EST-03).
+#[test]
+fn a_far_origin_of_the_times_is_not_a_valley() {
+    let case = fit_case("fit_q1_h38");
+    let mut p = Problems::new();
+    let mut converged = 0;
+    for origin in [0.0, 1e3, 1e4, 3e4, 4.5e4] {
+        for by in [0.3, 1.0, 2.0] {
+            let mut request = case_request(&case, "generating_values");
+            scale_all(&mut request["omega"], by);
+            for s in request["subjects"].as_array_mut().unwrap() {
+                for t in s["time"].as_array_mut().unwrap() {
+                    *t = json!(t.as_f64().unwrap() + origin);
+                }
+            }
+            let slope = request["initial"]["theta2"].as_f64().unwrap();
+            let intercept = request["initial"]["theta1"].as_f64().unwrap();
+            request["initial"]["theta1"] = json!(intercept - slope * origin);
+            let answer = fit_ok(&request, "times moved");
+            let status = answer["status"].as_str().unwrap().to_owned();
+            converged += usize::from(status == "converged");
+            if status == "singular" {
+                p.say(format!("origin {origin}, variance x {by}: {status}"));
+            }
+        }
+    }
+    p.finish("far origin of the times");
+    assert!(converged >= 12, "{converged} of 15 converged");
+}
+
+/// A start of Omega near 0 looks like a variance at 0. When the test of a valley finds a lower OFV, the fit goes on
+/// from there: it is neither `singular` nor `converged` above the optimum (POP-EST-03).
+#[test]
+fn a_start_of_omega_near_0_goes_on_to_the_optimum() {
+    let mut p = Problems::new();
+    let mut converged = 0;
+    for name in ["fit_q1_h38", "fit_q2_diag"] {
+        let case = fit_case(name);
+        let optimum = f(&case.expected.ofv_full);
+        for step in 0..13 {
+            let mut request = case_request(&case, "generating_values");
+            scale_all(
+                &mut request["omega"],
+                caladrius_math::pow(10.0, -f64::from(step)),
+            );
+            let answer = fit_ok(&request, name);
+            let status = answer["status"].as_str().unwrap().to_owned();
+            let excess = answer["ofv"].as_f64().unwrap() - optimum;
+            converged += usize::from(status == "converged");
+            if status == "singular"
+                || (status == "converged" && excess.abs() > AbsoluteTolerance::POP_OFV.abs)
+            {
+                p.say(format!(
+                    "{name} variances x 1e-{step}: {status}, OFV {excess:.3e} above"
+                ));
+            }
+        }
+    }
+    // A PK model, against its fit from the ordinary start.
+    let mut request = sealed_user_start();
+    request["options"]["method"] = json!("foce");
+    let best = fit_ok(&request, "sealed")["ofv"].as_f64().unwrap();
+    scale_all(&mut request["omega"], 1e-12);
+    let answer = fit_ok(&request, "sealed, Omega x 1e-12");
+    let excess = answer["ofv"].as_f64().unwrap() - best;
+    if answer["status"] != "converged" || excess.abs() > AbsoluteTolerance::POP_OFV.abs {
+        p.say(format!(
+            "sealed: {}, OFV {excess:.3e} above",
+            answer["status"]
+        ));
+    }
+    p.finish("start of Omega near 0");
+    assert!(converged >= 20, "{converged} of 26 converged");
+}
+
 /// A variance that goes to 0 is an optimum, not a valley, although its logarithm no longer changes the OFV: from
 /// starts so small that it is not a collapse (POP-EST-04) the fit stays `converged` (POP-EST-03).
 #[test]

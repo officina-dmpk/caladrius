@@ -40,13 +40,16 @@ const HESSIAN_NOISE_UNITS: f64 = 4.0;
 const COLLAPSE_CURVATURE: f64 = 1e-3;
 /// How far under its start, in λ_k, a collapsed variance is raised from: e⁻³⁰ of the start is 0.
 const COLLAPSE_DEPTH: f64 = 30.0;
-/// The move of [`Problem::in_a_valley`], in units of 1/√R_jj: 0.35 conditional standard error.
+/// The move of [`Problem::valley`], in units of 1/√R_jj: 0.35 conditional standard error.
 const VALLEY_MOVE: f64 = 0.5;
 /// The eigenvalue of the scaled R (diagonal 1) under which a direction is tested as a valley.
 const VALLEY_SCREEN: f64 = 1e-2;
-/// The curvature in λ_k = ln L_kk under which a variance is near 0 for [`Problem::in_a_valley`]: that
+/// The curvature in λ_k = ln L_kk under which a variance is near 0 for [`Problem::valley`]: that
 /// of an estimable one is of the order of the number of subjects (see [`COLLAPSE_CURVATURE`]).
 const VARIANCE_CURVATURE: f64 = 1.0;
+/// The decrease of the OFV above which [`Problem::valley`] has left the candidate for a better point
+/// (in a valley, the end of a move is up to 2.4e-7 lower: what the stop at ε_out had left).
+const VALLEY_GAIN: f64 = 1e-6;
 /// Newton steps, at most, to optimise the other directions again.
 const VALLEY_STEPS: usize = 40;
 /// The change of the OFV at the scale of one effect in [`Problem::larger_omega`]: far above the
@@ -276,6 +279,16 @@ fn least_change(r: &Mat, steps: &[f64], kept: &[usize]) -> f64 {
         .into_iter()
         .map(|e| if e.is_finite() { e } else { f64::NEG_INFINITY })
         .fold(f64::INFINITY, |least, e| if e < least { e } else { least })
+}
+
+/// What [`Problem::valley`] finds around a candidate.
+enum Valley {
+    /// The OFV rises in every direction tried: one point.
+    None,
+    /// Another point has the same OFV.
+    Flat,
+    /// A point lower by more than [`VALLEY_GAIN`]: the candidate was no optimum.
+    Lower(Vec<f64>, Evaluation),
 }
 
 /// A step of the backtracking: the accepted trial, or why none was.
@@ -912,7 +925,7 @@ impl Problem<'_> {
     /// error over √2, so the test has no unit; it is at most 1 for the logarithm of a typical value.
     /// A variance near 0 hardly changes the OFV in its logarithm, whether the data determine it or
     /// not: it is only tested upwards, and stays where it is in the other moves.
-    fn in_a_valley(&self, phi: &[f64], set: &[usize], r: &Mat, current: &Evaluation) -> bool {
+    fn valley(&self, phi: &[f64], set: &[usize], r: &Mat, current: &Evaluation) -> Valley {
         let gone = self.collapsed(phi);
         let near_zero = |a: usize, j: usize| {
             matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
@@ -955,11 +968,12 @@ impl Problem<'_> {
             self.layout.project(&mut inside);
             (inside == to).then_some(to)
         };
-        // Newton steps from a point, with the direction `held` left out.
-        let settle = |from: Vec<f64>, held: Option<usize>| -> Option<(Vec<f64>, Evaluation)> {
+        // Newton steps from a point, with the direction `held` left out, given up when the gain of
+        // a step is too small to come down to `goal` in the steps left.
+        let settle = |from: Vec<f64>, held: Option<usize>, goal: f64| {
             let mut x = from;
             let mut e = self.eval_from(&x, phi, current).ok()?;
-            for _ in 0..VALLEY_STEPS {
+            for step in 1..=VALLEY_STEPS {
                 let g = self.gradient(&x, &e).ok()?;
                 let c: Vec<f64> = (0..n)
                     .map(|k| {
@@ -984,28 +998,41 @@ impl Problem<'_> {
                 let gain = e.core - new.core;
                 x = to;
                 e = new;
-                if gain < 1e-2 * EPS_OUT {
+                let left = (VALLEY_STEPS - step) as f64;
+                if gain < 1e-4 * EPS_OUT || (step >= 4 && e.core - goal > gain * left) {
                     break;
                 }
             }
             Some((x, e))
         };
-        let along = |k: usize| -> bool {
-            // The point itself first, so that both ends are optimised alike.
-            let Some((base, bottom)) = settle(phi.to_vec(), Some(k)) else {
-                return false;
-            };
-            [VALLEY_MOVE, -VALLEY_MOVE].iter().any(|&by| {
-                let c: Vec<f64> = (0..n).map(|a| if a == k { by } else { 0.0 }).collect();
-                moved(&base, &c)
-                    .and_then(|to| settle(to, Some(k)))
-                    .is_some_and(|(_, e)| e.core - bottom.core <= EPS_OUT)
-            })
+        // What the end of a move says, against the OFV `bottom` and the rise allowed.
+        let verdict = |end: Option<(Vec<f64>, Evaluation)>, bottom: f64, rise: f64| match end {
+            Some((x, e)) if e.core < current.core - VALLEY_GAIN => Valley::Lower(x, e),
+            Some((_, e)) if e.core - bottom <= rise => Valley::Flat,
+            _ => Valley::None,
         };
+        for k in (0..n).filter(|&k| values.at(k, k) < VALLEY_SCREEN) {
+            // The point itself first, so that both ends are optimised alike.
+            let Some((base, bottom)) = settle(phi.to_vec(), Some(k), f64::INFINITY) else {
+                continue;
+            };
+            let bottom = bottom.core;
+            // Far under the rise of a quadratic with this eigenvalue, which can itself be under ε_out.
+            let predicted = 0.5 * VALLEY_MOVE * VALLEY_MOVE * values.at(k, k);
+            let rise = EPS_OUT.min(0.1 * predicted);
+            for by in [VALLEY_MOVE, -VALLEY_MOVE] {
+                let c: Vec<f64> = (0..n).map(|a| if a == k { by } else { 0.0 }).collect();
+                let end = moved(&base, &c).and_then(|to| settle(to, Some(k), bottom + rise));
+                match verdict(end, bottom, rise) {
+                    Valley::None => {}
+                    found => return found,
+                }
+            }
+        }
         // A variance near 0 raised alone until the OFV has changed by 1e-2, far above ε_out, then
         // the others optimised again.
         let start = self.layout.phi(&self.setup.start);
-        let upwards = |j: usize| -> bool {
+        for &(_, j) in &ends {
             let mut to = phi.to_vec();
             put(&mut to, j, at(phi, j).max(at(&start, j) - COLLAPSE_DEPTH));
             for _ in 0..2 * DIRECTION_STEPS {
@@ -1014,30 +1041,23 @@ impl Problem<'_> {
                 match self.eval_from(&to, phi, current) {
                     Ok(e) if (e.core - current.core).abs() < DIRECTION_CHANGE => {}
                     Ok(_) => {
-                        return settle(to, None)
-                            .is_some_and(|(_, e)| e.core - current.core <= EPS_OUT);
+                        let end = settle(to, None, current.core + EPS_OUT);
+                        match verdict(end, current.core, EPS_OUT) {
+                            Valley::None => {}
+                            found => return found,
+                        }
+                        break;
                     }
-                    Err(_) => return false,
+                    Err(_) => break,
                 }
             }
-            false
-        };
-        (0..n).any(|k| values.at(k, k) < VALLEY_SCREEN && along(k))
-            || ends.iter().any(|&(_, j)| upwards(j))
+        }
+        Valley::None
     }
 
-    /// The status of a candidate whose Newton decrement is under ε_out: `singular` on a flat
-    /// valley, else `at_bound` or `converged`.
-    fn status_at_optimum(
-        &self,
-        phi: &[f64],
-        set: &[usize],
-        r: &Mat,
-        current: &Evaluation,
-    ) -> Status {
-        if self.in_a_valley(phi, set, r, current) {
-            Status::Singular
-        } else if (0..phi.len()).any(|j| self.layout.on_bound(phi, j)) {
+    /// The status of a candidate that stopped at one point: `at_bound` or `converged`.
+    fn status_at_optimum(&self, phi: &[f64]) -> Status {
+        if (0..phi.len()).any(|j| self.layout.on_bound(phi, j)) {
             Status::AtBound
         } else {
             Status::Converged
@@ -1091,6 +1111,8 @@ impl Problem<'_> {
         // Whether the search from this point already fell back to the scaled steepest descent.
         let mut scaled = false;
         let mut last_singular: Option<Vec<f64>> = None;
+        // A lower point than the last candidate, found by the test of a valley.
+        let mut better: Option<(Vec<f64>, Evaluation)> = None;
         let mut iterations = 0;
         loop {
             if iterations >= K_MAX {
@@ -1109,10 +1131,12 @@ impl Problem<'_> {
             let mut confirmed: Option<(Vec<usize>, Mat)> = None;
             let mut steepest = false;
             if decrement <= EPS_OUT || decrement.is_nan() {
-                // The candidate. A variance that overshot to 0 is taken back up first, and the
-                // iteration starts again from there with a new matrix.
-                if let Some((up, mut evaluation)) = self
-                    .larger_variance(&phi, &current)
+                // The candidate. A better point found by the test of a valley, or a variance that
+                // overshot to 0 taken back up, comes first: the iteration starts again from there
+                // with a new matrix.
+                if let Some((up, mut evaluation)) = better
+                    .take()
+                    .or_else(|| self.larger_variance(&phi, &current))
                     .or_else(|| self.larger_omega(&phi, &current))
                 {
                     self.setup
@@ -1162,8 +1186,14 @@ impl Problem<'_> {
                             if let Some(last) = trace.last_mut() {
                                 last.decrement = Some(delta);
                             }
-                            let status = self.status_at_optimum(&phi, &set, &r, &current);
-                            let hessian = (status != Status::Singular).then_some((set, r));
+                            let (status, hessian) = match self.valley(&phi, &set, &r, &current) {
+                                Valley::Lower(x, e) => {
+                                    better = Some((x, e));
+                                    continue;
+                                }
+                                Valley::Flat => (Status::Singular, None),
+                                Valley::None => (self.status_at_optimum(&phi), Some((set, r))),
+                            };
                             return finish(
                                 status,
                                 phi,
@@ -1186,8 +1216,14 @@ impl Problem<'_> {
                             if let Some(last) = trace.last_mut() {
                                 last.decrement = delta;
                             }
-                            let status = self.status_at_optimum(&phi, &set, &r, &current);
-                            let hessian = (status != Status::Singular).then_some((set, r));
+                            let (status, hessian) = match self.valley(&phi, &set, &r, &current) {
+                                Valley::Lower(x, e) => {
+                                    better = Some((x, e));
+                                    continue;
+                                }
+                                Valley::Flat => (Status::Singular, None),
+                                Valley::None => (self.status_at_optimum(&phi), Some((set, r))),
+                            };
                             return finish(
                                 status,
                                 phi,

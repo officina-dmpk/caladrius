@@ -854,6 +854,17 @@ fn pop_influence_refuses_a_stored_fit_that_did_not_converge() {
         let e = err(&mut edited, "pop.influence", json!({ "analysis": id }));
         assert_eq!(e.code, "not_converged", "{status}: {e}");
         assert!(e.message.contains(status), "{e}");
+        // More iterations do not help a model that the data do not determine.
+        assert_eq!(
+            e.message.contains("simpler model"),
+            status == "singular",
+            "{e}"
+        );
+        assert_eq!(
+            e.message.contains("more iterations"),
+            status != "singular",
+            "{e}"
+        );
     }
     // At a bound is an optimum.
     let (mut edited, id) =
