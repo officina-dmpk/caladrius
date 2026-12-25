@@ -2,7 +2,7 @@
 
 Project name: **Caladrius** (crates are prefixed `caladrius-`; the bare name is reserved for the desktop application). The name, the code, the docs and the UI never contain "Phoenix", "WinNonlin" or "Certara", except the trademark notice in the README and the vendor-export guard (`.gitignore`, `cargo xtask lint`).
 
-Caladrius is an open-source pharmacokinetic analysis application written in **Rust only**: non-compartmental analysis (NCA), compartmental models, individual and population fitting, plots. The UI is native egui (eframe on wgpu), and the same code compiles to WebAssembly. **No Tauri, Electron or webview.** License: MIT OR Apache-2.0. It is also the calculation layer of **Apothicaire**, a local DMPK agent in its own repository: every command is callable by a machine (CLI, MCP server) with the same semantics as from the UI.
+Caladrius is an open-source pharmacokinetic analysis application written in **Rust only**: non-compartmental analysis (NCA), compartmental models, individual and population fitting, plots. The UI is native egui (eframe on wgpu), and the same code compiles to WebAssembly. **egui is the only UI: no Leptos, Tauri, Electron or webview, and no work on the old branches that used them.** License: MIT OR Apache-2.0. It is also the calculation layer of **Apothicaire**, a local DMPK agent in its own repository: every command is callable by a machine (CLI, MCP server) with the same semantics as from the UI.
 
 This file is for any coding agent, whatever the tool. It holds lasting rules only: no project state, no figure, no plan. Open points are in `wiki/open.md`, behaviour is in `specs/`, and what is verified is in `docs/validation.md`. Read those when the task needs them, not by default.
 
