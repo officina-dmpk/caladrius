@@ -163,7 +163,7 @@ pub(crate) struct TraceRow {
     /// φ in the user's units ([`Layout::user_values`]).
     pub values: Vec<f64>,
     /// The step length ν of the accepted step (none at iteration 0, nor when a variance that
-    /// overshot to 0 is taken back up).
+    /// overshot to 0 is taken back up, nor when the test of a valley finds a lower point).
     pub nu: Option<f64>,
     pub halvings: usize,
     /// The predicted decrease of the step taken, or the confirmation decrement when R was computed.
@@ -968,12 +968,12 @@ impl Problem<'_> {
             self.layout.project(&mut inside);
             (inside == to).then_some(to)
         };
-        // Newton steps from a point, with the direction `held` left out, given up when the gain of
-        // a step is too small to come down to `goal` in the steps left.
-        let settle = |from: Vec<f64>, held: Option<usize>, goal: f64| {
+        // Newton steps from a point, with the direction `held` left out. They are not cut short when
+        // the gain is small: in a curved valley the gain of a step can grow again.
+        let settle = |from: Vec<f64>, held: Option<usize>| {
             let mut x = from;
             let mut e = self.eval_from(&x, phi, current).ok()?;
-            for step in 1..=VALLEY_STEPS {
+            for _ in 0..VALLEY_STEPS {
                 let g = self.gradient(&x, &e).ok()?;
                 let c: Vec<f64> = (0..n)
                     .map(|k| {
@@ -998,8 +998,7 @@ impl Problem<'_> {
                 let gain = e.core - new.core;
                 x = to;
                 e = new;
-                let left = (VALLEY_STEPS - step) as f64;
-                if gain < 1e-4 * EPS_OUT || (step >= 4 && e.core - goal > gain * left) {
+                if gain < 1e-4 * EPS_OUT {
                     break;
                 }
             }
@@ -1013,7 +1012,7 @@ impl Problem<'_> {
         };
         for k in (0..n).filter(|&k| values.at(k, k) < VALLEY_SCREEN) {
             // The point itself first, so that both ends are optimised alike.
-            let Some((base, bottom)) = settle(phi.to_vec(), Some(k), f64::INFINITY) else {
+            let Some((base, bottom)) = settle(phi.to_vec(), Some(k)) else {
                 continue;
             };
             let bottom = bottom.core;
@@ -1022,7 +1021,7 @@ impl Problem<'_> {
             let rise = EPS_OUT.min(0.1 * predicted);
             for by in [VALLEY_MOVE, -VALLEY_MOVE] {
                 let c: Vec<f64> = (0..n).map(|a| if a == k { by } else { 0.0 }).collect();
-                let end = moved(&base, &c).and_then(|to| settle(to, Some(k), bottom + rise));
+                let end = moved(&base, &c).and_then(|to| settle(to, Some(k)));
                 match verdict(end, bottom, rise) {
                     Valley::None => {}
                     found => return found,
@@ -1041,7 +1040,7 @@ impl Problem<'_> {
                 match self.eval_from(&to, phi, current) {
                     Ok(e) if (e.core - current.core).abs() < DIRECTION_CHANGE => {}
                     Ok(_) => {
-                        let end = settle(to, None, current.core + EPS_OUT);
+                        let end = settle(to, None);
                         match verdict(end, current.core, EPS_OUT) {
                             Valley::None => {}
                             found => return found,
