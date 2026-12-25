@@ -811,10 +811,15 @@ pub(crate) fn run_pop_influence_stored(
     let estimate = match &run.answer.estimate {
         Some(estimate) if converged => estimate,
         _ => {
+            let advice = if run.answer.status == "singular" {
+                "the data do not seem to determine all its parameters, so run the population fit again from other starting values, or with a parameter fixed or a simpler model"
+            } else {
+                "run the population fit again, with more iterations or better starting values"
+            };
             return Err(CommandError::new(
                 "not_converged",
                 format!(
-                    "analysis {id} did not converge (its status is `{}`); the influence needs a converged fit: run the population fit again, with more iterations or better starting values, and check that it converged",
+                    "analysis {id} did not converge (its status is `{}`); the influence needs a converged fit: {advice}, and check that it converged",
                     run.answer.status
                 ),
             ));

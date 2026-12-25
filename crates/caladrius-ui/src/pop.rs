@@ -770,6 +770,14 @@ pub struct Summary {
     pub notes: Vec<String>,
 }
 
+/// What the status `singular` means and what to do, in a sentence (POP-EST-03).
+fn singular_note(answer: &Value) -> Vec<String> {
+    if answer.get("status").and_then(Value::as_str) != Some("singular") {
+        return Vec::new();
+    }
+    vec!["The data do not seem to determine all the parameters: other values can fit as well, so there are no standard errors. Try other starting values first; if the status stays, fix a parameter or use a simpler model (one random effect fewer, or a diagonal Ω).".to_owned()]
+}
+
 /// What a collapsed variance means, in a sentence (`covariance.collapsed`, POP-COV-03).
 fn collapse_notes(answer: &Value) -> Vec<String> {
     let block = answer.get("covariance");
@@ -930,7 +938,7 @@ pub fn summary(answer: &Value, order: &[&str]) -> Summary {
         aic: number(answer.get("aic")),
         bic: number(answer.get("bic")),
         refused,
-        notes: [collapse_notes(answer), notes].concat(),
+        notes: [singular_note(answer), collapse_notes(answer), notes].concat(),
     }
 }
 
@@ -1694,6 +1702,15 @@ mod tests {
         assert!(notes[0].contains("Ω is singular"), "{notes:?}");
         assert!(collapse_notes(&json!({ "covariance": { "flags": [] } })).is_empty());
         assert_eq!(summary(&answer("omega[cl,cl]"), &[]).notes.len(), 2);
+    }
+
+    #[test]
+    fn a_singular_fit_says_what_to_do() {
+        let notes = summary(&json!({ "status": "singular", "notes": ["kept"] }), &[]).notes;
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains("Try other starting values"), "{notes:?}");
+        assert!(singular_note(&json!({ "status": "converged" })).is_empty());
+        assert!(singular_note(&json!({ "status": "no_decrease" })).is_empty());
     }
 
     #[test]

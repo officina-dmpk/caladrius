@@ -187,7 +187,7 @@ pub(crate) fn least_eigenpair(a: &Mat) -> Option<(f64, Vec<f64>)> {
 
 /// The cyclic Jacobi rotations of a symmetric matrix: the matrix they make diagonal, and their
 /// product, whose columns are the eigenvectors.
-fn jacobi(a: &Mat) -> (Mat, Mat) {
+pub(crate) fn jacobi(a: &Mat) -> (Mat, Mat) {
     let n = a.rows();
     let mut m = a.clone();
     let mut v = Mat::zeros(n, n);
