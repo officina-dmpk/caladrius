@@ -38,7 +38,7 @@ What was still open when the board was removed (December 2026), carried over fro
 
 ## Not merged
 
-Branches on GitHub, not compared with `main` one by one: `iter3/sim` (population simulation), `iter3/pop` and `iter3/pop-triage` (population fit, partly in `main` already), `front/int` and `iter2/*` (dropped front ends), `proposal/caladrius-math`.
+Branches on GitHub kept on purpose: `iter3/sim` (population simulation, 19 commits not in `main`) and `iter3/pop-triage` (the R scripts and results of the triage of the `cl` bias of FOCEI; its conclusion is in `main` as D-06 in `specs/differences.md`).
 
 ## In other repositories
 
