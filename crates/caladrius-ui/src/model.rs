@@ -85,6 +85,10 @@ pub struct AnalysisEntry {
     pub label: String,
     pub kind: String,
     pub status: Status,
+    /// The worksheet this analysis reads, populated from the project state.
+    pub worksheet: Option<u64>,
+    /// The parent analysis this object depends on (e.g. a plot of a fit).
+    pub source_analysis: Option<u64>,
 }
 
 /// `project.describe`.

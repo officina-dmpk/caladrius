@@ -59,7 +59,7 @@ pub fn table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Acc
                 .striped(true)
                 .spacing([tokens.spacing.small, tokens.spacing.small])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("subject").small().color(c.text_muted.color()));
+                    ui.label(RichText::new("Subject").strong().color(c.text.color()));
                     ui.add_sized(cell, egui::Label::new(RichText::new("Time").strong()));
                     for (j, name) in grid.subjects.iter_mut().enumerate() {
                         ui.add_sized(
@@ -71,7 +71,7 @@ pub fn table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Acc
                         .on_hover_text("The subject's name; click to change it.");
                     }
                     ui.end_row();
-                    ui.label(RichText::new("dose").small().color(c.text_muted.color()));
+                    ui.label(RichText::new("Dose").strong().color(c.text.color()));
                     ui.label("");
                     for (j, dose) in grid.doses.iter_mut().enumerate() {
                         ui.add_sized(

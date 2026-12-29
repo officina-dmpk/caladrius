@@ -51,6 +51,11 @@ impl UiApp {
             });
             return;
         };
+        self.new_pop_fit_for(id);
+    }
+
+    /// A new population fit for the specified worksheet.
+    pub(crate) fn new_pop_fit_for(&mut self, id: u64) {
         self.refresh_sheet(id);
         self.state.pop = Some(Box::new(PopPage::new(id)));
         self.read_file_durations();

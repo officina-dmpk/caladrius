@@ -103,22 +103,61 @@ impl UiApp {
             self.info_notice("Open a CSV file first: a fit needs a worksheet.");
             return;
         };
+        self.new_fit_for(id, compartments, None, None, None, None, None);
+    }
+
+    /// A new fit page targeting a specific worksheet, optionally pre-filled from an NCA result.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_fit_for(
+        &mut self,
+        id: u64,
+        compartments: Compartments,
+        subject: Option<String>,
+        route: Option<crate::nca::RouteChoice>,
+        infusion_duration: Option<f64>,
+        dose: Option<f64>,
+        notice: Option<String>,
+    ) {
         self.refresh_sheet(id);
-        let subject = self
-            .sheet
-            .as_ref()
-            .and_then(|s| s.info.subjects.first().cloned())
+        let chosen_subject = subject
+            .filter(|s| {
+                self.sheet
+                    .as_ref()
+                    .is_some_and(|sh| sh.info.subjects.contains(s))
+            })
+            .or_else(|| {
+                self.sheet
+                    .as_ref()
+                    .and_then(|s| s.info.subjects.first().cloned())
+            })
             .unwrap_or_default();
         self.state.nca = None;
         self.state.sim = None;
-        let mut page = FitPage::new(id, subject);
+        let mut page = FitPage::new(id, chosen_subject);
         page.compartments = compartments;
+        if let Some(route) = route {
+            page.input = match route {
+                crate::nca::RouteChoice::Extravascular => crate::modelinfo::Input::FirstOrder,
+                crate::nca::RouteChoice::IvBolus => crate::modelinfo::Input::Bolus,
+                crate::nca::RouteChoice::IvInfusion => {
+                    if let Some(d) = infusion_duration {
+                        page.duration = d;
+                        page.duration_typed = true;
+                    }
+                    crate::modelinfo::Input::Infusion
+                }
+            };
+        }
+        page.dose_override = dose;
         // The defaults of the settings, for what differs from the engine's.
         page.options = self.settings.fit_options();
         page.weighting.clone_from(&self.settings.fit.weighting);
         self.state.fit = Some(page);
         self.state.selection = Selection::NewFit;
-        self.notice = None;
+        self.notice = notice.map(|text| Notice {
+            kind: NoticeKind::Info,
+            text,
+        });
         self.fit_changed(true);
     }
 

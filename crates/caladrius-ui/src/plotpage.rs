@@ -742,6 +742,11 @@ impl UiApp {
             });
             return;
         };
+        self.new_plot_for(id);
+    }
+
+    /// A new plot of the specified worksheet.
+    pub(crate) fn new_plot_for(&mut self, id: u64) {
         self.draw_plot(PlotPage::for_worksheet(id));
     }
 

@@ -14,7 +14,7 @@ use crate::fitform;
 use crate::fitplots;
 use crate::fmt;
 use crate::import::{self, PendingImport};
-use crate::model::{Overview, Status, Table, WorksheetInfo, read};
+use crate::model::{Overview, Table, WorksheetInfo, read};
 use crate::modelinfo::Compartments;
 use crate::nca::{self, NcaPage};
 use crate::palette::{self, CommandLine, PaletteState};
@@ -138,6 +138,24 @@ pub enum Action {
     PopChanged,
     /// Fit the population model of the page (`pop.fit`).
     RunPopFit,
+    /// Show or hide the right settings inspector.
+    ToggleInspector,
+    /// Launch a new NCA on a specific worksheet.
+    NewAnalysisFor(u64),
+    /// Launch a new model fit on a specific worksheet, optionally pre-filled with context.
+    NewFitFor {
+        worksheet: u64,
+        subject: Option<String>,
+        route: Option<nca::RouteChoice>,
+        infusion_duration: Option<f64>,
+        dose: Option<f64>,
+    },
+    /// Launch a new model fit inheriting worksheet, subject, route and dose from the open NCA.
+    NewFitFromNca,
+    /// Launch a new XY plot on a specific worksheet.
+    NewPlotFor(u64),
+    /// Launch a new population fit on a specific worksheet.
+    NewPopFitFor(u64),
 }
 
 /// What the engine understood of a typed cell, when that is not what was typed (`3,25` is 3.25).
@@ -218,13 +236,20 @@ pub enum Request {
     SaveFile { suggested: String, bytes: Vec<u8> },
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// The UI state that is worth keeping: serializable (golden rule 7).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub mode: ThemeMode,
     pub selection: Selection,
     /// Semi-log concentration axis.
     pub log_axis: bool,
+    /// Whether the right settings inspector is visible on supported screens (Style 4).
+    #[serde(default = "default_true")]
+    pub inspector_open: bool,
     /// The NCA page being worked on.
     pub nca: Option<NcaPage>,
     /// The fit page being worked on.
@@ -246,6 +271,25 @@ pub struct UiState {
     /// The population-fit page being worked on.
     #[serde(default)]
     pub pop: Option<Box<PopPage>>,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            mode: ThemeMode::default(),
+            selection: Selection::default(),
+            log_axis: false,
+            inspector_open: true,
+            nca: None,
+            fit: None,
+            sim: None,
+            palette: PaletteState::default(),
+            settings_query: String::new(),
+            entry: None,
+            plot: None,
+            pop: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -477,7 +521,15 @@ impl UiApp {
 
     pub(crate) fn refresh_overview(&mut self) {
         if let Ok(v) = self.engine.execute("project.describe", Value::Null) {
-            self.overview = read(&v);
+            let mut overview: Overview = read(&v);
+            let analyses = self.engine.project().analyses();
+            for entry in &mut overview.analyses {
+                if let Some(a) = analyses.iter().find(|a| a.id().0 == entry.id) {
+                    entry.worksheet = a.spec().worksheet().map(|w| w.0);
+                    entry.source_analysis = a.spec().source_analysis().map(|s| s.0);
+                }
+            }
+            self.overview = overview;
         }
     }
 
@@ -619,6 +671,10 @@ impl UiApp {
             });
             return;
         };
+        self.new_analysis_for(id);
+    }
+
+    pub(crate) fn new_analysis_for(&mut self, id: u64) {
         self.refresh_sheet(id);
         let subject = self
             .sheet
@@ -770,6 +826,50 @@ impl UiApp {
                 Action::NewPopFit => self.new_pop_fit(),
                 Action::PopChanged => self.pop_changed(),
                 Action::RunPopFit => self.run_pop_fit(),
+                Action::ToggleInspector => {
+                    self.state.inspector_open = !self.state.inspector_open;
+                }
+                Action::NewAnalysisFor(id) => self.new_analysis_for(id),
+                Action::NewFitFor {
+                    worksheet,
+                    subject,
+                    route,
+                    infusion_duration,
+                    dose,
+                } => self.new_fit_for(
+                    worksheet,
+                    Compartments::One,
+                    subject,
+                    route,
+                    infusion_duration,
+                    dose,
+                    None,
+                ),
+                Action::NewFitFromNca => {
+                    if let Some(nca_page) = self.state.nca.clone() {
+                        let ws_name = self
+                            .overview
+                            .worksheets
+                            .iter()
+                            .find(|w| w.id == nca_page.worksheet)
+                            .map_or_else(|| "worksheet".to_owned(), |w| w.name.clone());
+                        let note = format!(
+                            "New PK fit started from NCA ({ws_name}, subject {}).",
+                            nca_page.subject
+                        );
+                        self.new_fit_for(
+                            nca_page.worksheet,
+                            Compartments::One,
+                            Some(nca_page.subject),
+                            Some(nca_page.route),
+                            Some(nca_page.infusion_duration),
+                            nca_page.dose_override,
+                            Some(note),
+                        );
+                    }
+                }
+                Action::NewPlotFor(id) => self.new_plot_for(id),
+                Action::NewPopFitFor(id) => self.new_pop_fit_for(id),
             }
         }
     }
@@ -843,35 +943,93 @@ impl UiApp {
             }
         }
 
-        egui::Panel::top("top-bar")
-            .frame(tokens.panel_frame(tokens.colors.panel))
+        let top = egui::Panel::top("top-bar")
+            .frame(tokens.hairline_bar_frame(tokens.colors.panel_alt))
             .show(ui, |ui| self.top_bar(ui, &mut actions));
-        egui::Panel::bottom("status-bar")
-            .frame(tokens.panel_frame(tokens.colors.panel_alt))
+        let tr = top.response.rect;
+        ui.painter().hline(
+            tr.x_range(),
+            tr.bottom(),
+            egui::Stroke::new(tokens.stroke.thin, tokens.colors.border.color()),
+        );
+        let bottom = egui::Panel::bottom("status-bar")
+            .frame(tokens.hairline_bar_frame(tokens.colors.panel_alt))
             .show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("project-tree")
+        let br = bottom.response.rect;
+        ui.painter().hline(
+            br.x_range(),
+            br.top(),
+            egui::Stroke::new(tokens.stroke.thin, tokens.colors.border.color()),
+        );
+        let left = egui::Panel::left("project-tree")
             .default_size(tokens.size.tree_width)
             .size_range(tokens.size.tree_min_width..=tokens.size.tree_max_width)
             .frame(tokens.panel_frame(tokens.colors.panel_alt))
             .show(ui, |ui| self.tree(ui, &mut actions));
+        let lr = left.response.rect;
+        ui.painter().vline(
+            lr.right(),
+            tr.bottom()..=br.top(),
+            egui::Stroke::new(tokens.stroke.thin, tokens.colors.border.color()),
+        );
         let shown = self.shown();
-        if !matches!(shown, Shown::Nothing | Shown::Plot | Shown::Pop) {
-            egui::Panel::right("plot-panel")
-                .default_size(tokens.size.plot_panel_width)
-                .min_size(tokens.size.plot_panel_min_width)
-                .resizable(true)
-                .frame(tokens.panel_frame(tokens.colors.panel))
-                .show(ui, |ui| self.plot_panel(ui, &tokens, shown, &mut actions));
-        }
-        egui::CentralPanel::default()
-            .frame(tokens.panel_frame(tokens.colors.background))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
+        if shown == Shown::Nca {
+            if self.state.inspector_open {
+                let insp = egui::Panel::right("inspector-panel")
+                    .default_size(tokens.size.inspector_width)
+                    .size_range(tokens.size.inspector_min_width..=tokens.size.inspector_max_width)
+                    .resizable(true)
+                    .frame(tokens.flat_panel_frame(tokens.colors.panel_alt))
                     .show(ui, |ui| {
-                        self.main(ui, &tokens, &mut actions);
+                        if let (Some(page), Some(sheet)) =
+                            (self.state.nca.as_mut(), self.sheet.as_ref())
+                        {
+                            nca::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                        }
                     });
-            });
+                let ir = insp.response.rect;
+                ui.painter().vline(
+                    ir.left(),
+                    tr.bottom()..=br.top(),
+                    egui::Stroke::new(tokens.stroke.thin, tokens.colors.border.color()),
+                );
+            }
+            egui::CentralPanel::default()
+                .frame(tokens.flat_panel_frame(tokens.colors.panel))
+                .show(ui, |ui| {
+                    if let (Some(page), Some(sheet)) =
+                        (self.state.nca.as_mut(), self.sheet.as_ref())
+                    {
+                        nca::workspace(
+                            ui,
+                            &tokens,
+                            page,
+                            &sheet.info,
+                            &sheet.table,
+                            &mut self.state.log_axis,
+                            &mut actions,
+                        );
+                    }
+                });
+        } else {
+            if !matches!(shown, Shown::Nothing | Shown::Plot | Shown::Pop) {
+                egui::Panel::right("plot-panel")
+                    .default_size(tokens.size.plot_panel_width)
+                    .min_size(tokens.size.plot_panel_min_width)
+                    .resizable(true)
+                    .frame(tokens.panel_frame(tokens.colors.panel))
+                    .show(ui, |ui| self.plot_panel(ui, &tokens, shown, &mut actions));
+            }
+            egui::CentralPanel::default()
+                .frame(tokens.panel_frame(tokens.colors.background))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.main(ui, &tokens, &mut actions);
+                        });
+                });
+        }
         if self.state.palette.open && self.file.guard.is_none() {
             let results = self.palette_results();
             palette::draw(
@@ -938,21 +1096,9 @@ impl UiApp {
         ui: &mut Ui,
         tokens: &Tokens,
         shown: Shown,
-        actions: &mut Vec<Action>,
+        _actions: &mut Vec<Action>,
     ) {
         match shown {
-            Shown::Nca => {
-                if let (Some(page), Some(sheet)) = (self.state.nca.as_mut(), self.sheet.as_ref()) {
-                    nca::plot_panel(
-                        ui,
-                        tokens,
-                        page,
-                        &sheet.info,
-                        &mut self.state.log_axis,
-                        actions,
-                    );
-                }
-            }
             Shown::Fit => {
                 if let (Some(page), Some(sheet)) = (self.state.fit.as_ref(), self.sheet.as_ref()) {
                     let observed = crate::fit::observed(&sheet.info, &sheet.table, &page.subject);
@@ -976,12 +1122,13 @@ impl UiApp {
                     sim::plot_panel(ui, tokens, page, info, &mut self.state.log_axis);
                 }
             }
-            Shown::Plot | Shown::Pop | Shown::Nothing => {}
+            Shown::Nca | Shown::Plot | Shown::Pop | Shown::Nothing => {}
         }
     }
 
     fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let c = self.tokens.colors.clone();
+        let show_insp_toggle = self.shown() == Shown::Nca;
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo {
                 let side = self.tokens.size.logo_small;
@@ -1058,6 +1205,16 @@ impl UiApp {
                 if ui.button(label).clicked() {
                     actions.push(Action::ToggleTheme);
                 }
+                if show_insp_toggle {
+                    let insp_label = if self.state.inspector_open {
+                        "Hide settings"
+                    } else {
+                        "Show settings"
+                    };
+                    if ui.button(insp_label).clicked() {
+                        actions.push(Action::ToggleInspector);
+                    }
+                }
             });
         });
     }
@@ -1072,6 +1229,14 @@ impl UiApp {
                         .small()
                         .color(c.text_muted.color()),
                 );
+                if let Some((short, _)) = self.seal_of_last_command() {
+                    ui.label(
+                        RichText::new(format!("Seal: {short}"))
+                            .monospace()
+                            .small()
+                            .color(c.text_muted.color()),
+                    );
+                }
             });
         });
     }
@@ -1096,106 +1261,15 @@ impl UiApp {
     }
 
     fn tree(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let c = &self.tokens.colors;
-        ui.label(
-            RichText::new("Project")
-                .strong()
-                .size(self.tokens.font.heading),
+        crate::tree::panel(
+            ui,
+            &self.tokens,
+            &self.overview,
+            &self.state.selection,
+            self.file_name(),
+            self.is_dirty(),
+            actions,
         );
-        let marker = if self.is_dirty() { " *" } else { "" };
-        let mut title = format!("{}{marker}", self.overview.name);
-        if let Some(file) = self.file_name() {
-            title = format!("{title}  ({file})");
-        }
-        ui.label(RichText::new(title).color(c.text_muted.color()));
-        let stale = self
-            .overview
-            .analyses
-            .iter()
-            .filter(|a| a.status.is_stale())
-            .count();
-        if stale > 0 {
-            ui.label(
-                RichText::new(format!("{stale} analysis result(s) out of date"))
-                    .small()
-                    .color(c.stale.color()),
-            );
-        }
-        ui.add_space(self.tokens.spacing.small);
-        ui.label(RichText::new("Worksheets").color(c.text_muted.color()));
-        if self.overview.worksheets.is_empty() {
-            ui.label(
-                RichText::new("none yet")
-                    .small()
-                    .color(c.text_muted.color()),
-            );
-        }
-        for w in &self.overview.worksheets {
-            let selected = self.state.selection == Selection::Worksheet(w.id);
-            let text = format!("{}  ({} × {})", w.name, w.rows, w.columns);
-            if ui.selectable_label(selected, text).clicked() {
-                actions.push(Action::Select(Selection::Worksheet(w.id)));
-            }
-        }
-        ui.add_space(self.tokens.spacing.medium);
-        ui.label(RichText::new("Analyses").color(c.text_muted.color()));
-        if self.overview.analyses.is_empty() {
-            ui.label(
-                RichText::new("none yet")
-                    .small()
-                    .color(c.text_muted.color()),
-            );
-        }
-        for a in &self.overview.analyses {
-            let selected = self.state.selection == Selection::Analysis(a.id);
-            let stale = a.status.is_stale();
-            ui.horizontal(|ui| {
-                // A drawn dot (the font has no glyph for one): filled when there is a result,
-                // an outline when there is none; green when fresh, amber when out of date.
-                let (filled, color) = match &a.status {
-                    Status::Fresh => (true, c.ok.color()),
-                    Status::Stale { .. } => (true, c.stale.color()),
-                    Status::NoResult => (false, c.text_muted.color()),
-                };
-                let radius = self.tokens.size.marker_medium;
-                let (rect, _) = ui
-                    .allocate_exact_size(egui::Vec2::splat(radius + radius), egui::Sense::hover());
-                if filled {
-                    ui.painter().circle_filled(rect.center(), radius, color);
-                } else {
-                    ui.painter().circle_stroke(
-                        rect.center(),
-                        radius,
-                        egui::Stroke::new(self.tokens.stroke.medium, color),
-                    );
-                }
-                let name = if stale {
-                    RichText::new(&a.label).color(c.stale.color())
-                } else {
-                    RichText::new(&a.label)
-                };
-                let response = ui.selectable_label(selected, name);
-                let response = match a.status.sentence() {
-                    Some(sentence) => response.on_hover_text(sentence),
-                    None => response,
-                };
-                if response.clicked() {
-                    actions.push(Action::Select(Selection::Analysis(a.id)));
-                }
-            });
-            if stale {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("   out of date")
-                            .small()
-                            .color(c.stale.color()),
-                    );
-                    if ui.small_button("Run again").clicked() {
-                        actions.push(Action::RunAgain(a.id));
-                    }
-                });
-            }
-        }
     }
 
     fn main(&mut self, ui: &mut Ui, tokens: &Tokens, actions: &mut Vec<Action>) {
@@ -1242,11 +1316,7 @@ impl UiApp {
             | Selection::NewFit
             | Selection::NewSimulation
             | Selection::NewPopFit => match (self.shown(), self.sheet.as_ref()) {
-                (Shown::Nca, Some(s)) => {
-                    if let Some(page) = self.state.nca.as_mut() {
-                        nca::central(ui, tokens, page, &s.info, &s.table, actions);
-                    }
-                }
+                (Shown::Nca, _) => {}
                 (Shown::Fit, Some(s)) => {
                     if let Some(page) = self.state.fit.as_mut() {
                         fitform::central(ui, tokens, page, &s.info, &s.table, actions);

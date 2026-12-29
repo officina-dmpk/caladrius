@@ -1316,3 +1316,154 @@ fn the_duration_of_an_infusion_is_a_field_with_its_unit() {
     h.get_by_label_contains("Duration of the input");
     h.get_by_value("1 h");
 }
+
+// ---- PR 1: lineage tree, Style 4 inspector, NCA passerelle & tabs ------------------------
+
+#[test]
+fn overview_populates_lineage_for_analyses() {
+    let mut app = with_oral();
+    let ws_id = app.overview.worksheets[0].id;
+    app.perform(vec![Action::NewAnalysisFor(ws_id)]);
+    let nca_id = app.nca_page().unwrap().analysis.unwrap();
+
+    app.perform(vec![Action::NewFitFromNca, Action::RunFit]);
+    let fit_id = app.fit_page().unwrap().analysis.unwrap();
+
+    app.perform(vec![Action::NewFitPlot {
+        fit: fit_id,
+        view: "observed_predicted".to_owned(),
+    }]);
+    let fit_plot_id = app.plot_page().unwrap().analysis.unwrap();
+
+    app.perform(vec![Action::NewPlotFor(ws_id)]);
+    let ws_plot_id = app.plot_page().unwrap().analysis.unwrap();
+
+    app.perform(vec![Action::NewSimulation, Action::SimSave]);
+    let sim_id = app.sim_page().unwrap().analysis.unwrap();
+
+    let by_id = |id: u64| app.overview.analyses.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(by_id(nca_id).worksheet, Some(ws_id));
+    assert_eq!(by_id(nca_id).source_analysis, None);
+    assert_eq!(by_id(fit_id).worksheet, Some(ws_id));
+    assert_eq!(by_id(fit_id).source_analysis, None);
+    assert_eq!(by_id(fit_plot_id).worksheet, None);
+    assert_eq!(by_id(fit_plot_id).source_analysis, Some(fit_id));
+    assert_eq!(by_id(ws_plot_id).worksheet, Some(ws_id));
+    assert_eq!(by_id(ws_plot_id).source_analysis, None);
+    assert_eq!(by_id(sim_id).worksheet, None);
+    assert_eq!(by_id(sim_id).source_analysis, None);
+}
+
+#[test]
+fn new_fit_from_nca_carries_subject_route_duration_and_dose() {
+    use crate::modelinfo::Input;
+    use crate::nca::RouteChoice;
+
+    let mut app = with_oral();
+    app.perform(vec![Action::NewAnalysis]);
+    let ws_id = app.nca_page().unwrap().worksheet;
+    let subj = app.nca_page().unwrap().subject.clone();
+
+    // Extravascular + dose override
+    if let Some(p) = app.state.nca.as_mut() {
+        p.route = RouteChoice::Extravascular;
+        p.dose_override = Some(150.0);
+    }
+    app.perform(vec![Action::NewFitFromNca]);
+    let fit = app.fit_page().unwrap();
+    assert_eq!(fit.worksheet, ws_id);
+    assert_eq!(fit.subject, subj);
+    assert_eq!(fit.input, Input::FirstOrder);
+    assert_eq!(fit.dose_override, Some(150.0));
+
+    // IV bolus
+    app.perform(vec![Action::NewAnalysis]);
+    if let Some(p) = app.state.nca.as_mut() {
+        p.route = RouteChoice::IvBolus;
+        p.dose_override = None;
+    }
+    app.perform(vec![Action::NewFitFromNca]);
+    let fit = app.fit_page().unwrap();
+    assert_eq!(fit.input, Input::Bolus);
+    assert_eq!(fit.dose_override, None);
+
+    // IV infusion + duration
+    app.perform(vec![Action::NewAnalysis]);
+    if let Some(p) = app.state.nca.as_mut() {
+        p.route = RouteChoice::IvInfusion;
+        p.infusion_duration = 1.5;
+        p.dose_override = Some(80.0);
+    }
+    app.perform(vec![Action::NewFitFromNca]);
+    let fit = app.fit_page().unwrap();
+    assert_eq!(fit.input, Input::Infusion);
+    assert_eq!(fit.duration, 1.5);
+    assert!(fit.duration_typed);
+    assert_eq!(fit.dose_override, Some(80.0));
+}
+
+#[test]
+fn inspector_toggle_and_state_round_trip_with_backwards_compat() {
+    let mut app = with_analysis();
+    assert!(app.state.inspector_open);
+    app.perform(vec![Action::ToggleInspector]);
+    assert!(!app.state.inspector_open);
+
+    let encoded = serde_json::to_string(&app.state).unwrap();
+    let decoded: UiState = serde_json::from_str(&encoded).unwrap();
+    assert!(!decoded.inspector_open);
+
+    // Old saved JSON without `inspector_open` defaults to open (true).
+    let old: UiState =
+        serde_json::from_str(r#"{"mode":"light","selection":"welcome","log_axis":false,"nca":null,"fit":null,"sim":null}"#).unwrap();
+    assert!(old.inspector_open);
+}
+
+#[test]
+fn nca_tab_switches_and_round_trips_with_backwards_compat() {
+    use crate::nca::{NcaPage, NcaTab};
+
+    let app = with_analysis();
+    assert_eq!(app.nca_page().unwrap().tab, NcaTab::Summary);
+
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("λz (3)");
+    h.get_by_label("All").click();
+    h.run_steps(2);
+    assert_eq!(h.state().nca_page().unwrap().tab, NcaTab::All);
+
+    let encoded = serde_json::to_string(h.state().nca_page().unwrap()).unwrap();
+    let decoded: NcaPage = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.tab, NcaTab::All);
+
+    // Old saved JSON without `tab` defaults to Summary.
+    let old: NcaPage = serde_json::from_str(
+        r#"{"analysis":1,"worksheet":1,"subject":"1","route":"extravascular","infusion_duration":1.0,"dose_override":null,"options":null}"#,
+    )
+    .unwrap();
+    assert_eq!(old.tab, NcaTab::Summary);
+}
+
+#[test]
+fn lineage_tree_plus_menu_creates_analysis_for_target_worksheet() {
+    let mut app = with_oral();
+    app.load_csv("second.csv", ORAL.as_bytes());
+    app.perform(vec![Action::ImportConfirm]);
+    assert_eq!(app.overview.worksheets.len(), 2);
+    let first_id = app.overview.worksheets[0].id;
+    let second_id = app.overview.worksheets[1].id;
+
+    // Trigger worksheet-targeted NCA via the tree `+` menu action.
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by_label("+").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Non-compartmental analysis (NCA)").click();
+    h.run_steps(3);
+
+    assert_eq!(h.state().nca_page().unwrap().worksheet, first_id);
+    assert_ne!(first_id, second_id);
+    assert_eq!(h.state().overview.analyses.len(), 1);
+    assert_eq!(h.state().overview.analyses[0].worksheet, Some(first_id));
+}
