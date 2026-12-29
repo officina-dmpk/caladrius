@@ -7,6 +7,7 @@ members = [
     "crates/caladrius-nca",
     "crates/caladrius-models",
     "crates/caladrius-fit",
+    "crates/caladrius-popnca",
     "crates/caladrius-project",
     "crates/caladrius-engine",
     "crates/caladrius-ui",

@@ -410,6 +410,7 @@ fn csv_of(
     let default_table = match result.get("kind").and_then(Value::as_str) {
         Some("nca") => Some("nca.parameters"),
         Some("fit") => Some("fit.parameters"),
+        Some("popnca") => Some("popnca.subjects"),
         Some("simulation") => Some("simulation"),
         _ => None,
     };
@@ -447,10 +448,11 @@ fn csv_of(
 }
 
 /// Commands whose answer has a CSV form without naming a table.
-const CSV_COMMANDS: [&str; 7] = [
+const CSV_COMMANDS: [&str; 8] = [
     "analysis.compare",
     "nca.run",
     "fit.run",
+    "popnca.run",
     "analysis.run",
     "analysis.get",
     "model.simulate",

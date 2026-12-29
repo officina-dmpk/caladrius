@@ -1049,3 +1049,78 @@ fn a_dose_per_kg_gives_clearance_and_volume_per_kg() {
     let d = derived_units(Some("h"), Some("ng/mL"), Some("mg/kg"));
     assert_eq!(d.get("cl").map(String::as_str), Some("mg/kg/(h*ng/mL)"));
 }
+
+#[test]
+fn popnca_spec_and_result_roundtrip_through_project_bytes() {
+    let (mut project, ws) = sample_project();
+    let spec = AnalysisSpec::PopNca(PopNcaSpec {
+        worksheet: ws,
+        route: Some(caladrius_popnca::Route::Oral),
+        dose: Some(100.0),
+        lloq: None,
+        rich_subjects: vec!["1".to_owned()],
+        units: Some(PopNcaUnits {
+            time: "h".to_owned(),
+            concentration: "ng/mL".to_owned(),
+            dose: "mg".to_owned(),
+        }),
+        residual: caladrius_popnca::ResidualPolicy::Historical,
+        peak: caladrius_popnca::PeakPolicy::C3Extravascular,
+        noise_diagnostic: false,
+        ci_seed: 12345,
+        eval_times: vec![1.0, 2.0, 4.0],
+    });
+    assert_eq!(spec.kind(), "popnca");
+    assert_eq!(spec.worksheet(), Some(ws));
+    assert_eq!(project.describe_spec(&spec), "Pop-NCA of sample");
+
+    let id = project.add_analysis(spec, None).unwrap();
+    let output = caladrius_popnca::run(&caladrius_popnca::CohortInput {
+        subjects: vec![caladrius_popnca::SubjectInput {
+            id: "1".to_owned(),
+            observations: vec![
+                caladrius_popnca::ObsPoint {
+                    time: 1.0,
+                    conc: 8.0,
+                    is_blq: false,
+                    lloq: None,
+                },
+                caladrius_popnca::ObsPoint {
+                    time: 2.0,
+                    conc: 6.0,
+                    is_blq: false,
+                    lloq: None,
+                },
+                caladrius_popnca::ObsPoint {
+                    time: 4.0,
+                    conc: 3.0,
+                    is_blq: false,
+                    lloq: None,
+                },
+            ],
+            is_rich: true,
+            dose: None,
+        }],
+        route: caladrius_popnca::Route::Oral,
+        dose: 100.0,
+        lloq: 0.0,
+        settings: Default::default(),
+        t_eval: vec![1.0, 2.0, 4.0],
+    })
+    .unwrap();
+    project
+        .set_result(
+            id,
+            AnalysisResult::PopNca(Box::new(PopNcaRun {
+                output,
+                refused_subjects: Vec::new(),
+                units: [("auc".to_owned(), "h*ng/mL".to_owned())].into(),
+                notes: Vec::new(),
+            })),
+        )
+        .unwrap();
+
+    let bytes = project.to_bytes().unwrap();
+    let loaded = Project::from_bytes(&bytes).unwrap();
+    assert_eq!(loaded, project);
+}

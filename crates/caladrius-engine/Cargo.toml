@@ -11,6 +11,7 @@ caladrius-project = { path = "../caladrius-project" }
 caladrius-nca = { path = "../caladrius-nca" }
 caladrius-models = { path = "../caladrius-models" }
 caladrius-fit = { path = "../caladrius-fit" }
+caladrius-popnca = { path = "../caladrius-popnca" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 # Pure Rust exp, log, pow...: the same bits on every platform (clippy.toml bans the standard library's).

@@ -75,6 +75,57 @@ impl Tolerance {
     /// engine that returns a weight of the size the poles' gap would give by mistake, nothing finer.
     pub const MODEL_WEIGHT_ADJACENT_ABS: f64 = 1e-12;
 
+    /// Pop-NCA V3 parity against the frozen Python reference (`v3_reference` / `moteur::v3` on
+    /// Annexe A and Cell 30): relative error at most 1e-8 (absolute 1e-12 when the expected value
+    /// is zero).
+    ///
+    /// Provenance and reach: V3 runs 4 Laplace-EM passes with Newton-ADMM, cyclic Jacobi `eigh`
+    /// cone projection, and 39-dimensional Hessian inversion; pure-Rust `caladrius-math` + Cholesky
+    /// / Jacobi matches NumPy/SciPy (LAPACK/BLAS) to `< 1e-10` on Annexe A and Cell 30, and 1e-8
+    /// provides two orders of magnitude of margin for matrix-conditioning amplification while staying
+    /// 100x stricter than `NCA_VS_PKNCA` (1e-6).
+    pub const POPNCA_PARITY_V3: Tolerance = Tolerance::Relative {
+        rel: 1e-8,
+        abs: 1e-12,
+    };
+
+    /// Pop-NCA C3 (`C3_Decoupled_V3_NormBatErl`) parity against the frozen Python reference
+    /// (`candidates::fit_f5_decoupled_v3_norm_bat_erl` on Annexe A, Cell 30, and PO/SC cohorts):
+    /// relative error at most 1e-8 (absolute 1e-12 when the expected value is zero).
+    ///
+    /// Provenance and reach: C3 builds a 28-atom normalized Bateman-Erlang basis, trace-normalizes
+    /// its analytical H^1 Gram matrix via `eigh`, and runs 4 EM passes with 1601-point peak search
+    /// and 48-draw CI evaluation; 1e-8 provides two orders of margin over `< 1e-10` linear-algebra
+    /// differences against LAPACK/SciPy.
+    pub const POPNCA_PARITY_C3: Tolerance = Tolerance::Relative {
+        rel: 1e-8,
+        abs: 1e-12,
+    };
+
+    /// Pop-NCA diagonal proportional noise diagnostic (`intervalle::pilot`) parity against the
+    /// frozen Python reference (Cell 30 and synthetic schedules): relative error at most 1e-8
+    /// (absolute 1e-12 when the expected value is zero).
+    ///
+    /// Provenance and reach: the diagnostic runs 12 Tobit EM steps, Lawson-Hanson NNLS, and
+    /// 26-step bisection on `best_r2`, `threshold_r2`, `v_star`, `b_min`, `b_max`, and `b_opt`.
+    /// Both Python and Rust execute identical step counts (matching Cell 30 `hi = 0.23233416306623317`
+    /// to ~1 ULP), with 1e-8 allowing margin for NNLS collinearity across synthetic cohorts.
+    pub const POPNCA_PARITY_NOISE: Tolerance = Tolerance::Relative {
+        rel: 1e-8,
+        abs: 1e-12,
+    };
+
+    /// Exact closed-form and mathematical-identity checks in `caladrius-popnca` (single slow mode,
+    /// single Bateman, unit-area `NormBatErl`, exact H^1 Gram matrix, analytical `c_0_plus`, and
+    /// zero-valued bounds): relative error at most 1e-12 (absolute 1e-12 at expected zero).
+    ///
+    /// Provenance and reach: matches the `MODEL_VALUES` precision floor (1e-12) for closed-form
+    /// arithmetic identities, with a 1e-12 zero floor for exact-cancellation checks.
+    pub const POPNCA_EXACT: Tolerance = Tolerance::Relative {
+        rel: 1e-12,
+        abs: 1e-12,
+    };
+
     /// Equality at the precision displayed in a reference export, with `decimals` decimal places.
     pub const fn displayed(decimals: u32) -> Tolerance {
         Tolerance::DisplayedDecimals { decimals }
@@ -271,5 +322,42 @@ mod tests {
     fn display_names_the_rule() {
         assert!(Tolerance::NCA_VS_PKNCA.to_string().contains("1e-6"));
         assert!(Tolerance::displayed(3).to_string().contains("3 displayed"));
+    }
+
+    #[test]
+    fn popnca_tolerances_match_contract() {
+        assert_eq!(
+            Tolerance::POPNCA_PARITY_V3,
+            Tolerance::Relative {
+                rel: 1e-8,
+                abs: 1e-12
+            }
+        );
+        assert_eq!(
+            Tolerance::POPNCA_PARITY_C3,
+            Tolerance::Relative {
+                rel: 1e-8,
+                abs: 1e-12
+            }
+        );
+        assert_eq!(
+            Tolerance::POPNCA_PARITY_NOISE,
+            Tolerance::Relative {
+                rel: 1e-8,
+                abs: 1e-12
+            }
+        );
+        assert_eq!(
+            Tolerance::POPNCA_EXACT,
+            Tolerance::Relative {
+                rel: 1e-12,
+                abs: 1e-12
+            }
+        );
+        assert!(Tolerance::POPNCA_PARITY_V3.accepts(1.0 + 5e-9, 1.0));
+        assert!(!Tolerance::POPNCA_PARITY_V3.accepts(1.0 + 2e-8, 1.0));
+        assert!(Tolerance::POPNCA_EXACT.accepts(1.0 + 5e-13, 1.0));
+        assert!(!Tolerance::POPNCA_EXACT.accepts(1.0 + 2e-12, 1.0));
+        assert!(Tolerance::POPNCA_EXACT.accepts(0.0, 0.0));
     }
 }

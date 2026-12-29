@@ -570,6 +570,7 @@ dependencies = [
  "caladrius-math",
  "caladrius-models",
  "caladrius-nca",
+ "caladrius-popnca",
  "caladrius-project",
  "caladrius-testkit",
  "serde",
@@ -625,12 +626,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "caladrius-popnca"
+version = "0.3.2"
+dependencies = [
+ "caladrius-math",
+ "caladrius-testkit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "caladrius-project"
 version = "0.3.2"
 dependencies = [
  "caladrius-fit",
  "caladrius-models",
  "caladrius-nca",
+ "caladrius-popnca",
  "serde",
  "serde_json",
 ]

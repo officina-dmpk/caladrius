@@ -1288,3 +1288,80 @@ fn the_command_list_with_schemas_names_the_pk3_ids_and_their_parameter_sets() {
         assert!(schema.contains("a,b,c,alpha,beta,gamma"), "{id}");
     }
 }
+
+#[test]
+fn popnca_runs_from_the_command_line_as_json_and_csv() {
+    let dir = scratch("popnca");
+    let path = dir.join("annexe_a_oral.csv");
+    fs::write(
+        &path,
+        "Subject,Time (h),Conc (mg/L),Dose (mg)\n\
+S1,1.5,4.0,100\nS1,5.5,7.0,100\nS1,12.5,3.0,100\nS1,22.0,<1.0,100\n\
+S2,1.5,3.0,100\nS2,5.5,5.0,100\nS2,12.5,3.2,100\nS2,22.0,<1.0,100\n\
+S3,1.5,6.0,100\nS3,5.5,5.0,100\nS3,12.5,4.0,100\nS3,22.0,1.5,100\n\
+S4,1.5,<1.0,100\nS4,5.5,4.0,100\nS4,12.5,2.0,100\nS4,22.0,<1.0,100\n",
+    )
+    .unwrap();
+    let file = path.to_str().unwrap().to_owned();
+
+    let json_res = json_out(
+        &run_args(&[
+            "popnca.run",
+            "--csv",
+            &file,
+            "--param",
+            "route=oral",
+            "--param",
+            "lloq=1.0",
+            "--param",
+            "ci_seed=12345",
+        ])
+        .unwrap(),
+    );
+    assert_eq!(json_res["kind"], "popnca");
+    assert_eq!(json_res["status"], json!({ "state": "fresh" }));
+    assert_eq!(json_res["result"]["subjects"].as_array().unwrap().len(), 4);
+    assert_eq!(json_res["result"]["subjects"][0]["peak_status"], "computed");
+
+    let csv_subj = run_args(&[
+        "popnca.run",
+        "--csv",
+        &file,
+        "--param",
+        "route=oral",
+        "--param",
+        "lloq=1.0",
+        "--param",
+        "ci_seed=12345",
+        "--format",
+        "csv",
+    ])
+    .unwrap()
+    .bare();
+    assert!(
+        csv_subj.starts_with("subject,auc_inf,auc_inf_lo95,auc_inf_hi95,auc_last,"),
+        "{csv_subj}"
+    );
+    assert_eq!(csv_subj.lines().count(), 5, "{csv_subj}");
+    assert!(csv_subj.contains("\nS1,"));
+
+    let csv_curve = run_args(&[
+        "popnca.run",
+        "--csv",
+        &file,
+        "--param",
+        "route=oral",
+        "--param",
+        "lloq=1.0",
+        "--param",
+        "eval_times=[1.5,5.5]",
+        "--format",
+        "csv",
+        "--table",
+        "popnca.curve",
+    ])
+    .unwrap()
+    .bare();
+    assert!(csv_curve.starts_with("subject,curve_kind,time,conc\n"));
+    assert_eq!(csv_curve.lines().count(), 17, "{csv_curve}"); // header + 4 subjects * (2 v3 + 2 c3)
+}

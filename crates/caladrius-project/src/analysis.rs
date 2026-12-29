@@ -7,6 +7,7 @@ use caladrius_fit::pop::{PopAnswer, PopOptions};
 use caladrius_fit::{Bounds, FitOptions, FitResult, Weighting};
 use caladrius_models::{ModelId, ModelInput, ModelOutput};
 use caladrius_nca::{NcaOptions, NcaResult, Route};
+use caladrius_popnca::{PeakPolicy, PopNcaOutput, ResidualPolicy, Route as PopNcaRoute};
 use serde::{Deserialize, Serialize};
 
 use crate::dataset::CovariateValue;
@@ -124,6 +125,60 @@ pub struct SimulationSpec {
     pub input: ModelInput,
 }
 
+fn default_ci_seed() -> u64 {
+    42
+}
+
+/// Units of time, concentration, and dose for Pop-NCA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopNcaUnits {
+    /// Time unit (e.g. `h`, `min`, `d`).
+    pub time: String,
+    /// Concentration unit (e.g. `mg/L`, `ng/mL`).
+    pub concentration: String,
+    /// Dose unit (e.g. `mg`, `ug`).
+    pub dose: String,
+}
+
+/// Pop-NCA V3 Laplace-EM, optional decoupled C3 peak, and optional diagonal noise diagnostic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopNcaSpec {
+    /// The worksheet read.
+    pub worksheet: WorksheetId,
+    /// Route of administration; `None` reads the route column of the worksheet.
+    #[serde(default)]
+    pub route: Option<PopNcaRoute>,
+    /// Cohort dose override; `None` reads the common dose from the worksheet.
+    #[serde(default)]
+    pub dose: Option<f64>,
+    /// Cohort LLOQ override; `None` reads the common BLQ limit from the worksheet (or `0.0` if no BLQ).
+    #[serde(default)]
+    pub lloq: Option<f64>,
+    /// Rich-sampling subject IDs; if empty, all retained subjects form the rich subset.
+    #[serde(default)]
+    pub rich_subjects: Vec<String>,
+    /// Optional explicit units overriding worksheet column units.
+    #[serde(default)]
+    pub units: Option<PopNcaUnits>,
+    /// Residual variance model (`Historical` or `FixedProportional`).
+    #[serde(default)]
+    pub residual: ResidualPolicy,
+    /// Peak policy (`V3Only` or `C3Extravascular`).
+    #[serde(default)]
+    pub peak: PeakPolicy,
+    /// Whether to compute the optional diagonal proportional noise diagnostic.
+    #[serde(default)]
+    pub noise_diagnostic: bool,
+    /// Deterministic seed for CI draws (`SplitMix64` + Box–Muller).
+    #[serde(default = "default_ci_seed")]
+    pub ci_seed: u64,
+    /// Optional evaluation times for predicted curves (`curve_v3`, `curve_c3`).
+    #[serde(default)]
+    pub eval_times: Vec<f64>,
+}
+
 /// What an analysis does, with its options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -134,6 +189,9 @@ pub enum AnalysisSpec {
     Fit(FitSpec),
     /// Population fit.
     PopFit(PopFitSpec),
+    /// Pop-NCA analysis.
+    #[serde(rename = "popnca")]
+    PopNca(PopNcaSpec),
     /// Model simulation.
     Simulation(SimulationSpec),
     /// XY plot of a worksheet or of a fit.
@@ -147,6 +205,7 @@ impl AnalysisSpec {
             AnalysisSpec::Nca(s) => Some(s.worksheet),
             AnalysisSpec::Fit(s) => Some(s.worksheet),
             AnalysisSpec::PopFit(s) => Some(s.worksheet),
+            AnalysisSpec::PopNca(s) => Some(s.worksheet),
             AnalysisSpec::Simulation(_) => None,
             AnalysisSpec::Plot(s) => match s.source {
                 PlotSource::Worksheet { worksheet } => Some(worksheet),
@@ -166,12 +225,13 @@ impl AnalysisSpec {
         }
     }
 
-    /// `nca`, `fit`, `pop_fit`, `simulation` or `plot`.
+    /// `nca`, `fit`, `pop_fit`, `popnca`, `simulation` or `plot`.
     pub fn kind(&self) -> &'static str {
         match self {
             AnalysisSpec::Nca(_) => "nca",
             AnalysisSpec::Fit(_) => "fit",
             AnalysisSpec::PopFit(_) => "pop_fit",
+            AnalysisSpec::PopNca(_) => "popnca",
             AnalysisSpec::Simulation(_) => "simulation",
             AnalysisSpec::Plot(_) => "plot",
         }
@@ -284,6 +344,23 @@ pub struct PopFitRun {
     pub notes: Vec<String>,
 }
 
+/// A Pop-NCA run: the L0 output plus worksheet-level refused subjects, derived units, and notes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PopNcaRun {
+    /// The L0 Pop-NCA output, flattened at the top level.
+    #[serde(flatten)]
+    pub output: PopNcaOutput,
+    /// Subjects refused by worksheet data checks and left out of the cohort.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_subjects: Vec<PopRefusedSubject>,
+    /// Derived units (`auc`, `half_life`, `cmax`) when valid column/spec units are present.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, String>,
+    /// Notes explaining data decisions (e.g., pre-dose rows dropped, dose overrides).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
 /// A simulation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimulationRun {
@@ -312,6 +389,9 @@ pub enum AnalysisResult {
     },
     /// A population fit (boxed: it is much larger than the other results).
     PopFit(Box<PopFitRun>),
+    /// A Pop-NCA analysis (boxed).
+    #[serde(rename = "popnca")]
+    PopNca(Box<PopNcaRun>),
     /// A simulation.
     Simulation(SimulationRun),
     /// The panels of a plot.

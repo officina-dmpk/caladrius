@@ -1,0 +1,18 @@
+[package]
+name = "caladrius-popnca"
+description = "Layer L0: Pop-NCA V3 Laplace-EM, decoupled C3 extravascular peak estimator, and diagonal noise diagnostic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+caladrius-math = { path = "../caladrius-math" }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+caladrius-testkit = { path = "../caladrius-testkit" }
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

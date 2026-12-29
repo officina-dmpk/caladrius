@@ -22,5 +22,5 @@ mod transcendental;
 
 pub use dd::Dd;
 pub use transcendental::{
-    acos, cbrt, cos, exp, expm1, hypot, ldexp, log, log1p, log10, pow, sin, sqrt,
+    acos, cbrt, cos, erf, erfc, exp, expm1, hypot, ldexp, log, log1p, log10, pow, sin, sqrt,
 };

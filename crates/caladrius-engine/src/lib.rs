@@ -48,6 +48,8 @@ mod tests_plot;
 #[cfg(test)]
 mod tests_pop;
 #[cfg(test)]
+mod tests_popnca;
+#[cfg(test)]
 mod tests_replay;
 #[cfg(test)]
 mod tests_seal;

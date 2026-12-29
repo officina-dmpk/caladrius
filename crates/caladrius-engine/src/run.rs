@@ -1,7 +1,7 @@
 //! Running the analyses: from a project and a spec to a result. This is the only place where the
 //! numerical crates are called; the worksheet is turned into their inputs here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use caladrius_fit::FitInput;
 use caladrius_fit::pop::{
@@ -9,11 +9,13 @@ use caladrius_fit::pop::{
 };
 use caladrius_models::{ModelId, ModelInput};
 use caladrius_nca::{NcaInput, Route};
+use caladrius_popnca as popnca;
 use caladrius_project::{
-    ALL_SUBJECTS, AnalysisId, AnalysisResult, AnalysisSpec, AnalysisStatus, CovariateValue,
-    Dataset, FitRun, FitSpec, Layout, NcaSpec, NcaSubjectResult, Outcome, PopFitRun, PopFitSpec,
-    PopRefusedSubject, Profile, Project, Purpose, SimulationRun, SimulationSpec, SubjectData,
-    Worksheet, WorksheetId,
+    ALL_SUBJECTS, AnalysisId, AnalysisResult, AnalysisSpec, AnalysisStatus, ColumnRole,
+    CovariateValue, Dataset, DoseKind, FitRun, FitSpec, Layout, NcaSpec, NcaSubjectResult,
+    ObservationStatus, Outcome, PopFitRun, PopFitSpec, PopNcaRun, PopNcaSpec, PopRefusedSubject,
+    Profile, Project, Purpose, SimulationRun, SimulationSpec, SubjectData, Worksheet, WorksheetId,
+    derived_units, unit_warnings,
 };
 
 use crate::error::CommandError;
@@ -27,6 +29,7 @@ pub(crate) fn run_spec(
         AnalysisSpec::Nca(s) => run_nca(project, s),
         AnalysisSpec::Fit(s) => run_fit(project, s),
         AnalysisSpec::PopFit(s) => run_pop_fit(project, s),
+        AnalysisSpec::PopNca(s) => run_popnca(project, s),
         AnalysisSpec::Simulation(s) => run_simulation(s),
         AnalysisSpec::Plot(s) => Ok(AnalysisResult::Plot(crate::plot::draw(project, s)?)),
     }
@@ -937,4 +940,462 @@ pub(crate) fn initial_estimates(
 ) -> Result<BTreeMap<String, f64>, CommandError> {
     caladrius_fit::initial_estimates(model, data.dose, &data.time, &data.conc, fixed)
         .map_err(|e| CommandError::new("fit_error", e.to_string()))
+}
+
+// ---- Pop-NCA -----------------------------------------------------------------------------
+
+fn normalise_unit_text(unit: &str) -> String {
+    unit.trim()
+        .replace(['\u{b5}', '\u{3bc}'], "u")
+        .replace(' ', "")
+}
+
+fn is_molar_concentration_unit(unit: &str) -> bool {
+    let lower = normalise_unit_text(unit).to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "mol/l" | "mmol/l" | "umol/l" | "nmol/l" | "pmol/l" | "fmol/l"
+    )
+}
+
+fn popnca_route_from_text(text: &str) -> Result<popnca::Route, CommandError> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "extravascular" | "oral" | "po" | "ev" => Ok(popnca::Route::Oral),
+        "sc" | "subcutaneous" => Ok(popnca::Route::Subcutaneous),
+        "iv_bolus" | "iv" | "bolus" | "iv bolus" => Ok(popnca::Route::IvBolus),
+        "iv_infusion" | "infusion" | "iv infusion" => Err(CommandError::new(
+            "unsupported_route",
+            "intravenous infusion is not supported by Pop-NCA and cannot be treated as a bolus",
+        )),
+        other => Err(CommandError::new(
+            "unsupported_route",
+            format!(
+                "the route `{other}` is not recognised by Pop-NCA; use oral, subcutaneous, or iv_bolus"
+            ),
+        )),
+    }
+}
+
+fn route_text_at(ws: &Worksheet, row: usize) -> Option<String> {
+    let col = ws.column_by_role(ColumnRole::Route)?;
+    let text = col.data.text_at(row);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn route_text_of_subject(ws: &Worksheet, label: &str) -> Option<String> {
+    let col = ws.column_by_role(ColumnRole::Route)?;
+    let subject_col = ws.column_by_role(ColumnRole::Subject);
+    (0..ws.n_rows()).find_map(|row| {
+        if let Some(sc) = subject_col {
+            if sc.data.text_at(row) != label {
+                return None;
+            }
+        }
+        let text = col.data.text_at(row);
+        (!text.trim().is_empty()).then_some(text)
+    })
+}
+
+fn popnca_error_with_refused(
+    err: popnca::PopNcaError,
+    refused: &[PopRefusedSubject],
+) -> CommandError {
+    let mut message = err.to_string();
+    if !refused.is_empty() {
+        let list: Vec<String> = refused
+            .iter()
+            .map(|r| format!("subject {}: {}", r.subject, r.message))
+            .collect();
+        message = format!(
+            "{} (worksheet checks left out {} subject(s): {})",
+            message.trim_end_matches('.'),
+            refused.len(),
+            list.join("; ")
+        );
+    }
+    CommandError::new(err.code(), message)
+}
+
+fn run_popnca(project: &Project, spec: &PopNcaSpec) -> Result<AnalysisResult, CommandError> {
+    let ws = project.worksheet(spec.worksheet)?;
+    let ds = ws.dataset();
+    if ds.subjects.is_empty() {
+        return Err(CommandError::new(
+            "no_subjects",
+            format!(
+                "worksheet `{}` has no subject with data; check the subject column",
+                ws.name()
+            ),
+        ));
+    }
+
+    // 1. Units check (`missing_unit` allowed; incompatible units refused).
+    let (time_u, conc_u, dose_u) = match &spec.units {
+        Some(u) => (
+            Some(u.time.as_str()).filter(|s| !s.trim().is_empty()),
+            Some(u.concentration.as_str()).filter(|s| !s.trim().is_empty()),
+            Some(u.dose.as_str()).filter(|s| !s.trim().is_empty()),
+        ),
+        None => (
+            ws.unit_of(ColumnRole::Time),
+            ws.unit_of(ColumnRole::Concentration),
+            ws.unit_of(ColumnRole::Dose),
+        ),
+    };
+    for w in unit_warnings(time_u, conc_u, dose_u) {
+        if matches!(w.code.as_str(), "mass_mismatch" | "dose_per_body_size") {
+            return Err(CommandError::new("incompatible_units", w.message));
+        }
+    }
+    if let (Some(c), Some(d)) = (conc_u, dose_u) {
+        if is_molar_concentration_unit(c)
+            && !normalise_unit_text(d).to_ascii_lowercase().contains("mol")
+        {
+            return Err(CommandError::new(
+                "incompatible_units",
+                format!(
+                    "the dose is in `{d}` but the concentration is in molar unit `{c}`; Pop-NCA requires mass-compatible concentration and dose units"
+                ),
+            ));
+        }
+    }
+    let mut units = BTreeMap::new();
+    let derived = derived_units(time_u, conc_u, dose_u);
+    if let Some(auc) = derived.get("auc") {
+        units.insert("auc".to_owned(), auc.clone());
+    }
+    if let Some(hl) = derived.get("half_life") {
+        units.insert("half_life".to_owned(), hl.clone());
+    }
+    if let Some(c) = conc_u.map(normalise_unit_text).filter(|s| !s.is_empty()) {
+        units.insert("cmax".to_owned(), c);
+    }
+
+    // 2. Partition subjects using worksheet refusal rules (`ws.refused_subjects(&ds)`).
+    let refused_list = ws.refused_subjects(&ds);
+    let refused_subjects: Vec<PopRefusedSubject> = refused_list
+        .iter()
+        .map(|r| PopRefusedSubject {
+            subject: r.subject.clone(),
+            message: r.message.clone(),
+        })
+        .collect();
+    let refused_ids: BTreeSet<&str> = refused_list.iter().map(|r| r.subject.as_str()).collect();
+    let retained: Vec<&caladrius_project::SubjectRecords> = ds
+        .subjects
+        .iter()
+        .filter(|s| !refused_ids.contains(s.id.as_str()))
+        .collect();
+
+    if retained.is_empty() {
+        let mut msg = "no valid subjects remain after worksheet data checks".to_owned();
+        if !refused_subjects.is_empty() {
+            let list: Vec<String> = refused_subjects
+                .iter()
+                .map(|r| format!("subject {}: {}", r.subject, r.message))
+                .collect();
+            msg = format!("{msg}: {}", list.join("; "));
+        }
+        return Err(CommandError::new("empty_cohort", msg));
+    }
+
+    // 3. Validate rich_subjects against retained subjects.
+    for rich_id in &spec.rich_subjects {
+        if !retained.iter().any(|s| &s.id == rich_id) {
+            return Err(CommandError::new(
+                "unknown_subject",
+                format!(
+                    "rich_subjects names `{rich_id}`, which is not an active subject of worksheet `{}` (active subjects: {})",
+                    ws.name(),
+                    retained
+                        .iter()
+                        .map(|s| s.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    }
+
+    // 4. Refuse multi-dose subjects and infusion dose rows explicitly.
+    for subj in &retained {
+        if subj.doses.len() > 1 {
+            return Err(CommandError::new(
+                "several_doses",
+                format!(
+                    "subject {} has {} dose rows; Pop-NCA analyses a single dose per profile",
+                    subj.id,
+                    subj.doses.len()
+                ),
+            ));
+        }
+        if subj.doses.iter().any(|d| d.kind == DoseKind::Infusion) {
+            return Err(CommandError::new(
+                "unsupported_route",
+                format!(
+                    "subject {} has an infusion dose row; intravenous infusion is not supported by Pop-NCA",
+                    subj.id
+                ),
+            ));
+        }
+    }
+
+    // 5. Resolve single cohort route (`spec.route` overrides `ColumnRole::Route`).
+    let route = match spec.route {
+        Some(popnca::Route::IvInfusion) => {
+            return Err(CommandError::new(
+                "unsupported_route",
+                "intravenous infusion is not supported by Pop-NCA and cannot be treated as a bolus",
+            ));
+        }
+        Some(r) => r,
+        None => {
+            let mut resolved: Option<(popnca::Route, String)> = None;
+            for subj in &retained {
+                let text = subj
+                    .doses
+                    .first()
+                    .and_then(|d| d.row)
+                    .and_then(|row| route_text_at(ws, row.saturating_sub(1)))
+                    .or_else(|| route_text_of_subject(ws, &subj.id));
+                let Some(t) = text else {
+                    continue;
+                };
+                let parsed = popnca_route_from_text(&t)?;
+                match &resolved {
+                    None => resolved = Some((parsed, subj.id.clone())),
+                    Some((first_r, first_id)) if *first_r != parsed => {
+                        return Err(CommandError::new(
+                            "heterogeneous_route",
+                            format!(
+                                "subject {} has route `{}` whereas subject {first_id} has `{}`; Pop-NCA requires a single route across the cohort",
+                                subj.id,
+                                parsed.id(),
+                                first_r.id()
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            match resolved {
+                Some((r, _)) => r,
+                None => {
+                    return Err(CommandError::new(
+                        "route_required",
+                        "no route of administration: give `route` in the analysis or add a route column to the worksheet",
+                    ));
+                }
+            }
+        }
+    };
+
+    // 6. Resolve homogeneous cohort dose.
+    let mut notes = Vec::new();
+    let cohort_dose = match spec.dose {
+        Some(d) => {
+            if !d.is_finite() || d <= 0.0 {
+                return Err(CommandError::new(
+                    "invalid_dose",
+                    format!("cohort dose must be finite and > 0, got {d}"),
+                ));
+            }
+            if ds.layout == Layout::Event {
+                for subj in &retained {
+                    if let Some(row_d) = subj.doses.first() {
+                        if row_d.amount != d {
+                            notes.push(format!(
+                                "subject {}: the dose {d} of the analysis is used; the dose row gives {}",
+                                subj.id, row_d.amount
+                            ));
+                        }
+                    }
+                }
+            }
+            d
+        }
+        None => {
+            let mut common: Option<(f64, String)> = None;
+            for subj in &retained {
+                let Some(d) = subj.doses.first().map(|dr| dr.amount) else {
+                    return Err(CommandError::new(
+                        "dose_required",
+                        format!(
+                            "no dose for subject {}: give `dose` in the analysis or add a dose column to worksheet `{}`",
+                            subj.id,
+                            ws.name()
+                        ),
+                    ));
+                };
+                if !d.is_finite() || d <= 0.0 {
+                    return Err(CommandError::new(
+                        "invalid_dose",
+                        format!(
+                            "subject {} has invalid dose {d}; dose must be finite and > 0",
+                            subj.id
+                        ),
+                    ));
+                }
+                match &common {
+                    None => common = Some((d, subj.id.clone())),
+                    Some((first_d, first_id)) => {
+                        if (d - *first_d).abs() > 1e-12 * first_d.max(1.0) {
+                            return Err(CommandError::new(
+                                "heterogeneous_dose",
+                                format!(
+                                    "subject {} has dose {d} whereas subject {first_id} has {first_d}; Pop-NCA requires a common cohort dose (or pass `dose` explicitly)",
+                                    subj.id
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            common
+                .map(|(d, _)| d)
+                .ok_or_else(|| CommandError::new("dose_required", "cohort dose is required"))?
+        }
+    };
+
+    // 7. Extract observations directly from `ws.dataset()` (preserving BLQ rows & limits).
+    let mut subjects_in = Vec::with_capacity(retained.len());
+    let mut blq_limits_seen: Vec<(String, Option<f64>)> = Vec::new();
+
+    for subj in &retained {
+        let dose_time = match ds.layout {
+            Layout::Event => subj.doses.first().map_or(0.0, |d| d.time),
+            Layout::Profile => 0.0,
+        };
+        let mut obs_in = Vec::with_capacity(subj.observations.len());
+        let mut before_dose = 0usize;
+
+        for obs in &subj.observations {
+            let Some(t) = obs.time else {
+                return Err(CommandError::new(
+                    "missing_time",
+                    format!(
+                        "row {} of subject {} has no time; fill it or remove the row",
+                        obs.row, subj.id
+                    ),
+                ));
+            };
+            if ds.layout == Layout::Event && t < dose_time {
+                before_dose += 1;
+                continue;
+            }
+            let rel_t = t - dose_time;
+            match obs.status {
+                ObservationStatus::Missing => {}
+                ObservationStatus::Observed => {
+                    let Some(conc) = obs.value else {
+                        continue;
+                    };
+                    obs_in.push(popnca::ObsPoint {
+                        time: rel_t,
+                        conc,
+                        is_blq: false,
+                        lloq: None,
+                    });
+                }
+                ObservationStatus::Blq => {
+                    blq_limits_seen.push((subj.id.clone(), obs.limit));
+                    obs_in.push(popnca::ObsPoint {
+                        time: rel_t,
+                        conc: 0.0,
+                        is_blq: true,
+                        lloq: obs.limit,
+                    });
+                }
+            }
+        }
+        if before_dose > 0 {
+            notes.push(format!(
+                "subject {}: {before_dose} observation row{} before the dose (time {dose_time}) left out (before_dose)",
+                subj.id,
+                if before_dose == 1 { " is" } else { "s are" }
+            ));
+        }
+        let is_rich = spec.rich_subjects.iter().any(|r| r == &subj.id);
+        subjects_in.push(popnca::SubjectInput {
+            id: subj.id.clone(),
+            observations: obs_in,
+            is_rich,
+            dose: None,
+        });
+    }
+
+    // 8. Resolve cohort LLOQ (`spec.lloq` or homogeneous positive `obs.limit` across BLQ rows).
+    let cohort_lloq = match spec.lloq {
+        Some(l) => {
+            if !l.is_finite() || l < 0.0 {
+                return Err(CommandError::new(
+                    "invalid_lloq",
+                    format!("cohort LLOQ must be finite and >= 0, got {l}"),
+                ));
+            }
+            l
+        }
+        None => {
+            if blq_limits_seen.is_empty() {
+                0.0
+            } else {
+                let mut common: Option<(f64, String)> = None;
+                for (subj_id, limit_opt) in &blq_limits_seen {
+                    let Some(lim) = *limit_opt else {
+                        return Err(CommandError::new(
+                            "censoring_without_lloq",
+                            format!(
+                                "subject {subj_id} has a BLQ observation without a numeric limit; pass `lloq` or encode limits as `<L` or `cens=1`"
+                            ),
+                        ));
+                    };
+                    if !lim.is_finite() || lim <= 0.0 {
+                        return Err(CommandError::new(
+                            "invalid_lloq",
+                            format!(
+                                "subject {subj_id} has invalid BLQ limit {lim}; limit must be finite and > 0"
+                            ),
+                        ));
+                    }
+                    match &common {
+                        None => common = Some((lim, subj_id.clone())),
+                        Some((first_l, first_id)) => {
+                            if (lim - *first_l).abs() > 1e-12 * first_l.max(1.0) {
+                                return Err(CommandError::new(
+                                    "heterogeneous_lloq",
+                                    format!(
+                                        "subject {subj_id} has BLQ limit {lim} whereas subject {first_id} has {first_l}; Pop-NCA requires a common cohort LLOQ"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                common.map(|(l, _)| l).unwrap_or(0.0)
+            }
+        }
+    };
+
+    let cohort = popnca::CohortInput {
+        subjects: subjects_in,
+        route,
+        dose: cohort_dose,
+        lloq: cohort_lloq,
+        settings: popnca::Settings {
+            residual: spec.residual,
+            peak: spec.peak,
+            noise_diagnostic: spec.noise_diagnostic,
+            ci_seed: spec.ci_seed,
+        },
+        t_eval: spec.eval_times.clone(),
+    };
+
+    let output =
+        popnca::run(&cohort).map_err(|e| popnca_error_with_refused(e, &refused_subjects))?;
+    Ok(AnalysisResult::PopNca(Box::new(PopNcaRun {
+        output,
+        refused_subjects,
+        units,
+        notes,
+    })))
 }

@@ -29,8 +29,8 @@ mod worksheet;
 
 pub use analysis::{
     ALL_SUBJECTS, Analysis, AnalysisId, AnalysisResult, AnalysisSpec, AnalysisStatus, FitRun,
-    FitSpec, NcaSpec, NcaSubjectResult, Outcome, PopFitRun, PopFitSpec, PopRefusedSubject,
-    SimulationRun, SimulationSpec, StaleReason,
+    FitSpec, NcaSpec, NcaSubjectResult, Outcome, PopFitRun, PopFitSpec, PopNcaRun, PopNcaSpec,
+    PopNcaUnits, PopRefusedSubject, SimulationRun, SimulationSpec, StaleReason,
 };
 pub use csv::{CsvOptions, ImportedTable, Reading, ReadingCheck, readings};
 pub use dataset::{

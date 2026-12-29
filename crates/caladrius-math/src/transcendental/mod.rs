@@ -18,6 +18,7 @@
 mod acos;
 mod cbrt;
 mod cos;
+mod erf;
 mod exp;
 mod expm1;
 mod floor;
@@ -38,6 +39,7 @@ mod sqrt;
 pub use acos::acos;
 pub use cbrt::cbrt;
 pub use cos::cos;
+pub use erf::{erf, erfc};
 pub use exp::exp;
 pub use expm1::expm1;
 pub use hypot::hypot;

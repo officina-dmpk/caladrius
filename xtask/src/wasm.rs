@@ -102,6 +102,7 @@ mod tests {
                 "caladrius-nca",
                 "caladrius-models",
                 "caladrius-fit",
+                "caladrius-popnca",
                 "caladrius-project",
                 "caladrius-engine",
                 "caladrius-ui",

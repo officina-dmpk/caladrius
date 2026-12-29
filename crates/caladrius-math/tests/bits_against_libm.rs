@@ -316,6 +316,59 @@ fn expm1_matches_libm() {
     );
 }
 
+fn erf_edges() -> Vec<f64> {
+    let mut v = high_words(&[
+        0x3c70_0000, // 2^-56 (erfc tiny threshold)
+        0x3e30_0000, // 2^-28 (erf tiny threshold)
+        0x3fd0_0000, // 0.25 (erfc split threshold)
+        0x3feb_0000, // 0.84375
+        0x3ff4_0000, // 1.25
+        0x4006_db6d, // 1/0.35 (~2.85714)
+        0x4018_0000, // 6.0 (erf saturation threshold)
+        0x403c_0000, // 28.0 (erfc underflow threshold)
+        0x7ff0_0000, // inf
+    ]);
+    v.extend([
+        0.25,
+        0.84375,
+        1.0,
+        1.25,
+        1.0 / 0.35,
+        6.0,
+        8.0,
+        27.0,
+        28.0,
+        28.5,
+        37.0,
+        40.0,
+    ]);
+    v
+}
+
+#[test]
+fn erf_matches_libm() {
+    unary(
+        "erf",
+        caladrius_math::erf,
+        libm::erf,
+        &[(-1074, -60, false), (-60, -1, false), (-1, 5, false)],
+        &erf_edges(),
+        15,
+    );
+}
+
+#[test]
+fn erfc_matches_libm() {
+    unary(
+        "erfc",
+        caladrius_math::erfc,
+        libm::erfc,
+        &[(-1074, -60, false), (-60, -1, false), (-1, 5, false)],
+        &erf_edges(),
+        16,
+    );
+}
+
 #[test]
 fn log_matches_libm() {
     unary(

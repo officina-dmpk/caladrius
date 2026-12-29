@@ -184,6 +184,12 @@ fn side(project: &Project, id: AnalysisId) -> Result<Side, CommandError> {
                 format!("analysis {id} is a population fit; compare NCA or fit results"),
             ));
         }
+        AnalysisResult::PopNca(_) => {
+            return Err(CommandError::new(
+                "wrong_kind",
+                format!("analysis {id} is a Pop-NCA analysis; compare NCA or fit results"),
+            ));
+        }
         AnalysisResult::Simulation(_) => {
             return Err(CommandError::new(
                 "wrong_kind",
