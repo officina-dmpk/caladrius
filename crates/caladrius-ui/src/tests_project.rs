@@ -364,7 +364,7 @@ fn an_input_change_marks_every_dependent_analysis_stale_clearly_in_the_tree() {
     let mut h = harness(app);
     h.run_steps(3);
     h.get_by_label_contains("2 analysis result(s) out of date");
-    assert_eq!(h.get_all_by_label("   out of date").count(), 2);
+    assert_eq!(h.get_all_by_label("out of date").count(), 2);
     // Run again from the tree refreshes that analysis, and only that one.
     h.get_all_by_label("Run again").next().unwrap().click();
     h.run_steps(3);

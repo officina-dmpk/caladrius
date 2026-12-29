@@ -130,3 +130,182 @@ pub fn stale_banner(
             });
         });
 }
+
+/// Compact monospace badge identifying the kind of an object in the project tree.
+pub fn kind_badge(ui: &mut Ui, tokens: &Tokens, kind: &str, active: bool) -> egui::Response {
+    let label = match kind {
+        "worksheet" => "DATA",
+        "plot" => "PLOT",
+        "nca" => "NCA",
+        "fit" => "PK",
+        "pop_fit" => "POP",
+        "simulation" => "SIM",
+        _ => "OBJ",
+    };
+    let c = &tokens.colors;
+    let (stroke_color, text_color) = if active {
+        (c.accent, c.accent.color())
+    } else {
+        (c.border, c.text_muted.color())
+    };
+    tokens
+        .badge_frame(stroke_color)
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                tokens.badge_inner_size(),
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(label)
+                                .monospace()
+                                .size(tokens.font.small)
+                                .strong()
+                                .color(text_color),
+                        )
+                        .selectable(false),
+                    );
+                },
+            );
+        })
+        .response
+}
+
+/// Flat underline tab strip (`panel_alt` background, `1px` bottom border, `2px` accent rule under
+/// the active tab). Returns `true` when the selection changed.
+pub fn tab_bar<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    current: &mut T,
+    tabs: &[(T, &str)],
+) -> bool {
+    let c = &tokens.colors;
+    let mut changed = false;
+    let inner = tokens.tab_bar_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::horizontal()
+            .id_salt(ui.scope_id().with("tab-scroll"))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.spacing.small * 0.5;
+                    for (value, label) in tabs {
+                        let active = *current == *value;
+                        let text_color = if active {
+                            c.text.color()
+                        } else {
+                            c.text_muted.color()
+                        };
+                        let text = RichText::new(*label)
+                            .size(tokens.font.small)
+                            .color(text_color);
+                        let text = if active { text.strong() } else { text };
+                        let response = ui.add(tokens.tab_button(text, active));
+                        if active {
+                            let r = response.rect;
+                            ui.painter().hline(
+                                r.x_range(),
+                                r.bottom() - tokens.stroke.thin,
+                                egui::Stroke::new(tokens.stroke.thick, c.accent.color()),
+                            );
+                        }
+                        if response.clicked() && !active {
+                            *current = *value;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+    });
+    let r = inner.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+    changed
+}
+
+/// Right-aligned monospace table cell for numeric values.
+pub fn num_cell(
+    ui: &mut Ui,
+    text: impl Into<String>,
+    color: egui::Color32,
+    strong: bool,
+) -> egui::Response {
+    let mut rich = RichText::new(text.into()).monospace().color(color);
+    if strong {
+        rich = rich.strong();
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(rich)
+    })
+    .inner
+}
+
+/// Compact section inside the right inspector, separated by a `1px` bottom hairline.
+pub fn inspector_section(ui: &mut Ui, tokens: &Tokens, title: &str, body: impl FnOnce(&mut Ui)) {
+    let c = &tokens.colors;
+    let inner = tokens.section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).strong().color(c.text.color()));
+        ui.add_space(tokens.spacing.small);
+        body(ui);
+    });
+    let r = inner.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+}
+
+/// Single-line quality-threshold row for narrow inspector panels: checkbox + label left, compact
+/// numeric field right. Returns the new setting when it changed (`Some(None)` for off).
+pub fn compact_threshold(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    current: Option<f64>,
+    when_on: f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+) -> Option<Option<f64>> {
+    let mut changed = None;
+    ui.horizontal(|ui| {
+        let mut on = current.is_some();
+        if ui.checkbox(&mut on, label).changed() {
+            changed = Some(on.then_some(current.unwrap_or(when_on)));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(mut value) = current
+                && ui
+                    .add_sized(
+                        [tokens.size.short_field_width, tokens.size.row_height],
+                        egui::DragValue::new(&mut value).range(range).speed(speed),
+                    )
+                    .changed()
+            {
+                changed = Some(Some(value));
+            }
+        });
+    });
+    changed
+}
+
+/// Flat `panel_alt` header bar with a `1px` bottom hairline, title on the left, controls right.
+pub fn pane_header(ui: &mut Ui, tokens: &Tokens, title: &str, right: impl FnOnce(&mut Ui)) {
+    let c = &tokens.colors;
+    let inner = tokens.pane_bar_frame(c.panel_alt).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).strong().color(c.text.color()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+        });
+    });
+    let r = inner.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+}

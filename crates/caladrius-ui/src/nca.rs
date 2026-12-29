@@ -14,7 +14,22 @@ use crate::model::{
 use crate::plot::{self, Dot, LineSet, PointSet, Tone, Weight};
 use crate::plotdata::{self, Pt};
 use crate::theme::Tokens;
-use crate::widgets::{combo, error_box, section, threshold, units_line};
+use crate::widgets::{
+    combo, compact_threshold, error_box, inspector_section, num_cell, pane_header, tab_bar,
+    units_line,
+};
+
+/// Active tab of the NCA results pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NcaTab {
+    #[default]
+    Summary,
+    All,
+    Candidates,
+    Points,
+    Data,
+}
 
 /// The route of administration as the page offers it.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -55,6 +70,9 @@ pub struct NcaPage {
     pub dose_override: Option<f64>,
     /// The options of the analysis, as the engine returned them after the last run; empty before.
     pub options: Value,
+    /// The active tab inside the results pane.
+    #[serde(default)]
+    pub tab: NcaTab,
     #[serde(skip)]
     pub view: Option<NcaView>,
     #[serde(skip)]
@@ -73,6 +91,7 @@ impl NcaPage {
             route_chosen: false,
             dose_override: None,
             options: Value::Null,
+            tab: NcaTab::default(),
             view: None,
             error: None,
         }
@@ -107,6 +126,7 @@ impl NcaPage {
             route_chosen: spec.get("route").is_some_and(|r| !r.is_null()),
             dose_override: spec.get("dose").and_then(Value::as_f64),
             options: spec.get("options").cloned().unwrap_or(Value::Null),
+            tab: NcaTab::default(),
             view: Some(v),
             error: None,
         })
@@ -271,13 +291,260 @@ impl NcaPage {
 
 // ---- the page ----------------------------------------------------------------------------
 
-/// The page body: data, route and dose, options, results.
-pub fn central(
+const EXPOSURE_PARAMS: [&str; 5] = ["cmax", "tmax", "auclast", "aucinf.obs", "aucpext.obs"];
+const TERMINAL_PARAMS: [&str; 5] = [
+    "lambda.z",
+    "half.life",
+    "adj.r.squared",
+    "span.ratio",
+    "lambda.z.n.points",
+];
+const CLEARANCE_PARAMS: [&str; 3] = ["cl.obs", "vz.obs", "mrt.obs"];
+
+/// The collapsible right settings inspector (Style 4): route and dose, AUC & terminal phase,
+/// single-line quality thresholds, and more options.
+pub fn inspector(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    page: &mut NcaPage,
+    info: &WorksheetInfo,
+    actions: &mut Vec<Action>,
+) {
+    let c = &tokens.colors;
+    let bar = tokens.hairline_bar_frame(c.panel_alt).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("SETTINGS")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide settings")
+                    .clicked()
+                {
+                    actions.push(Action::ToggleInspector);
+                }
+            });
+        });
+    });
+    let r = bar.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
+    let mut changed = false;
+    egui::ScrollArea::vertical()
+        .id_salt("nca-inspector-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            inspector_section(ui, tokens, "Route and dose", |ui| {
+                ui.label(
+                    RichText::new("Route")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
+                let before = page.route;
+                egui::ComboBox::from_id_salt("route")
+                    .width(ui.available_width() - tokens.spacing.small)
+                    .selected_text(page.route.label())
+                    .show_ui(ui, |ui| {
+                        for r in [
+                            RouteChoice::Extravascular,
+                            RouteChoice::IvBolus,
+                            RouteChoice::IvInfusion,
+                        ] {
+                            // Picking the route already shown is a choice too.
+                            if ui.selectable_value(&mut page.route, r, r.label()).clicked() {
+                                page.route_chosen = true;
+                                changed = true;
+                            }
+                        }
+                    });
+                if page.route != before {
+                    changed = true;
+                }
+                if page.route == RouteChoice::IvInfusion {
+                    ui.add_space(tokens.spacing.small);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Duration")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                        let time = info.unit_of("time").unwrap_or("time units");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_sized(
+                                    [tokens.size.text_box_width, tokens.size.row_height],
+                                    egui::DragValue::new(&mut page.infusion_duration)
+                                        .range(0.0001..=1.0e6)
+                                        .speed(0.05)
+                                        .suffix(format!(" {time}")),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                                page.route_chosen = true;
+                            }
+                        });
+                    });
+                }
+                if let Some(file) = page.file_duration {
+                    if page.route_from_file() {
+                        ui.label(
+                            RichText::new("From the dose row")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "Dose row is an infusion of duration {}",
+                                fmt::exact(file)
+                            ))
+                            .size(tokens.font.small)
+                            .color(c.warning.color()),
+                        );
+                        if ui.small_button("Use the dose row").clicked() {
+                            page.use_file_route();
+                            changed = true;
+                        }
+                    }
+                }
+
+                ui.add_space(tokens.spacing.small);
+                let from_sheet = page
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.subject.as_ref())
+                    .and_then(|s| s.dose);
+                let mut override_on = page.dose_override.is_some();
+                let dose_unit = info.unit_of("dose").unwrap_or("");
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Dose")
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if override_on {
+                            let mut dose = page.dose_override.unwrap_or(0.0);
+                            if ui
+                                .add_sized(
+                                    [tokens.size.cell_width, tokens.size.row_height],
+                                    egui::DragValue::new(&mut dose)
+                                        .range(0.0..=1.0e12)
+                                        .speed(0.5)
+                                        .suffix(format!(" {dose_unit}")),
+                                )
+                                .changed()
+                            {
+                                page.dose_override = Some(dose);
+                                changed = true;
+                            }
+                        } else if let Some(d) = from_sheet {
+                            ui.label(
+                                RichText::new(format!("{} {dose_unit}", fmt::number(d)))
+                                    .monospace()
+                                    .strong()
+                                    .color(c.text.color()),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("none")
+                                    .size(tokens.font.small)
+                                    .color(c.warning.color()),
+                            );
+                        }
+                    });
+                });
+                if !override_on && from_sheet.is_none() {
+                    ui.label(
+                        RichText::new("Clearance and volumes need a dose.")
+                            .size(tokens.font.small)
+                            .color(c.warning.color()),
+                    );
+                }
+                if ui.checkbox(&mut override_on, "enter it here").changed() {
+                    page.dose_override = override_on.then_some(from_sheet.unwrap_or(1.0));
+                    changed = true;
+                }
+            });
+
+            inspector_section(ui, tokens, "AUC & terminal phase", |ui| {
+                options_form(ui, tokens, page, &mut changed);
+            });
+
+            if page.options.is_object() {
+                inspector_section(ui, tokens, "Quality flags", |ui| {
+                    let get = |page: &NcaPage, key: &str| {
+                        page.options
+                            .pointer(&format!("/quality/{key}"))
+                            .and_then(Value::as_f64)
+                    };
+                    let limits = [
+                        ("min_adj_r_squared", "Adj. R² >=", 0.9, 0.0..=1.0, 0.01),
+                        ("min_span_ratio", "Span >=", 2.0, 0.0..=20.0, 0.1),
+                        (
+                            "max_extrapolated_percent",
+                            "Extrap. (%) <=",
+                            20.0,
+                            0.0..=100.0,
+                            0.5,
+                        ),
+                        ("min_points", "Points >=", 3.0, 2.0..=30.0, 1.0),
+                    ];
+                    for (key, label, when_on, range, speed) in limits {
+                        if let Some(new) = compact_threshold(
+                            ui,
+                            tokens,
+                            label,
+                            get(page, key),
+                            when_on,
+                            range,
+                            speed,
+                        ) {
+                            let value = new.map_or(Value::Null, |v| {
+                                if key == "min_points" {
+                                    json!(v.round() as u64)
+                                } else {
+                                    json!(v)
+                                }
+                            });
+                            page.set_option(&["quality", key], value);
+                            changed = true;
+                        }
+                    }
+                });
+
+                tokens.section_frame().show(ui, |ui| {
+                    more_options(ui, tokens, page, &mut changed);
+                });
+            }
+        });
+
+    if changed {
+        actions.push(Action::RunNca);
+    }
+}
+
+/// The main NCA workspace: compact 1-line object header with the `Fit PK model` passerelle,
+/// stale/error/unit strips when needed, and a hairline split between tabbed results (left) and the
+/// full-height interactive profile plot (right).
+#[allow(clippy::too_many_arguments)]
+pub fn workspace(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut NcaPage,
     info: &WorksheetInfo,
     table: &Table,
+    log_axis: &mut bool,
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
@@ -285,168 +552,167 @@ pub fn central(
         .view
         .as_ref()
         .map_or_else(|| "New NCA".to_owned(), |v| v.label.clone());
-    ui.label(RichText::new(label).size(tokens.font.title).strong());
-    let status = page.status();
-    if let Some(sentence) = status.sentence() {
-        tokens
-            .banner_frame(c.stale_background, c.stale)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(sentence).strong().color(c.stale.color()));
-                    if let Some(id) = page.analysis
-                        && ui.add(tokens.primary_button("Run again")).clicked()
-                    {
-                        actions.push(Action::RunAgain(id));
-                    }
-                });
-            });
-    }
-    if let Some(error) = &page.error {
-        error_box(ui, tokens, error);
-    }
-    let mut changed = false;
 
-    section(ui, tokens, "Data", |ui| {
+    // Compact 1-line object header
+    let mut subject_changed = false;
+    let header = tokens.hairline_bar_frame(c.panel).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label("Worksheet");
-            ui.label(RichText::new(&info.name).strong());
-            ui.label(RichText::new(format!("{} rows", info.rows)).color(c.text_muted.color()));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Subject");
-            let subjects: Vec<(&str, &str)> = info
-                .subjects
-                .iter()
-                .map(|s| (s.as_str(), s.as_str()))
-                .collect();
-            if let Some(chosen) = combo(ui, "subject", &page.subject, &subjects) {
-                page.subject = chosen;
-                // A hand-picked terminal phase belongs to one subject.
-                page.set_option(&["lambda_z_selection", "manual"], Value::Null);
-                changed = true;
-            }
-        });
-        if info.unit_warnings.iter().all(|w| w.code != "missing_unit") {
-            units_line(ui, tokens, info);
-        }
-        for line in unit_notes(info) {
-            ui.label(RichText::new(line).color(c.warning.color()));
-        }
-        egui::CollapsingHeader::new(format!("Worksheet data ({} rows, editable)", info.rows))
-            .id_salt("worksheet-data")
-            .default_open(false)
-            .show(ui, |ui| {
-                crate::sheet::grid(ui, tokens, info, table, Some(&page.subject), 8, actions);
-            });
-    });
-
-    section(ui, tokens, "Route and dose", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Route");
-            let before = page.route;
-            egui::ComboBox::from_id_salt("route")
-                .selected_text(page.route.label())
-                .show_ui(ui, |ui| {
-                    for r in [
-                        RouteChoice::Extravascular,
-                        RouteChoice::IvBolus,
-                        RouteChoice::IvInfusion,
-                    ] {
-                        // Picking the route already shown is a choice too.
-                        if ui.selectable_value(&mut page.route, r, r.label()).clicked() {
-                            page.route_chosen = true;
-                            changed = true;
-                        }
-                    }
-                });
-            if page.route != before {
-                changed = true;
-            }
-            if page.route == RouteChoice::IvInfusion {
-                ui.label("duration");
-                let time = info.unit_of("time").unwrap_or("time units");
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut page.infusion_duration)
-                            .range(0.0001..=1.0e6)
-                            .speed(0.05)
-                            .suffix(format!(" {time}")),
-                    )
-                    .changed()
-                {
-                    changed = true;
-                    page.route_chosen = true;
+            ui.label(
+                RichText::new(label)
+                    .size(tokens.font.heading)
+                    .strong()
+                    .color(c.text.color()),
+            );
+            if let Some((_, ok)) = page.ok() {
+                if let Some(sel) = ok.selected() {
+                    let how = if page.manual() { "manual" } else { "auto" };
+                    let time_unit = info.unit_of("time").unwrap_or("");
+                    let unit_suffix = if time_unit.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {time_unit}")
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "{} pts λz ({}-{}{unit_suffix}, {how})",
+                            sel.n_points,
+                            fmt::number(sel.time_first),
+                            fmt::number(sel.time_last),
+                        ))
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                    );
                 }
-            }
-            if let Some(file) = page.file_duration {
-                if page.route_from_file() {
-                    ui.label(RichText::new("from the dose row").color(c.text_muted.color()));
+                let n_flags = ok.flags.len();
+                if n_flags == 0 {
+                    ui.label(
+                        RichText::new("Quality OK")
+                            .size(tokens.font.small)
+                            .color(c.ok.color()),
+                    );
                 } else {
                     ui.label(
                         RichText::new(format!(
-                            "the dose row is an infusion of duration {}",
-                            fmt::exact(file)
+                            "{n_flags} flag{}",
+                            if n_flags == 1 { "" } else { "s" }
                         ))
+                        .size(tokens.font.small)
+                        .strong()
                         .color(c.warning.color()),
                     );
-                    if ui.small_button("Use the dose row").clicked() {
-                        page.use_file_route();
-                        changed = true;
-                    }
                 }
             }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Dose");
-            let from_sheet = page
-                .view
-                .as_ref()
-                .and_then(|v| v.subject.as_ref())
-                .and_then(|s| s.dose);
-            let mut override_on = page.dose_override.is_some();
-            let dose_unit = info.unit_of("dose").unwrap_or("");
-            if override_on {
-                let mut dose = page.dose_override.unwrap_or(0.0);
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut dose)
-                            .range(0.0..=1.0e12)
-                            .speed(0.5)
-                            .suffix(format!(" {dose_unit}")),
-                    )
-                    .changed()
-                {
-                    page.dose_override = Some(dose);
-                    changed = true;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(tokens.primary_button("Fit PK model")).clicked() {
+                    actions.push(Action::NewFitFromNca);
                 }
-            } else if let Some(d) = from_sheet {
-                ui.label(RichText::new(format!("{} {dose_unit}", fmt::number(d))).strong());
-                ui.label(RichText::new("from the worksheet").color(c.text_muted.color()));
-            } else {
+                let subjects: Vec<(&str, &str)> = info
+                    .subjects
+                    .iter()
+                    .map(|s| (s.as_str(), s.as_str()))
+                    .collect();
+                if !subjects.is_empty()
+                    && let Some(chosen) = combo(ui, "subject", &page.subject, &subjects)
+                {
+                    page.subject = chosen;
+                    // A hand-picked terminal phase belongs to one subject.
+                    page.set_option(&["lambda_z_selection", "manual"], Value::Null);
+                    subject_changed = true;
+                }
+            });
+        });
+    });
+    let r = header.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+    if subject_changed {
+        actions.push(Action::RunNca);
+    }
+
+    // Stale banner, error box, or unit warning strip
+    let status = page.status();
+    let unit_warnings = unit_notes(info);
+    if status.is_stale() || page.error.is_some() || !unit_warnings.is_empty() {
+        let strip = tokens.strip_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(sentence) = status.sentence() {
+                tokens
+                    .banner_frame(c.stale_background, c.stale)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(sentence).strong().color(c.stale.color()));
+                            if let Some(id) = page.analysis
+                                && ui.add(tokens.primary_button("Run again")).clicked()
+                            {
+                                actions.push(Action::RunAgain(id));
+                            }
+                        });
+                    });
+            }
+            if let Some(error) = &page.error {
+                error_box(ui, tokens, error);
+            }
+            for line in unit_warnings {
                 ui.label(
-                    RichText::new(
-                        "none in the worksheet: clearance and volumes are not calculated",
-                    )
-                    .color(c.warning.color()),
+                    RichText::new(line)
+                        .size(tokens.font.small)
+                        .color(c.warning.color()),
                 );
             }
-            if ui.checkbox(&mut override_on, "enter it here").changed() {
-                page.dose_override = override_on.then_some(from_sheet.unwrap_or(1.0));
-                changed = true;
-            }
         });
-    });
+        let r = strip.response.rect;
+        ui.painter().hline(
+            r.x_range(),
+            r.bottom(),
+            egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+        );
+    }
 
-    section(ui, tokens, "Options", |ui| {
-        options_form(ui, tokens, page, &mut changed);
-    });
-
-    section(ui, tokens, "Results", |ui| {
-        results(ui, tokens, page, info, actions)
-    });
-
-    if changed {
-        actions.push(Action::RunNca);
+    // Responsive split: side-by-side on desktop, stacked vertically when narrow
+    let avail = ui.available_width();
+    if avail >= 600.0 {
+        let min_w = tokens.size.results_panel_min_width;
+        let max_w = tokens
+            .size
+            .results_panel_max_width
+            .min((avail - 280.0).max(min_w));
+        let default_w = tokens
+            .size
+            .results_panel_width
+            .min(avail * 0.44)
+            .clamp(min_w, max_w);
+        let left = egui::Panel::left("nca-results-pane")
+            .default_size(default_w)
+            .size_range(min_w..=max_w)
+            .resizable(true)
+            .frame(tokens.flat_panel_frame(c.panel))
+            .show(ui, |ui| {
+                results_pane(ui, tokens, page, info, table, actions);
+            });
+        let lr = left.response.rect;
+        ui.painter().vline(
+            lr.right(),
+            lr.y_range(),
+            egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+        );
+        egui::CentralPanel::default()
+            .frame(tokens.flat_panel_frame(c.panel))
+            .show(ui, |ui| {
+                plot_pane(ui, tokens, page, info, log_axis, None, actions);
+            });
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("nca-narrow-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                plot_pane(ui, tokens, page, info, log_axis, Some(320.0), actions);
+                ui.separator();
+                results_pane(ui, tokens, page, info, table, actions);
+            });
     }
 }
 
@@ -483,186 +749,169 @@ fn options_form(ui: &mut Ui, tokens: &Tokens, page: &mut NcaPage, changed: &mut 
     let c = &tokens.colors;
     if !page.options.is_object() {
         ui.label(
-            RichText::new("The options appear after the first run.").color(c.text_muted.color()),
+            RichText::new("Options appear after the first run.")
+                .size(tokens.font.small)
+                .color(c.text_muted.color()),
         );
         return;
     }
-    egui::Grid::new("options-grid")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("AUC method");
-            let current = page
-                .option_str("/auc_method")
-                .unwrap_or("linear")
-                .to_owned();
-            if let Some(v) = combo(
-                ui,
-                "auc_method",
-                &current,
-                &[
-                    ("linear", "Linear trapezoid"),
-                    ("lin_up_log_down", "Linear up, log down"),
-                    ("lin_log", "Linear to Tmax, log after"),
-                ],
-            ) {
-                page.set_option(&["auc_method"], json!(v));
-                *changed = true;
-            }
-            ui.end_row();
-
-            ui.label("Terminal phase");
-            ui.horizontal(|ui| {
-                let min_points = page
-                    .options
-                    .pointer("/lambda_z/min_points")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(3);
-                let mut n = min_points as i64;
-                ui.label("at least");
-                if ui.add(egui::DragValue::new(&mut n).range(2..=30)).changed() {
-                    page.set_option(&["lambda_z", "min_points"], json!(n));
-                    *changed = true;
-                }
-                ui.label("points");
-                let mut allow = page
-                    .options
-                    .pointer("/lambda_z/allow_tmax")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if ui.checkbox(&mut allow, "may include Tmax").changed() {
-                    page.set_option(&["lambda_z", "allow_tmax"], json!(allow));
-                    *changed = true;
-                }
-            });
-            ui.end_row();
-        });
     ui.label(
-        RichText::new("Quality flags (switch one off to stop checking it):")
+        RichText::new("AUC method")
+            .size(tokens.font.small)
             .color(c.text_muted.color()),
     );
-    let get = |page: &NcaPage, key: &str| {
-        page.options
-            .pointer(&format!("/quality/{key}"))
-            .and_then(Value::as_f64)
-    };
-    let limits = [
-        (
-            "min_adj_r_squared",
-            "adjusted R² at least",
-            0.9,
-            0.0..=1.0,
-            0.01,
-        ),
-        ("min_span_ratio", "span of at least", 2.0, 0.0..=20.0, 0.1),
-        (
-            "max_extrapolated_percent",
-            "extrapolated AUC at most (%)",
-            20.0,
-            0.0..=100.0,
-            0.5,
-        ),
-        ("min_points", "points of at least", 3.0, 2.0..=30.0, 1.0),
+    let current = page
+        .option_str("/auc_method")
+        .unwrap_or("linear")
+        .to_owned();
+    let choices = [
+        ("linear", "Linear trapezoid"),
+        ("lin_up_log_down", "Linear up, log down"),
+        ("lin_log", "Linear to Tmax, log after"),
     ];
-    for (key, label, when_on, range, speed) in limits {
-        if let Some(new) = threshold(ui, label, get(page, key), when_on, range, speed) {
-            let value = new.map_or(Value::Null, |v| {
-                if key == "min_points" {
-                    json!(v.round() as u64)
-                } else {
-                    json!(v)
+    let shown = choices
+        .iter()
+        .find(|(v, _)| *v == current)
+        .map_or(current.as_str(), |(_, l)| *l);
+    egui::ComboBox::from_id_salt("auc_method")
+        .width(ui.available_width() - tokens.spacing.small)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (value, label) in choices {
+                if ui.selectable_label(value == current, label).clicked() && value != current {
+                    page.set_option(&["auc_method"], json!(value));
+                    *changed = true;
                 }
-            });
-            page.set_option(&["quality", key], value);
-            *changed = true;
-        }
+            }
+        });
+    ui.add_space(tokens.spacing.small);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Min points (λz)")
+                .size(tokens.font.small)
+                .color(c.text_muted.color()),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let min_points = page
+                .options
+                .pointer("/lambda_z/min_points")
+                .and_then(Value::as_u64)
+                .unwrap_or(3);
+            let mut n = min_points as i64;
+            if ui
+                .add_sized(
+                    [tokens.size.short_field_width, tokens.size.row_height],
+                    egui::DragValue::new(&mut n).range(2..=30),
+                )
+                .changed()
+            {
+                page.set_option(&["lambda_z", "min_points"], json!(n));
+                *changed = true;
+            }
+        });
+    });
+    let mut allow = page
+        .options
+        .pointer("/lambda_z/allow_tmax")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if ui.checkbox(&mut allow, "Allow Tmax in λz").changed() {
+        page.set_option(&["lambda_z", "allow_tmax"], json!(allow));
+        *changed = true;
     }
+}
+
+fn more_options(ui: &mut Ui, tokens: &Tokens, page: &mut NcaPage, changed: &mut bool) {
+    let c = &tokens.colors;
     egui::CollapsingHeader::new("More options")
         .id_salt("more-options")
         .default_open(false)
         .show(ui, |ui| {
-            egui::Grid::new("more-grid").num_columns(2).show(ui, |ui| {
-                ui.label("Concentration at the dose time");
-                let current = page.option_str("/start").unwrap_or("c0").to_owned();
-                if let Some(v) = combo(
-                    ui,
-                    "start",
-                    &current,
-                    &[
-                        ("c0", "Estimate it (C0 for IV bolus, 0 otherwise)"),
-                        ("zero", "Zero"),
-                        ("none", "Leave it out"),
-                    ],
-                ) {
-                    page.set_option(&["start"], json!(v));
-                    *changed = true;
-                }
-                ui.end_row();
-                ui.label("Negative concentrations");
-                let current = page.option_str("/negative").unwrap_or("error").to_owned();
-                if let Some(v) = combo(
-                    ui,
-                    "negative",
-                    &current,
-                    &[
-                        ("error", "Stop with an error"),
-                        ("allow", "Keep them"),
-                        ("set_zero", "Replace by zero"),
-                    ],
-                ) {
-                    page.set_option(&["negative"], json!(v));
-                    *changed = true;
-                }
-                ui.end_row();
-                for (key, label) in [
-                    (
-                        "first",
-                        "Values below the limit before the first quantified one",
-                    ),
-                    ("middle", "Values below the limit between quantified ones"),
-                    (
-                        "last",
-                        "Values below the limit after the last quantified one",
-                    ),
-                ] {
-                    ui.label(label);
-                    let path = format!("/blq/position/{key}");
-                    match page
-                        .options
-                        .pointer(&path)
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                    {
-                        Some(current) => {
-                            if let Some(v) = combo(
-                                ui,
-                                &format!("blq-{key}"),
-                                &current,
-                                &[("keep", "Keep as zero"), ("drop", "Leave out")],
-                            ) {
-                                page.set_option(&["blq", "position", key], json!(v));
-                                *changed = true;
-                            }
-                        }
-                        None => {
-                            ui.label(
-                                RichText::new("set to a value (see the command's options)")
-                                    .color(c.text_muted.color()),
-                            );
+            ui.label(
+                RichText::new("Concentration at dose time")
+                    .size(tokens.font.small)
+                    .color(c.text_muted.color()),
+            );
+            let current = page.option_str("/start").unwrap_or("c0").to_owned();
+            if let Some(v) = combo(
+                ui,
+                "start",
+                &current,
+                &[
+                    ("c0", "Estimate (C0 IV bolus, 0 else)"),
+                    ("zero", "Zero"),
+                    ("none", "Leave out"),
+                ],
+            ) {
+                page.set_option(&["start"], json!(v));
+                *changed = true;
+            }
+            ui.add_space(tokens.spacing.small);
+            ui.label(
+                RichText::new("Negative concentrations")
+                    .size(tokens.font.small)
+                    .color(c.text_muted.color()),
+            );
+            let current = page.option_str("/negative").unwrap_or("error").to_owned();
+            if let Some(v) = combo(
+                ui,
+                "negative",
+                &current,
+                &[
+                    ("error", "Stop with an error"),
+                    ("allow", "Keep them"),
+                    ("set_zero", "Replace by zero"),
+                ],
+            ) {
+                page.set_option(&["negative"], json!(v));
+                *changed = true;
+            }
+            for (key, label) in [
+                ("first", "BLQ before first quantified"),
+                ("middle", "BLQ between quantified"),
+                ("last", "BLQ after last quantified"),
+            ] {
+                ui.add_space(tokens.spacing.small);
+                ui.label(
+                    RichText::new(label)
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
+                let path = format!("/blq/position/{key}");
+                match page
+                    .options
+                    .pointer(&path)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                {
+                    Some(current) => {
+                        if let Some(v) = combo(
+                            ui,
+                            &format!("blq-{key}"),
+                            &current,
+                            &[("keep", "Keep as zero"), ("drop", "Leave out")],
+                        ) {
+                            page.set_option(&["blq", "position", key], json!(v));
+                            *changed = true;
                         }
                     }
-                    ui.end_row();
+                    None => {
+                        ui.label(
+                            RichText::new("set to a value (command options)")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                    }
                 }
-            });
+            }
+            ui.add_space(tokens.spacing.small);
             let mut exclude = page
                 .options
                 .pointer("/lambda_z_selection/exclude_replaced")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if ui
-                .checkbox(
-                    &mut exclude,
-                    "Keep replaced values out of the terminal phase",
-                )
+                .checkbox(&mut exclude, "Exclude replaced values from λz")
                 .changed()
             {
                 page.set_option(&["lambda_z_selection", "exclude_replaced"], json!(exclude));
@@ -671,42 +920,76 @@ fn options_form(ui: &mut Ui, tokens: &Tokens, page: &mut NcaPage, changed: &mut 
         });
 }
 
-// ---- results -----------------------------------------------------------------------------
+// ---- tabbed results pane -----------------------------------------------------------------
 
-const SUMMARY: [&str; 12] = [
-    "cmax",
-    "tmax",
-    "auclast",
-    "aucinf.obs",
-    "aucpext.obs",
-    "lambda.z",
-    "half.life",
-    "adj.r.squared",
-    "span.ratio",
-    "cl.obs",
-    "vz.obs",
-    "mrt.obs",
-];
-
-fn results(
+fn results_pane(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut NcaPage,
     info: &WorksheetInfo,
+    table: &Table,
     actions: &mut Vec<Action>,
 ) {
+    let n_cands = page.ok().map_or(0, |(_, ok)| ok.lambda_z_candidates.len());
+    let cand_label = format!("λz ({n_cands})");
+    let tabs = [
+        (NcaTab::Summary, "Summary"),
+        (NcaTab::All, "All"),
+        (NcaTab::Candidates, cand_label.as_str()),
+        (NcaTab::Points, "Points"),
+        (NcaTab::Data, "Data"),
+    ];
+    tab_bar(ui, tokens, &mut page.tab, &tabs);
+
+    let active_tab = page.tab;
+    egui::ScrollArea::vertical()
+        .id_salt("nca-results-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            tokens.panel_frame(tokens.colors.panel).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match active_tab {
+                    NcaTab::Summary => tab_summary(ui, tokens, page, info, actions),
+                    NcaTab::All => tab_all(ui, tokens, page, info),
+                    NcaTab::Candidates => tab_candidates(ui, tokens, page, actions),
+                    NcaTab::Points => tab_points(ui, tokens, page),
+                    NcaTab::Data => {
+                        if info.unit_warnings.iter().all(|w| w.code != "missing_unit") {
+                            units_line(ui, tokens, info);
+                            ui.add_space(tokens.spacing.small);
+                        }
+                        crate::sheet::grid(
+                            ui,
+                            tokens,
+                            info,
+                            table,
+                            Some(&page.subject),
+                            20,
+                            actions,
+                        );
+                    }
+                }
+            });
+        });
+}
+
+fn require_ok<'a>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    page: &'a NcaPage,
+    reset_manual: &mut bool,
+) -> Option<(&'a SubjectResult, &'a NcaOk)> {
     let c = &tokens.colors;
-    let stale = page.status().is_stale();
     let Some(view) = &page.view else {
         ui.label("Nothing to show yet.");
-        return;
+        return None;
     };
     let Some(subject) = &view.subject else {
         ui.label("This analysis has no result yet.");
-        return;
+        return None;
     };
-    let ok = match &subject.outcome {
-        Outcome::Ok(ok) => ok,
+    match &subject.outcome {
+        Outcome::Ok(ok) => Some((subject, ok)),
         Outcome::Error(message) => {
             error_box(ui, tokens, message);
             if page.manual() {
@@ -715,16 +998,34 @@ fn results(
                         .color(c.text_muted.color()),
                 );
                 if ui.button("Back to automatic selection").clicked() {
-                    page.set_option(&["lambda_z_selection", "manual"], Value::Null);
-                    actions.push(Action::RunNca);
+                    *reset_manual = true;
                 }
             }
-            return;
+            None
         }
         Outcome::Missing => {
             ui.label("No result.");
-            return;
+            None
         }
+    }
+}
+
+fn tab_summary(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    page: &mut NcaPage,
+    info: &WorksheetInfo,
+    actions: &mut Vec<Action>,
+) {
+    let c = &tokens.colors;
+    let stale = page.status().is_stale();
+    let mut reset_manual = false;
+    let Some((subject, ok)) = require_ok(ui, tokens, page, &mut reset_manual) else {
+        if reset_manual {
+            page.set_option(&["lambda_z_selection", "manual"], Value::Null);
+            actions.push(Action::RunNca);
+        }
+        return;
     };
     let body_color = if stale {
         c.text_muted.color()
@@ -734,91 +1035,115 @@ fn results(
     let extravascular = page.route == RouteChoice::Extravascular;
     let time_unit = info.unit_of("time");
     let conc_unit = info.unit_of("concentration");
+    let flagged: Vec<&str> = ok.flags.iter().map(|f| f.concerns()).collect();
 
-    // The terminal phase window.
-    if let Some(sel) = ok.selected() {
-        let how = if page.manual() {
-            "chosen by hand"
-        } else {
-            "chosen automatically"
-        };
-        ui.label(
-            RichText::new(format!(
-                "Terminal phase: {} points from t = {} to {}{}, {how}.",
-                sel.n_points,
-                fmt::number(sel.time_first),
-                fmt::number(sel.time_last),
-                time_unit.map(|u| format!(" {u}")).unwrap_or_default(),
-            ))
-            .color(body_color),
-        );
-    } else {
+    if ok.selected().is_none() {
         ui.label(
             RichText::new(
                 "No terminal phase could be chosen: λz and what depends on it are not calculated.",
             )
+            .size(tokens.font.small)
             .color(c.warning.color()),
         );
+        ui.add_space(tokens.spacing.small);
     }
-    ui.add_space(tokens.spacing.small);
 
-    // The summary: the headline parameters, each with its flag marker.
-    let flagged: Vec<&str> = ok.flags.iter().map(|f| f.concerns()).collect();
+    let groups: Vec<(&str, Vec<&str>)> = vec![
+        ("Exposure", EXPOSURE_PARAMS.to_vec()),
+        ("Terminal phase", TERMINAL_PARAMS.to_vec()),
+        (
+            "Clearance & Volume",
+            CLEARANCE_PARAMS
+                .into_iter()
+                .chain(if page.route == RouteChoice::IvBolus {
+                    ["c0", "vss.iv.obs"].into_iter().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                })
+                .collect(),
+        ),
+    ];
+
     egui::Grid::new("summary-grid")
         .num_columns(3)
         .spacing([tokens.spacing.large, tokens.spacing.small])
+        .min_col_width(tokens.size.short_field_width)
         .striped(true)
         .show(ui, |ui| {
-            for name in SUMMARY.iter().chain(if page.route == RouteChoice::IvBolus {
-                ["c0", "vss.iv.obs"].iter()
-            } else {
-                [].iter()
-            }) {
-                let Some(value) = ok.get(name) else { continue };
-                let label = fmt::parameter_label(name, extravascular);
-                let flag = flagged.contains(name);
-                ui.label(RichText::new(label).color(body_color));
-                match (value.value, &value.not_calculated) {
-                    (Some(x), _) => {
-                        let shown = if name.contains("r.squared") {
-                            fmt::fit_quality(x)
-                        } else {
-                            fmt::number(x)
-                        };
-                        let text = RichText::new(shown).strong().color(if flag {
-                            c.warning.color()
-                        } else {
-                            body_color
-                        });
-                        ui.label(text);
-                        let unit =
-                            fmt::parameter_unit(name, time_unit, conc_unit, &info.derived_units);
-                        ui.label(
-                            RichText::new(unit.unwrap_or_default()).color(c.text_muted.color()),
-                        );
-                    }
-                    (None, reason) => {
-                        let reason = reason.clone().unwrap_or_default();
-                        let sentence = subject
-                            .not_calculated_messages
-                            .get(*name)
-                            .cloned()
-                            .unwrap_or_else(|| fmt::words(&reason));
-                        ui.label(RichText::new("not calculated").color(c.text_muted.color()))
-                            .on_hover_text(sentence.clone());
-                        ui.label(
-                            RichText::new(fmt::words(&reason))
-                                .small()
-                                .color(c.text_muted.color()),
-                        )
-                        .on_hover_text(sentence);
-                    }
-                }
+            ui.label(
+                RichText::new("Parameter")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            num_cell(ui, "Value", c.text_muted.color(), true);
+            ui.label(
+                RichText::new("Unit")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            ui.end_row();
+
+            for (group_title, params) in groups {
+                ui.label(
+                    RichText::new(group_title)
+                        .size(tokens.font.small)
+                        .strong()
+                        .color(c.text_muted.color()),
+                );
+                ui.label("");
+                ui.label("");
                 ui.end_row();
+
+                for name in params {
+                    let Some(value) = ok.get(name) else { continue };
+                    let label = fmt::parameter_label(name, extravascular);
+                    let flag = flagged.contains(&name);
+                    ui.label(RichText::new(label).color(body_color));
+                    match (value.value, &value.not_calculated) {
+                        (Some(x), _) => {
+                            let shown = if name.contains("r.squared") {
+                                fmt::fit_quality(x)
+                            } else {
+                                fmt::number(x)
+                            };
+                            let val_color = if flag { c.warning.color() } else { body_color };
+                            num_cell(ui, shown, val_color, true);
+                            let unit = fmt::parameter_unit(
+                                name,
+                                time_unit,
+                                conc_unit,
+                                &info.derived_units,
+                            );
+                            ui.label(
+                                RichText::new(unit.unwrap_or_default())
+                                    .size(tokens.font.small)
+                                    .color(c.text_muted.color()),
+                            );
+                        }
+                        (None, reason) => {
+                            let reason = reason.clone().unwrap_or_default();
+                            let sentence = subject
+                                .not_calculated_messages
+                                .get(name)
+                                .cloned()
+                                .unwrap_or_else(|| fmt::words(&reason));
+                            num_cell(ui, "-", c.text_muted.color(), false)
+                                .on_hover_text(sentence.clone());
+                            ui.label(
+                                RichText::new(fmt::words(&reason))
+                                    .size(tokens.font.small)
+                                    .color(c.text_muted.color()),
+                            )
+                            .on_hover_text(sentence);
+                        }
+                    }
+                    ui.end_row();
+                }
             }
         });
 
-    // Flags: what to check, in words.
     if !subject.flag_messages.is_empty() {
         ui.add_space(tokens.spacing.medium);
         tokens.banner_frame(c.panel_alt, c.warning).show(ui, |ui| {
@@ -828,79 +1153,141 @@ fn results(
                     .color(c.warning.color()),
             );
             for m in &subject.flag_messages {
-                ui.label(RichText::new(format!("• {}", fmt::with_labels(m))).color(c.text.color()));
+                ui.label(
+                    RichText::new(format!("• {}", fmt::with_labels(m)))
+                        .size(tokens.font.small)
+                        .color(c.text.color()),
+                );
             }
         });
     }
+}
 
-    // Details on demand.
-    ui.add_space(tokens.spacing.medium);
-    egui::CollapsingHeader::new("All parameters")
-        .id_salt("all-params")
-        .default_open(false)
+fn tab_all(ui: &mut Ui, tokens: &Tokens, page: &NcaPage, info: &WorksheetInfo) {
+    let c = &tokens.colors;
+    let Some(view) = &page.view else {
+        ui.label("Nothing to show yet.");
+        return;
+    };
+    let Some(subject) = &view.subject else {
+        ui.label("This analysis has no result yet.");
+        return;
+    };
+    let Outcome::Ok(ok) = &subject.outcome else {
+        ui.label("No result.");
+        return;
+    };
+    let time_unit = info.unit_of("time");
+    let conc_unit = info.unit_of("concentration");
+    egui::Grid::new("all-params-grid")
+        .striped(true)
+        .num_columns(3)
+        .spacing([tokens.spacing.large, tokens.spacing.small])
         .show(ui, |ui| {
-            egui::Grid::new("all-params-grid")
-                .striped(true)
-                .num_columns(3)
-                .show(ui, |ui| {
-                    for p in &ok.parameters {
-                        ui.label(&p.name);
-                        match (p.value.value, &p.value.not_calculated) {
-                            (Some(x), _) => ui.label(fmt::number(x)),
-                            (None, r) => ui.label(
-                                RichText::new(fmt::words(&r.clone().unwrap_or_default()))
-                                    .color(c.text_muted.color()),
-                            ),
-                        };
-                        ui.label(
-                            RichText::new(
-                                fmt::parameter_unit(
-                                    &p.name,
-                                    time_unit,
-                                    conc_unit,
-                                    &info.derived_units,
-                                )
-                                .unwrap_or_default(),
-                            )
-                            .color(c.text_muted.color()),
+            ui.label(
+                RichText::new("Parameter")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            num_cell(ui, "Value", c.text_muted.color(), true);
+            ui.label(
+                RichText::new("Unit")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            ui.end_row();
+            for p in &ok.parameters {
+                ui.label(&p.name);
+                match (p.value.value, &p.value.not_calculated) {
+                    (Some(x), _) => {
+                        num_cell(ui, fmt::number(x), c.text.color(), false);
+                    }
+                    (None, r) => {
+                        num_cell(
+                            ui,
+                            fmt::words(&r.clone().unwrap_or_default()),
+                            c.text_muted.color(),
+                            false,
                         );
-                        ui.end_row();
                     }
-                });
+                }
+                ui.label(
+                    RichText::new(
+                        fmt::parameter_unit(&p.name, time_unit, conc_unit, &info.derived_units)
+                            .unwrap_or_default(),
+                    )
+                    .size(tokens.font.small)
+                    .color(c.text_muted.color()),
+                );
+                ui.end_row();
+            }
         });
-    egui::CollapsingHeader::new(format!("Points of the profile ({})", ok.profile.len()))
-        .id_salt("profile-points")
-        .default_open(false)
+}
+
+fn tab_candidates(ui: &mut Ui, tokens: &Tokens, page: &mut NcaPage, actions: &mut Vec<Action>) {
+    let c = &tokens.colors;
+    let Some((_, ok)) = page.ok().map(|(s, o)| (s.clone(), o.clone())) else {
+        ui.label(RichText::new("No result yet.").color(c.text_muted.color()));
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Terminal-phase candidates").strong());
+        if page.manual() && ui.small_button("Back to automatic").clicked() {
+            page.set_option(&["lambda_z_selection", "manual"], Value::Null);
+            actions.push(Action::RunNca);
+        }
+    });
+    ui.add_space(tokens.spacing.small);
+    candidates_grid(ui, tokens, page, &ok.lambda_z_candidates, actions);
+}
+
+fn tab_points(ui: &mut Ui, tokens: &Tokens, page: &NcaPage) {
+    let c = &tokens.colors;
+    let Some((_, ok)) = page.ok() else {
+        ui.label(RichText::new("No result yet.").color(c.text_muted.color()));
+        return;
+    };
+    egui::Grid::new("profile-grid")
+        .striped(true)
+        .num_columns(3)
+        .spacing([tokens.spacing.large, tokens.spacing.small])
         .show(ui, |ui| {
-            egui::Grid::new("profile-grid")
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label(RichText::new("time").strong());
-                    ui.label(RichText::new("concentration").strong());
-                    ui.label(RichText::new("origin").strong());
-                    ui.end_row();
-                    for p in &ok.profile {
-                        ui.label(fmt::exact(p.time));
-                        ui.label(fmt::exact(p.conc));
-                        ui.label(fmt::words(&p.origin));
-                        ui.end_row();
-                    }
-                });
+            num_cell(ui, "Time", c.text_muted.color(), true);
+            num_cell(ui, "Conc.", c.text_muted.color(), true);
+            ui.label(
+                RichText::new("Origin")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            ui.end_row();
+            for p in &ok.profile {
+                num_cell(ui, fmt::exact(p.time), c.text.color(), false);
+                num_cell(ui, fmt::exact(p.conc), c.text.color(), false);
+                ui.label(fmt::words(&p.origin));
+                ui.end_row();
+            }
         });
     if !ok.removed.is_empty() {
-        egui::CollapsingHeader::new(format!("Points left out ({})", ok.removed.len()))
-            .id_salt("removed-points")
-            .default_open(false)
-            .show(ui, |ui| {
-                for r in &ok.removed {
-                    ui.label(format!(
-                        "row {} at time {}: {}",
-                        r.index + 1,
-                        fmt::exact(r.time),
-                        fmt::words(&r.reason)
-                    ));
-                }
-            });
+        ui.add_space(tokens.spacing.medium);
+        ui.label(
+            RichText::new(format!("Points left out ({})", ok.removed.len()))
+                .strong()
+                .color(c.text_muted.color()),
+        );
+        for r in &ok.removed {
+            ui.label(
+                RichText::new(format!(
+                    "row {} at time {}: {}",
+                    r.index + 1,
+                    fmt::exact(r.time),
+                    fmt::words(&r.reason)
+                ))
+                .size(tokens.font.small),
+            );
+        }
     }
 }
 
@@ -918,139 +1305,150 @@ fn profile_points(ok: &NcaOk) -> Vec<Pt> {
         .collect()
 }
 
-/// The plot panel: the profile (linear or semi-log), the terminal-phase line, the points used,
-/// the note about points a log axis cannot show, and the candidate fits. Always visible.
-pub fn plot_panel(
+/// The plot pane: hairline header bar (`Linear` / `Semi-log` + `Auto λz` when manual), full-height
+/// interactive profile plot, and concise footer hint.
+pub fn plot_pane(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut NcaPage,
     info: &WorksheetInfo,
     log_axis: &mut bool,
+    forced_height: Option<f32>,
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Concentration over time").size(tokens.font.heading));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.selectable_value(log_axis, true, "Semi-log");
-            ui.selectable_value(log_axis, false, "Linear");
-        });
-    });
-    if page.status().is_stale() {
-        ui.label(
-            RichText::new(
-                "Out of date: this plot shows the previous result. Run the analysis again.",
-            )
-            .color(c.stale.color()),
-        );
-    }
-    let Some((_, ok)) = page.ok().map(|(s, o)| (s.clone(), o.clone())) else {
-        ui.add_space(tokens.spacing.large);
-        let text = match page
-            .view
-            .as_ref()
-            .and_then(|v| v.subject.as_ref())
-            .map(|s| &s.outcome)
-        {
-            Some(Outcome::Error(message)) => {
-                format!("The analysis could not run, so there is no profile to draw: {message}")
-            }
-            _ => "The profile appears here once the analysis has run.".to_owned(),
-        };
-        ui.label(RichText::new(text).color(c.text_muted.color()));
-        return;
-    };
-    let points = profile_points(&ok);
-    let used = page.used_times();
-    let labels = (
-        format!("Time ({})", info.unit_of("time").unwrap_or("time units")),
-        format!(
-            "Concentration ({})",
-            info.unit_of("concentration")
-                .unwrap_or("concentration units")
-        ),
-    );
-    if *log_axis && !plot::log_note(ui, tokens, "profile", &points, log_axis) {
-        return;
-    }
-    let log = *log_axis;
-    let as_pairs = |keep: &dyn Fn(&Pt) -> bool| -> Vec<[f64; 2]> {
-        points
-            .iter()
-            .filter(|p| keep(p))
-            .map(|p| [p.time, p.conc])
-            .collect()
-    };
-    let point_sets = vec![
-        PointSet::new(
-            "Observed",
-            as_pairs(&|p| !p.replaced && !used.contains(&p.time)),
-            Tone::Observed,
-            Dot::Small,
-        ),
-        PointSet::new(
-            "Replaced value",
-            as_pairs(&|p| p.replaced),
-            Tone::Replaced,
-            Dot::Medium,
-        )
-        .shaped(egui_plot::MarkerShape::Diamond),
-        PointSet::new(
-            "Used for λz",
-            as_pairs(&|p| used.contains(&p.time)),
-            Tone::Selected,
-            Dot::Large,
-        ),
-    ];
-    let mut line_sets = vec![LineSet::new(
-        "Profile",
-        as_pairs(&|_| true),
-        Tone::Other,
-        Weight::Medium,
-    )];
-    // The terminal-phase line: the engine's intercept and λz, drawn from the first point of the
-    // phase to the last time (a rendering of two engine values).
-    if let Some(sel) = ok.selected() {
-        let tlast = points.iter().map(|p| p.time).fold(0.0_f64, f64::max);
-        let span = (tlast - sel.time_first).max(f64::MIN_POSITIVE);
-        let steps = 60;
-        let curve: Vec<[f64; 2]> = (0..=steps)
-            .map(|i| {
-                let t = sel.time_first + span * f64::from(i) / f64::from(steps);
-                [t, (sel.intercept - sel.lambda_z * t).exp()]
-            })
-            .collect();
-        line_sets.push(LineSet::new("λz fit", curve, Tone::Fit, Weight::Thick));
-    }
-    let height =
-        (ui.available_height() - tokens.size.plot_reserved_height).max(tokens.size.plot_min_height);
-    let clicked = plot::profile(
-        ui,
-        tokens,
-        "profile-plot",
-        labels,
-        &point_sets,
-        &line_sets,
-        log,
-        &[0, 1, 2],
-        height,
-    );
-    let clicked_time = clicked.map(|c| c.point[0]);
-    ui.label(
-        RichText::new("Click a point to add it to the terminal phase or take it out.")
-            .small()
-            .color(c.text_muted.color()),
-    );
-    if let Some(t) = clicked_time {
-        match page.toggle_point(t) {
-            Ok(()) => actions.push(Action::RunNca),
-            Err(message) => actions.push(Action::Notice(message)),
+    let mut reset_auto = false;
+    pane_header(ui, tokens, "Concentration over time", |ui| {
+        ui.selectable_value(log_axis, true, "Semi-log");
+        ui.selectable_value(log_axis, false, "Linear");
+        if page.manual() && ui.small_button("Auto λz").clicked() {
+            reset_auto = true;
         }
+    });
+    if reset_auto {
+        page.set_option(&["lambda_z_selection", "manual"], Value::Null);
+        actions.push(Action::RunNca);
     }
-    candidates(ui, tokens, page, &ok.lambda_z_candidates, actions);
+
+    tokens.plot_body_frame().show(ui, |ui| {
+        if page.status().is_stale() {
+            ui.label(
+                RichText::new(
+                    "Out of date: this plot shows the previous result. Run the analysis again.",
+                )
+                .size(tokens.font.small)
+                .color(c.stale.color()),
+            );
+        }
+        let Some((_, ok)) = page.ok().map(|(s, o)| (s.clone(), o.clone())) else {
+            ui.add_space(tokens.spacing.large);
+            let text = match page
+                .view
+                .as_ref()
+                .and_then(|v| v.subject.as_ref())
+                .map(|s| &s.outcome)
+            {
+                Some(Outcome::Error(message)) => {
+                    format!("The analysis could not run, so there is no profile to draw: {message}")
+                }
+                _ => "The profile appears here once the analysis has run.".to_owned(),
+            };
+            ui.label(RichText::new(text).color(c.text_muted.color()));
+            return;
+        };
+        let points = profile_points(&ok);
+        let used = page.used_times();
+        let labels = (
+            format!("Time ({})", info.unit_of("time").unwrap_or("time units")),
+            format!(
+                "Concentration ({})",
+                info.unit_of("concentration")
+                    .unwrap_or("concentration units")
+            ),
+        );
+        if *log_axis && !plot::log_note(ui, tokens, "profile", &points, log_axis) {
+            return;
+        }
+        let log = *log_axis;
+        let as_pairs = |keep: &dyn Fn(&Pt) -> bool| -> Vec<[f64; 2]> {
+            points
+                .iter()
+                .filter(|p| keep(p))
+                .map(|p| [p.time, p.conc])
+                .collect()
+        };
+        let point_sets = vec![
+            PointSet::new(
+                "Observed",
+                as_pairs(&|p| !p.replaced && !used.contains(&p.time)),
+                Tone::Observed,
+                Dot::Small,
+            ),
+            PointSet::new(
+                "Replaced value",
+                as_pairs(&|p| p.replaced),
+                Tone::Replaced,
+                Dot::Medium,
+            )
+            .shaped(egui_plot::MarkerShape::Diamond),
+            PointSet::new(
+                "Used for λz",
+                as_pairs(&|p| used.contains(&p.time)),
+                Tone::Selected,
+                Dot::Large,
+            ),
+        ];
+        let mut line_sets = vec![LineSet::new(
+            "Profile",
+            as_pairs(&|_| true),
+            Tone::Other,
+            Weight::Medium,
+        )];
+        // The terminal-phase line: the engine's intercept and λz, drawn from the first point of the
+        // phase to the last time (a rendering of two engine values).
+        if let Some(sel) = ok.selected() {
+            let tlast = points.iter().map(|p| p.time).fold(0.0_f64, f64::max);
+            let span = (tlast - sel.time_first).max(f64::MIN_POSITIVE);
+            let steps = 60;
+            let curve: Vec<[f64; 2]> = (0..=steps)
+                .map(|i| {
+                    let t = sel.time_first + span * f64::from(i) / f64::from(steps);
+                    [t, (sel.intercept - sel.lambda_z * t).exp()]
+                })
+                .collect();
+            line_sets.push(LineSet::new("λz fit", curve, Tone::Fit, Weight::Thick));
+        }
+        let height = forced_height.unwrap_or_else(|| {
+            (ui.available_height() - tokens.size.header_bar_height).max(tokens.size.plot_min_height)
+        });
+        let clicked = plot::profile(
+            ui,
+            tokens,
+            "profile-plot",
+            labels,
+            &point_sets,
+            &line_sets,
+            log,
+            &[0, 1, 2],
+            height,
+        );
+        let clicked_time = clicked.map(|c| c.point[0]);
+        ui.add_space(tokens.spacing.small);
+        ui.label(
+            RichText::new("Click a point to add it to the terminal phase or take it out.")
+                .size(tokens.font.small)
+                .color(c.text_muted.color()),
+        );
+        if let Some(t) = clicked_time {
+            match page.toggle_point(t) {
+                Ok(()) => actions.push(Action::RunNca),
+                Err(message) => actions.push(Action::Notice(message)),
+            }
+        }
+    });
 }
 
-fn candidates(
+fn candidates_grid(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut NcaPage,
@@ -1058,75 +1456,73 @@ fn candidates(
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
-    ui.add_space(tokens.spacing.small);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Terminal-phase candidates").strong());
-        if page.manual() && ui.button("Back to automatic").clicked() {
-            page.set_option(&["lambda_z_selection", "manual"], Value::Null);
-            actions.push(Action::RunNca);
-        }
-    });
     if list.is_empty() {
         ui.label(
             RichText::new("No candidate: too few points after Tmax.").color(c.text_muted.color()),
         );
         return;
     }
-    egui::ScrollArea::vertical()
-        .id_salt("candidates")
-        .max_height(tokens.size.list_max_height)
+    egui::Grid::new("candidates-grid")
+        .striped(true)
+        .num_columns(6)
+        .spacing([tokens.spacing.medium, tokens.spacing.small])
         .show(ui, |ui| {
-            egui::Grid::new("candidates-grid")
-                .striped(true)
-                .show(ui, |ui| {
-                    for h in ["points", "from", "to", "λz", "adj. R²", ""] {
-                        ui.label(RichText::new(h).small().strong());
-                    }
-                    ui.end_row();
-                    for cand in list {
-                        let text = |s: String| {
-                            if cand.selected {
-                                RichText::new(s).strong().color(c.accent.color())
-                            } else if !cand.valid {
-                                RichText::new(s).color(c.text_muted.color())
-                            } else {
-                                RichText::new(s)
-                            }
-                        };
-                        let mut row_clicked = false;
-                        row_clicked |= ui
-                            .selectable_label(cand.selected, text(cand.n_points.to_string()))
-                            .clicked();
-                        row_clicked |= ui.label(text(fmt::number(cand.time_first))).clicked();
-                        row_clicked |= ui.label(text(fmt::number(cand.time_last))).clicked();
-                        row_clicked |= ui.label(text(fmt::number(cand.lambda_z))).clicked();
-                        row_clicked |= ui
-                            .label(text(
-                                cand.adj_r_squared
-                                    .map_or_else(|| "-".to_owned(), fmt::fit_quality),
-                            ))
-                            .clicked();
-                        ui.label(
-                            RichText::new(if cand.selected {
-                                "selected"
-                            } else if cand.valid {
-                                ""
-                            } else {
-                                "rising"
-                            })
-                            .small()
-                            .color(c.text_muted.color()),
-                        );
-                        ui.end_row();
-                        if row_clicked && !cand.selected {
-                            page.set_option(
-                            &["lambda_z_selection", "manual"],
-                            json!({ "range": { "start": cand.time_first, "end": cand.time_last } }),
-                        );
-                            actions.push(Action::RunNca);
-                        }
-                    }
-                });
+            for h in ["Pts", "From", "To", "λz", "Adj. R²"] {
+                num_cell(ui, h, c.text_muted.color(), true);
+            }
+            ui.label("");
+            ui.end_row();
+            for cand in list {
+                let text = |s: String| {
+                    let color = if cand.selected {
+                        c.accent.color()
+                    } else if !cand.valid {
+                        c.text_muted.color()
+                    } else {
+                        c.text.color()
+                    };
+                    (s, color, cand.selected)
+                };
+                let mut row_clicked = false;
+                let (s, col, strong) = text(cand.n_points.to_string());
+                row_clicked |= ui
+                    .selectable_label(cand.selected, RichText::new(s).monospace().color(col))
+                    .clicked();
+                let (s, col, _) = text(fmt::number(cand.time_first));
+                row_clicked |= num_cell(ui, s, col, strong).clicked();
+                let (s, col, _) = text(fmt::number(cand.time_last));
+                row_clicked |= num_cell(ui, s, col, strong).clicked();
+                let (s, col, _) = text(fmt::number(cand.lambda_z));
+                row_clicked |= num_cell(ui, s, col, strong).clicked();
+                let (s, col, _) = text(
+                    cand.adj_r_squared
+                        .map_or_else(|| "-".to_owned(), fmt::fit_quality),
+                );
+                row_clicked |= num_cell(ui, s, col, strong).clicked();
+                ui.label(
+                    RichText::new(if cand.selected {
+                        "selected"
+                    } else if cand.valid {
+                        ""
+                    } else {
+                        "rising"
+                    })
+                    .size(tokens.font.small)
+                    .color(if cand.selected {
+                        c.accent.color()
+                    } else {
+                        c.text_muted.color()
+                    }),
+                );
+                ui.end_row();
+                if row_clicked && !cand.selected {
+                    page.set_option(
+                        &["lambda_z_selection", "manual"],
+                        json!({ "range": { "start": cand.time_first, "end": cand.time_last } }),
+                    );
+                    actions.push(Action::RunNca);
+                }
+            }
         });
 }
 

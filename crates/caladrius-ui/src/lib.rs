@@ -58,6 +58,7 @@ pub mod settingspage;
 pub mod sheet;
 pub mod sim;
 pub mod theme;
+pub mod tree;
 pub mod unitpick;
 pub mod verify;
 pub mod widgets;

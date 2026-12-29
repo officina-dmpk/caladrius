@@ -858,7 +858,7 @@ fn long_table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Ac
                 ui.add_sized(cell, egui::Label::new(RichText::new(f.title()).strong()));
             }
             ui.end_row();
-            ui.label(RichText::new("unit").small().color(c.text_muted.color()));
+            ui.label(RichText::new("Unit").strong().color(c.text.color()));
             for f in &fields {
                 match entry.unit_mut(*f) {
                     Some(unit) => {

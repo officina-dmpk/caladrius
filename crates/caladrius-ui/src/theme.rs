@@ -114,6 +114,14 @@ pub struct Sizes {
     pub tree_width: f32,
     pub tree_min_width: f32,
     pub tree_max_width: f32,
+    pub inspector_width: f32,
+    pub inspector_min_width: f32,
+    pub inspector_max_width: f32,
+    pub results_panel_width: f32,
+    pub results_panel_min_width: f32,
+    pub results_panel_max_width: f32,
+    pub badge_min_width: f32,
+    pub header_bar_height: f32,
     pub plot_panel_width: f32,
     pub plot_panel_min_width: f32,
     pub cell_width: f32,
@@ -321,6 +329,82 @@ impl Tokens {
             .inner_margin(Margin::same(self.spacing.panel_margin.round() as i8))
     }
 
+    /// Flat edge-to-edge panel frame with no inner margin (used for hairline split layouts).
+    pub fn flat_panel_frame(&self, fill: Rgba) -> egui::Frame {
+        egui::Frame::new()
+            .fill(fill.color())
+            .inner_margin(Margin::ZERO)
+    }
+
+    /// Flat bar frame for top toolbars and single-line object headers.
+    pub fn hairline_bar_frame(&self, fill: Rgba) -> egui::Frame {
+        egui::Frame::new()
+            .fill(fill.color())
+            .inner_margin(Margin::symmetric(10, 5))
+    }
+
+    /// Flat bar frame for pane headers (`Concentration over time`, `SETTINGS`).
+    pub fn pane_bar_frame(&self, fill: Rgba) -> egui::Frame {
+        egui::Frame::new()
+            .fill(fill.color())
+            .inner_margin(Margin::symmetric(10, 4))
+    }
+
+    /// Flat section frame inside the right inspector.
+    pub fn section_frame(&self) -> egui::Frame {
+        egui::Frame::new().inner_margin(Margin::symmetric(10, 8))
+    }
+
+    /// Flat strip frame for stale/error/unit banners below an object header.
+    pub fn strip_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel.color())
+            .inner_margin(Margin::symmetric(10, 6))
+    }
+
+    /// Flat body frame around plots and scrollable panes.
+    pub fn plot_body_frame(&self) -> egui::Frame {
+        egui::Frame::new().inner_margin(Margin::same(self.spacing.medium.round() as i8))
+    }
+
+    /// Flat frame for the underline tab bar.
+    pub fn tab_bar_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel_alt.color())
+            .inner_margin(Margin::symmetric(6, 0))
+    }
+
+    /// Compact monospace badge frame for the lineage tree.
+    pub fn badge_frame(&self, stroke_color: Rgba) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel.color())
+            .stroke(Stroke::new(self.stroke.thin, stroke_color.color()))
+            .corner_radius(CornerRadius::same(self.radius.small.round() as u8))
+            .inner_margin(Margin::symmetric(3, 1))
+    }
+
+    /// Fixed inner size for a tree kind badge so it never expands to fill its parent row.
+    pub fn badge_inner_size(&self) -> egui::Vec2 {
+        egui::vec2(
+            (self.size.badge_min_width - self.spacing.medium).max(self.font.small),
+            self.font.small + 2.0,
+        )
+    }
+
+    /// Flat button styled as an underline tab inside [`Tokens::tab_bar_frame`].
+    pub fn tab_button(&self, text: egui::RichText, active: bool) -> egui::Button<'static> {
+        let fill = if active {
+            self.colors.panel.color()
+        } else {
+            Color32::TRANSPARENT
+        };
+        egui::Button::new(text)
+            .fill(fill)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::ZERO)
+            .min_size(egui::vec2(0.0, 28.0))
+    }
+
     /// The main action of a screen: accent fill, accent text.
     pub fn primary_button(&self, text: &str) -> egui::Button<'static> {
         egui::Button::new(
@@ -378,6 +462,14 @@ mod tests {
         assert!(
             light.size.tree_min_width < light.size.tree_width
                 && light.size.tree_width < light.size.tree_max_width
+        );
+        assert!(
+            light.size.inspector_min_width < light.size.inspector_width
+                && light.size.inspector_width < light.size.inspector_max_width
+        );
+        assert!(
+            light.size.results_panel_min_width < light.size.results_panel_width
+                && light.size.results_panel_width < light.size.results_panel_max_width
         );
         // Every colour is set (not the all-zero default) in both themes.
         for tokens in [&light, &dark] {
