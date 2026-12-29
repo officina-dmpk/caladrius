@@ -73,6 +73,7 @@ pub const LAYER_TABLE: &[(&str, Layer)] = &[
     ("caladrius-nca", Layer::L0),
     ("caladrius-models", Layer::L0),
     ("caladrius-fit", Layer::L0),
+    ("caladrius-popnca", Layer::L0),
     ("caladrius-project", Layer::L1),
     ("caladrius-engine", Layer::L2),
     ("caladrius-ui", Layer::L3),
@@ -372,7 +373,7 @@ mod tests {
             .iter()
             .filter(|(_, layer)| layer.compiles_to_wasm())
             .count();
-        assert_eq!(wasm, 7);
+        assert_eq!(wasm, 8);
     }
 
     #[test]

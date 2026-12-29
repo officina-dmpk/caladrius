@@ -113,6 +113,7 @@ fn every_command_is_a_tool_with_the_registry_schemas() {
     for expected in [
         "nca_run",
         "fit_run",
+        "popnca_run",
         "data_import",
         "model_simulate",
         "export_table",
@@ -1147,5 +1148,74 @@ fn a_pk3_fit_runs_over_mcp_and_its_initial_estimates_are_refused_readably() {
     assert!(
         text.starts_with("model_error: ") && text.contains("cl"),
         "{text}"
+    );
+}
+
+#[test]
+fn popnca_run_and_export_work_over_mcp() {
+    let mut s = Server::new();
+    let list = send(
+        &mut s,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    );
+    let popnca_tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "popnca_run")
+        .expect("popnca_run tool exposed");
+    assert_eq!(popnca_tool["annotations"]["readOnlyHint"], false);
+    assert!(
+        popnca_tool["inputSchema"]["properties"]
+            .get("residual")
+            .is_some()
+    );
+
+    let csv = "Subject,Time (h),Conc (mg/L),Dose (mg)\n\
+S1,1.5,4.0,100\nS1,5.5,7.0,100\nS1,12.5,3.0,100\nS1,22.0,<1.0,100\n\
+S2,1.5,3.0,100\nS2,5.5,5.0,100\nS2,12.5,3.2,100\nS2,22.0,<1.0,100\n\
+S3,1.5,6.0,100\nS3,5.5,5.0,100\nS3,12.5,4.0,100\nS3,22.0,1.5,100\n\
+S4,1.5,<1.0,100\nS4,5.5,4.0,100\nS4,12.5,2.0,100\nS4,22.0,<1.0,100\n";
+    let imp = call(
+        &mut s,
+        2,
+        "data_import",
+        json!({ "name": "oral", "csv": csv }),
+    );
+    assert_eq!(imp["result"]["isError"], false, "{imp}");
+    let ws = imp["result"]["structuredContent"]["worksheet"]["id"].clone();
+
+    let run = call(
+        &mut s,
+        3,
+        "popnca_run",
+        json!({
+            "worksheet": ws,
+            "route": "oral",
+            "lloq": 1.0,
+            "ci_seed": 12345,
+            "eval_times": [1.5, 5.5],
+        }),
+    );
+    assert_jsonrpc(&run);
+    assert_eq!(run["result"]["isError"], false, "{run}");
+    let sc = &run["result"]["structuredContent"];
+    assert_eq!(sc["kind"], "popnca");
+    assert_eq!(sc["status"], json!({ "state": "fresh" }));
+    assert_eq!(sc["result"]["subjects"][0]["peak_status"], "computed");
+
+    let exp = call(
+        &mut s,
+        4,
+        "export_table",
+        json!({ "table": "popnca.subjects", "analysis": sc["id"] }),
+    );
+    assert_eq!(exp["result"]["isError"], false, "{exp}");
+    assert_eq!(
+        exp["result"]["structuredContent"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
 }

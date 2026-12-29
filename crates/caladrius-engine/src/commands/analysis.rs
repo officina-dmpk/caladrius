@@ -728,7 +728,7 @@ fn export_table(engine: &mut Engine, params: Value) -> Result<Value, CommandErro
 pub(crate) const EXPORT_TABLE: CommandDef = CommandDef {
     id: "export.table",
     title: "Export a result table",
-    description: "A table of a worksheet or of the last result of an analysis, as columns and rows and as CSV text (the caller writes the file). `status` says whether the analysis result is fresh or stale. Tables: worksheet; nca.parameters (one row per subject and parameter); fit.parameters, fit.values, fit.observations, fit.curve, fit.trace; simulation; plot.points (one row per point of a plot: panel, series, x, y, blq).",
+    description: "A table of a worksheet or of the last result of an analysis, as columns and rows and as CSV text (the caller writes the file). `status` says whether the analysis result is fresh or stale. Tables: worksheet; nca.parameters (one row per subject and parameter); fit.parameters, fit.values, fit.observations, fit.curve, fit.trace; popnca.subjects, popnca.curve; simulation; plot.points (one row per point of a plot: panel, series, x, y, blq).",
     mutates: false,
     params: || {
         root(

@@ -510,6 +510,144 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                 pop_fit_result(vec![("kind", json!({ "const": "pop_fit" }))], &["kind"]),
                 open_object(
                     vec![
+                        ("kind", json!({ "const": "popnca" })),
+                        ("subjects", array_of(reference("PopNcaSubject"))),
+                        (
+                            "population",
+                            open_object(
+                                vec![
+                                    ("auc_inf_mean", nullable(number())),
+                                    ("auc_inf_ci95", nullable(reference("PopNcaInterval"))),
+                                    ("auc_last_mean", nullable(number())),
+                                    ("auc_last_ci95", nullable(reference("PopNcaInterval"))),
+                                    ("d_eff", nullable(number())),
+                                    ("bonferroni_width_mult", nullable(number())),
+                                    ("t_quantile_975", nullable(number())),
+                                ],
+                                &[],
+                            ),
+                        ),
+                        (
+                            "noise_diagnostic",
+                            nullable(open_object(
+                                vec![
+                                    (
+                                        "status",
+                                        one_of_strings(&[
+                                            "unavailable_insufficient_data",
+                                            "unavailable_degenerate",
+                                            "solver_failed",
+                                            "model_inadequate",
+                                            "compatible_at_reference",
+                                            "too_wide",
+                                            "out_of_range",
+                                            "within_operational_range",
+                                        ]),
+                                    ),
+                                    ("configured_sigma", number()),
+                                    ("compatible_with_configured", boolean()),
+                                    ("b_min", nullable(number())),
+                                    ("b_min_infinite", boolean()),
+                                    ("b_max", nullable(number())),
+                                    ("b_max_infinite", boolean()),
+                                    ("b_opt", nullable(number())),
+                                    ("b_opt_infinite", boolean()),
+                                    ("best_r2", nullable(number())),
+                                    ("threshold_r2", nullable(number())),
+                                    ("ref_r2", nullable(number())),
+                                    ("v_star", nullable(number())),
+                                    ("n_moments_rows", integer()),
+                                    ("n_groups_used", integer()),
+                                    ("note", string()),
+                                ],
+                                &[
+                                    "status",
+                                    "configured_sigma",
+                                    "compatible_with_configured",
+                                    "b_min_infinite",
+                                    "b_max_infinite",
+                                    "b_opt_infinite",
+                                    "n_moments_rows",
+                                    "n_groups_used",
+                                    "note",
+                                ],
+                            )),
+                        ),
+                        ("cohort_fail", boolean()),
+                        ("failure_reason", nullable(string())),
+                        ("warnings", array_of(string())),
+                        (
+                            "trace",
+                            open_object(
+                                vec![
+                                    ("v3_algorithm", string()),
+                                    ("c3_algorithm", nullable(string())),
+                                    ("noise_algorithm", nullable(string())),
+                                    ("route", reference("PopNcaRoute")),
+                                    ("dose", number()),
+                                    ("lloq", number()),
+                                    ("t_scale", number()),
+                                    ("y_scale", nullable(number())),
+                                    ("r_lo", nullable(number())),
+                                    ("r_hi", nullable(number())),
+                                    ("rates", array_of(number())),
+                                    ("residual_policy", reference("PopNcaResidualPolicy")),
+                                    ("peak_policy", reference("PopNcaPeakPolicy")),
+                                    ("ci_seed", integer()),
+                                    ("rng_spec", string()),
+                                    ("em_passes", integer()),
+                                    ("budgets", string()),
+                                    ("n_rich", integer()),
+                                    ("t_grid_v3_len", integer()),
+                                    ("t_grid_c3_len", integer()),
+                                    ("has_blq", boolean()),
+                                    ("p_star_sigma", number()),
+                                ],
+                                &[
+                                    "v3_algorithm",
+                                    "route",
+                                    "dose",
+                                    "lloq",
+                                    "t_scale",
+                                    "rates",
+                                    "residual_policy",
+                                    "peak_policy",
+                                    "ci_seed",
+                                    "rng_spec",
+                                    "em_passes",
+                                    "budgets",
+                                    "n_rich",
+                                    "t_grid_v3_len",
+                                    "t_grid_c3_len",
+                                    "has_blq",
+                                    "p_star_sigma",
+                                ],
+                            ),
+                        ),
+                        (
+                            "refused_subjects",
+                            array_of(object(
+                                vec![("subject", string()), ("message", string())],
+                                &["subject", "message"],
+                            )),
+                        ),
+                        (
+                            "units",
+                            json!({ "type": "object", "additionalProperties": string() }),
+                        ),
+                        ("notes", array_of(string())),
+                    ],
+                    &[
+                        "kind",
+                        "subjects",
+                        "population",
+                        "cohort_fail",
+                        "warnings",
+                        "trace",
+                    ],
+                ),
+                open_object(
+                    vec![
                         ("kind", json!({ "const": "simulation" })),
                         ("times", array_of(number())),
                         ("outcome", outcome(reference("ModelOutput"))),
@@ -569,7 +707,7 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
             )
         }
         "AnalysisSpec" => json!({ "type": "object", "required": ["kind"],
-            "properties": { "kind": one_of_strings(&["nca", "fit", "pop_fit", "simulation", "plot"]) } }),
+            "properties": { "kind": one_of_strings(&["nca", "fit", "pop_fit", "popnca", "simulation", "plot"]) } }),
         "AnalysisView" => object(
             vec![
                 ("id", reference("Id")),
@@ -577,7 +715,7 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                 ("name", nullable(string())),
                 (
                     "kind",
-                    one_of_strings(&["nca", "fit", "pop_fit", "simulation", "plot"]),
+                    one_of_strings(&["nca", "fit", "pop_fit", "popnca", "simulation", "plot"]),
                 ),
                 ("spec", reference("AnalysisSpec")),
                 ("status", reference("AnalysisStatus")),
@@ -585,6 +723,99 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
             ],
             &["id", "label", "name", "kind", "spec", "status", "result"],
         ),
+        "PopNcaRoute" => one_of_strings(&["oral", "subcutaneous", "iv_bolus"]),
+        "PopNcaUnits" => object(
+            vec![
+                ("time", string()),
+                ("concentration", string()),
+                ("dose", string()),
+            ],
+            &["time", "concentration", "dose"],
+        ),
+        "PopNcaResidualPolicy" => described(
+            json!({
+                "oneOf": [
+                    object(vec![("kind", json!({ "const": "historical" }))], &["kind"]),
+                    object(
+                        vec![
+                            ("kind", json!({ "const": "fixed_proportional" })),
+                            ("fraction", json!({ "type": "number", "exclusiveMinimum": 0 })),
+                        ],
+                        &["kind", "fraction"],
+                    ),
+                ]
+            }),
+            "Residual variance model: `historical` (8% proportional) or `fixed_proportional` with custom `fraction` (> 0).",
+        ),
+        "PopNcaPeakPolicy" => described(
+            one_of_strings(&["v3_only", "c3_extravascular"]),
+            "Peak estimation policy: `v3_only` (81-pt V3 peak) or `c3_extravascular` (decoupled 1601-pt NormBatErl peak for oral/subcutaneous).",
+        ),
+        "PopNcaInterval" => object(vec![("lo", number()), ("hi", number())], &["lo", "hi"]),
+        "PopNcaPeak" => open_object(
+            vec![
+                ("cmax", number()),
+                ("cmax_81", number()),
+                ("tmax", nullable(number())),
+                ("tmax_81", nullable(number())),
+                ("ci95", nullable(reference("PopNcaInterval"))),
+                ("grid_len", integer()),
+                ("horizon", number()),
+                ("c_0_plus", number()),
+                ("discretization_abs_err", nullable(number())),
+                ("discretization_rel_err_pct", nullable(number())),
+            ],
+            &["cmax", "cmax_81", "grid_len", "horizon", "c_0_plus"],
+        ),
+        "PopNcaSubject" => {
+            let curve_pt = object(
+                vec![("time", number()), ("conc", number())],
+                &["time", "conc"],
+            );
+            open_object(
+                vec![
+                    ("id", string()),
+                    ("t_last", number()),
+                    ("auc_inf", nullable(number())),
+                    ("auc_inf_ci95", nullable(reference("PopNcaInterval"))),
+                    ("auc_last", nullable(number())),
+                    ("t_half", nullable(number())),
+                    ("t_half_ci95", nullable(reference("PopNcaInterval"))),
+                    ("t_half_fallback", boolean()),
+                    ("part_info", nullable(number())),
+                    ("d_mahal2", nullable(number())),
+                    ("pwres_max", nullable(number())),
+                    ("no_quantified_obs", boolean()),
+                    ("peak_v3", nullable(reference("PopNcaPeak"))),
+                    ("peak_c3", nullable(reference("PopNcaPeak"))),
+                    (
+                        "peak_status",
+                        one_of_strings(&[
+                            "not_requested",
+                            "not_applicable",
+                            "computed",
+                            "unavailable",
+                            "failed",
+                        ]),
+                    ),
+                    ("compatibility_gap", nullable(number())),
+                    ("geom_compat_ok", nullable(boolean())),
+                    ("bonferroni_width_mult", nullable(number())),
+                    ("curve_v3", array_of(curve_pt.clone())),
+                    ("curve_c3", nullable(array_of(curve_pt))),
+                    ("failed", boolean()),
+                ],
+                &[
+                    "id",
+                    "t_last",
+                    "t_half_fallback",
+                    "no_quantified_obs",
+                    "peak_status",
+                    "curve_v3",
+                    "failed",
+                ],
+            )
+        }
         "PopOptions" => described(
             object(
                 vec![

@@ -6,6 +6,7 @@ mod compare;
 mod data;
 mod plot;
 mod pop;
+mod popnca;
 mod project;
 mod units;
 
@@ -55,6 +56,7 @@ pub(crate) const COMMANDS: &[CommandDef] = &[
     analysis::EXPORT_TABLE,
     plot::EXPORT_PLOT,
     compare::ANALYSIS_COMPARE,
+    popnca::POPNCA_RUN,
     project::DESCRIBE,
     project::SAVE,
     project::HISTORY_LIST,

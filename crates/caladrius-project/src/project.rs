@@ -399,6 +399,7 @@ impl Project {
             AnalysisSpec::PopFit(s) => {
                 format!("Population fit {} to {}", s.model.id(), sheet(s.worksheet))
             }
+            AnalysisSpec::PopNca(s) => format!("Pop-NCA of {}", sheet(s.worksheet)),
             AnalysisSpec::Simulation(s) => format!("Simulation of {}", s.input.model.id()),
             AnalysisSpec::Plot(PlotSpec {
                 source: PlotSource::Worksheet { worksheet },

@@ -17,6 +17,7 @@ pub const CRATES: &[&str] = &[
     "caladrius-nca",
     "caladrius-models",
     "caladrius-fit",
+    "caladrius-popnca",
     "caladrius-project",
 ];
 
@@ -110,6 +111,7 @@ mod tests {
             "caladrius-nca",
             "caladrius-models",
             "caladrius-fit",
+            "caladrius-popnca",
             "caladrius-project",
         ] {
             assert!(args.windows(2).any(|pair| pair == ["-p", name]), "{name}");

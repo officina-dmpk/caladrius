@@ -2,8 +2,9 @@
 //! caller writes the text where it wants.
 
 use caladrius_nca::NcaResult;
+use caladrius_popnca::PeakStatus;
 use caladrius_project::{
-    Analysis, AnalysisResult, ColumnData, FitRun, NcaSubjectResult, Outcome, PlotRun,
+    Analysis, AnalysisResult, ColumnData, FitRun, NcaSubjectResult, Outcome, PlotRun, PopNcaRun,
     SimulationRun, Worksheet,
 };
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use crate::error::CommandError;
 
 /// The tables that can be exported, by id.
-pub(crate) const TABLES: [&str; 9] = [
+pub(crate) const TABLES: [&str; 11] = [
     "worksheet",
     "nca.parameters",
     "fit.parameters",
@@ -19,6 +20,8 @@ pub(crate) const TABLES: [&str; 9] = [
     "fit.observations",
     "fit.curve",
     "fit.trace",
+    "popnca.subjects",
+    "popnca.curve",
     "simulation",
     "plot.points",
 ];
@@ -333,6 +336,113 @@ fn plot_points(run: &PlotRun) -> Table {
     table
 }
 
+fn peak_status_str(status: PeakStatus) -> &'static str {
+    match status {
+        PeakStatus::NotRequested => "not_requested",
+        PeakStatus::NotApplicable => "not_applicable",
+        PeakStatus::Computed => "computed",
+        PeakStatus::Unavailable => "unavailable",
+        PeakStatus::Failed => "failed",
+    }
+}
+
+fn bool_cell(b: Option<bool>) -> Cell {
+    match b {
+        Some(true) => Cell::text("true"),
+        Some(false) => Cell::text("false"),
+        None => Cell::Empty,
+    }
+}
+
+fn popnca_subjects(run: &PopNcaRun) -> Table {
+    let mut table = Table::new(&[
+        "subject",
+        "auc_inf",
+        "auc_inf_lo95",
+        "auc_inf_hi95",
+        "auc_last",
+        "t_half",
+        "t_half_lo95",
+        "t_half_hi95",
+        "t_half_fallback",
+        "part_info",
+        "d_mahal2",
+        "pwres_max",
+        "cmax_v3",
+        "tmax_v3",
+        "cmax_v3_lo95",
+        "cmax_v3_hi95",
+        "cmax_c3",
+        "cmax_c3_81",
+        "tmax_c3",
+        "cmax_c3_lo95",
+        "cmax_c3_hi95",
+        "peak_status",
+        "compatibility_gap",
+        "geom_compat_ok",
+        "bonferroni_width_mult",
+        "c0_plus_v3",
+    ]);
+    for s in &run.output.subjects {
+        let pv3 = s.peak_v3;
+        let pc3 = s.peak_c3;
+        table.rows.push(vec![
+            Cell::text(&s.id),
+            Cell::number(s.auc_inf),
+            Cell::number(s.auc_inf_ci95.map(|ci| ci.lo)),
+            Cell::number(s.auc_inf_ci95.map(|ci| ci.hi)),
+            Cell::number(s.auc_last),
+            Cell::number(s.t_half),
+            Cell::number(s.t_half_ci95.map(|ci| ci.lo)),
+            Cell::number(s.t_half_ci95.map(|ci| ci.hi)),
+            bool_cell(Some(s.t_half_fallback)),
+            Cell::number(s.part_info),
+            Cell::number(s.d_mahal2),
+            Cell::number(s.pwres_max),
+            Cell::number(pv3.map(|p| p.cmax)),
+            Cell::number(pv3.and_then(|p| p.tmax)),
+            Cell::number(pv3.and_then(|p| p.ci95).map(|ci| ci.lo)),
+            Cell::number(pv3.and_then(|p| p.ci95).map(|ci| ci.hi)),
+            Cell::number(pc3.map(|p| p.cmax)),
+            Cell::number(pc3.map(|p| p.cmax_81)),
+            Cell::number(pc3.and_then(|p| p.tmax)),
+            Cell::number(pc3.and_then(|p| p.ci95).map(|ci| ci.lo)),
+            Cell::number(pc3.and_then(|p| p.ci95).map(|ci| ci.hi)),
+            Cell::text(peak_status_str(s.peak_status)),
+            Cell::number(s.compatibility_gap),
+            bool_cell(s.geom_compat_ok),
+            Cell::number(s.bonferroni_width_mult),
+            Cell::number(pv3.map(|p| p.c_0_plus)),
+        ]);
+    }
+    table
+}
+
+fn popnca_curve(run: &PopNcaRun) -> Table {
+    let mut table = Table::new(&["subject", "curve_kind", "time", "conc"]);
+    for s in &run.output.subjects {
+        for pt in &s.curve_v3 {
+            table.rows.push(vec![
+                Cell::text(&s.id),
+                Cell::text("v3"),
+                Cell::number(Some(pt.time)),
+                Cell::number(Some(pt.conc)),
+            ]);
+        }
+        if let Some(c3_pts) = &s.curve_c3 {
+            for pt in c3_pts {
+                table.rows.push(vec![
+                    Cell::text(&s.id),
+                    Cell::text("c3"),
+                    Cell::number(Some(pt.time)),
+                    Cell::number(Some(pt.conc)),
+                ]);
+            }
+        }
+    }
+    table
+}
+
 /// The table `name` of the last result of `analysis`.
 pub(crate) fn analysis_table(name: &str, analysis: &Analysis) -> Result<Table, CommandError> {
     if !TABLES.contains(&name) {
@@ -352,6 +462,8 @@ pub(crate) fn analysis_table(name: &str, analysis: &Analysis) -> Result<Table, C
         ("fit.observations", AnalysisResult::Fit(run)) => fit_observations(run),
         ("fit.curve", AnalysisResult::Fit(run)) => fit_curve(run),
         ("fit.trace", AnalysisResult::Fit(run)) => fit_trace(run),
+        ("popnca.subjects", AnalysisResult::PopNca(run)) => Ok(popnca_subjects(run)),
+        ("popnca.curve", AnalysisResult::PopNca(run)) => Ok(popnca_curve(run)),
         ("simulation", AnalysisResult::Simulation(run)) => simulation(run),
         ("plot.points", AnalysisResult::Plot(run)) => Ok(plot_points(run)),
         (_, AnalysisResult::Fits { .. }) => Err(CommandError::new(

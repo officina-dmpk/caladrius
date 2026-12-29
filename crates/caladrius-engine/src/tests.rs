@@ -71,6 +71,7 @@ fn the_commands_are_the_documented_ones() {
             "export.table",
             "export.plot",
             "analysis.compare",
+            "popnca.run",
             "project.describe",
             "project.save",
             "history.list",
