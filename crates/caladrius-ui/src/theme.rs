@@ -244,7 +244,7 @@ impl Tokens {
     /// Sets egui's visuals, spacing and text sizes from the tokens.
     pub fn apply(&self, ctx: &egui::Context, mode: ThemeMode) {
         let c = &self.colors;
-        let mut style = (*ctx.style()).clone();
+        let mut style = (*ctx.global_style()).clone();
         let mut visuals = match mode {
             ThemeMode::Light => egui::Visuals::light(),
             ThemeMode::Dark => egui::Visuals::dark(),
@@ -254,7 +254,7 @@ impl Tokens {
         visuals.window_fill = c.panel.color();
         visuals.extreme_bg_color = c.plot_background.color();
         visuals.faint_bg_color = c.panel_alt.color();
-        visuals.code_bg_color = c.panel_alt.color();
+        visuals.code.bg_color = c.panel_alt.color();
         visuals.hyperlink_color = c.accent.color();
         visuals.warn_fg_color = c.warning.color();
         visuals.error_fg_color = c.error.color();
@@ -311,7 +311,7 @@ impl Tokens {
             TextStyle::Monospace,
             FontId::new(self.font.monospace, FontFamily::Monospace),
         );
-        ctx.set_style(style);
+        ctx.set_global_style(style);
     }
 
     /// The frame of a panel body: the token margin around a flat panel colour.

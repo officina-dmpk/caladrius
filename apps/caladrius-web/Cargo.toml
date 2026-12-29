@@ -4,7 +4,7 @@ description = "App layer: the browser application, caladrius-ui compiled to WebA
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 publish = false
 
 [dependencies]
@@ -14,7 +14,7 @@ caladrius-ui = { path = "../../crates/caladrius-ui" }
 # gives the file picker, the download, local storage and the language of the browser. Only built
 # for wasm32: on the desktop this crate compiles the part that answers the interface, for its tests.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = { version = "0.32.3", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
 js-sys = "0.3.106"
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4"

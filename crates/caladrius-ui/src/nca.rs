@@ -293,10 +293,10 @@ pub fn central(
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(sentence).strong().color(c.stale.color()));
-                    if let Some(id) = page.analysis {
-                        if ui.add(tokens.primary_button("Run again")).clicked() {
-                            actions.push(Action::RunAgain(id));
-                        }
+                    if let Some(id) = page.analysis
+                        && ui.add(tokens.primary_button("Run again")).clicked()
+                    {
+                        actions.push(Action::RunAgain(id));
                     }
                 });
             });

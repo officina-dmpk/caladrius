@@ -4,15 +4,15 @@ description = "App layer: the desktop application (egui on wgpu), a window aroun
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 
 [dependencies]
 caladrius-ui = { path = "../../crates/caladrius-ui" }
 # The window: egui on wgpu. `x11` and `wayland` are the Linux windowing back ends.
-eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11", "wayland"] }
-egui = { version = "0.32.3", default-features = false }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11", "wayland"] }
+egui = { version = "0.38.1", default-features = false }
 # The graphics back ends eframe leaves to its user: Direct3D 12 (Windows), Metal (macOS), Vulkan (Linux).
-wgpu = { version = "25.0.2", default-features = false, features = ["dx12", "metal", "vulkan"] }
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "metal", "vulkan"] }
 # The native file dialog of "Open CSV…".
 rfd = "0.15"
 

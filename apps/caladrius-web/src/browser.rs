@@ -185,20 +185,32 @@ struct Page {
 }
 
 impl eframe::App for Page {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // A file dropped on the page arrives with its bytes (there is no path in a browser).
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // A file dropped on the page is read asynchronously (browsers expose no local path).
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
-            if let Some(bytes) = file.bytes {
-                self.web.receive(Incoming {
-                    pick: None,
-                    name: file.name,
-                    bytes: bytes.to_vec(),
-                });
-            }
+            let name = file.path().file_name().map_or_else(
+                || file.path().to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let inbox = Rc::clone(&self.web.browser.inbox);
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let item = match file.bytes_async().await {
+                    Ok(bytes) => Ok(Incoming {
+                        pick: None,
+                        name,
+                        bytes,
+                    }),
+                    Err(e) => Err(format!("{name} could not be read: {e}")),
+                };
+                inbox.borrow_mut().push(item);
+                ctx.request_repaint();
+            });
         }
         self.web.before_frame();
-        self.web.ui.ui(ctx);
+        self.web.ui.ui(ui);
         self.web.after_frame();
     }
 }

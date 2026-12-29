@@ -224,10 +224,10 @@ impl UiApp {
                     .to_owned(),
             )
         };
-        if let (Some(page), Ok(v)) = (self.state.fit.as_mut(), &evaluated) {
-            if let Some(dose) = v.get("dose").and_then(Value::as_f64) {
-                page.preview.dose = Some(dose);
-            }
+        if let (Some(page), Ok(v)) = (self.state.fit.as_mut(), &evaluated)
+            && let Some(dose) = v.get("dose").and_then(Value::as_f64)
+        {
+            page.preview.dose = Some(dose);
         }
         let simulate = self
             .state
@@ -333,10 +333,10 @@ impl UiApp {
                     .iter()
                     .any(|a| a.id().0 == *id)
             });
-        if gone.is_some() {
-            if let Some(page) = self.state.sim.as_mut() {
-                page.analysis = None;
-            }
+        if gone.is_some()
+            && let Some(page) = self.state.sim.as_mut()
+        {
+            page.analysis = None;
         }
         let Some(page) = self.state.sim.as_ref() else {
             return;

@@ -4,7 +4,7 @@
 
 use caladrius_engine::Engine;
 use caladrius_engine::project::Purpose;
-use egui::{Context, RichText, Ui};
+use egui::{RichText, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -812,7 +812,8 @@ impl UiApp {
     // ---- drawing -------------------------------------------------------------------------
 
     /// Draws the whole window and applies what the person did.
-    pub fn ui(&mut self, ctx: &Context) {
+    pub fn ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
         let system = ctx.system_theme().map(|t| match t {
             egui::Theme::Dark => ThemeMode::Dark,
             egui::Theme::Light => ThemeMode::Light,
@@ -822,27 +823,17 @@ impl UiApp {
             if let Ok(t) = Tokens::embedded(self.state.mode) {
                 self.tokens = t;
             }
-            self.tokens.apply(ctx, self.state.mode);
+            self.tokens.apply(&ctx, self.state.mode);
             self.applied = Some(self.state.mode);
         }
         if !self.logo_loaded {
-            self.logo = crate::logo::Logo::load(ctx);
+            self.logo = crate::logo::Logo::load(&ctx);
             self.logo_loaded = true;
-        }
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        for file in dropped {
-            if let Some(bytes) = file.bytes {
-                if crate::projectfile::is_project_file(&file.name) {
-                    self.open_project_guarded(&file.name, bytes.to_vec(), None);
-                } else {
-                    self.load_csv(&file.name, &bytes);
-                }
-            }
         }
         let tokens = self.tokens.clone();
         let mut actions: Vec<Action> = Vec::new();
         if self.file.guard.is_none() {
-            projectmenu::shortcuts(ctx, &mut actions);
+            projectmenu::shortcuts(&ctx, &mut actions);
             if ctx.input_mut(|i| i.consume_shortcut(&palette::OPEN)) {
                 actions.push(if self.state.palette.open {
                     Action::ClosePalette
@@ -852,29 +843,29 @@ impl UiApp {
             }
         }
 
-        egui::TopBottomPanel::top("top-bar")
+        egui::Panel::top("top-bar")
             .frame(tokens.panel_frame(tokens.colors.panel))
-            .show(ctx, |ui| self.top_bar(ui, &mut actions));
-        egui::TopBottomPanel::bottom("status-bar")
+            .show(ui, |ui| self.top_bar(ui, &mut actions));
+        egui::Panel::bottom("status-bar")
             .frame(tokens.panel_frame(tokens.colors.panel_alt))
-            .show(ctx, |ui| self.status_bar(ui));
-        egui::SidePanel::left("project-tree")
-            .default_width(tokens.size.tree_width)
-            .width_range(tokens.size.tree_min_width..=tokens.size.tree_max_width)
+            .show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("project-tree")
+            .default_size(tokens.size.tree_width)
+            .size_range(tokens.size.tree_min_width..=tokens.size.tree_max_width)
             .frame(tokens.panel_frame(tokens.colors.panel_alt))
-            .show(ctx, |ui| self.tree(ui, &mut actions));
+            .show(ui, |ui| self.tree(ui, &mut actions));
         let shown = self.shown();
         if !matches!(shown, Shown::Nothing | Shown::Plot | Shown::Pop) {
-            egui::SidePanel::right("plot-panel")
-                .default_width(tokens.size.plot_panel_width)
-                .min_width(tokens.size.plot_panel_min_width)
+            egui::Panel::right("plot-panel")
+                .default_size(tokens.size.plot_panel_width)
+                .min_size(tokens.size.plot_panel_min_width)
                 .resizable(true)
                 .frame(tokens.panel_frame(tokens.colors.panel))
-                .show(ctx, |ui| self.plot_panel(ui, &tokens, shown, &mut actions));
+                .show(ui, |ui| self.plot_panel(ui, &tokens, shown, &mut actions));
         }
         egui::CentralPanel::default()
             .frame(tokens.panel_frame(tokens.colors.background))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -884,7 +875,7 @@ impl UiApp {
         if self.state.palette.open && self.file.guard.is_none() {
             let results = self.palette_results();
             palette::draw(
-                ctx,
+                &ctx,
                 &tokens,
                 &mut self.state.palette,
                 &results,
@@ -893,7 +884,7 @@ impl UiApp {
         }
         if let Some(what) = self.file.guard.clone() {
             let name = self.engine.project().name().to_owned();
-            projectmenu::guard_dialog(ctx, &tokens, &name, &what, &mut actions);
+            projectmenu::guard_dialog(&ctx, &tokens, &name, &what, &mut actions);
         }
         self.perform(actions);
     }

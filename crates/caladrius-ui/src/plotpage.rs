@@ -339,7 +339,17 @@ fn panel(ui: &mut Ui, tokens: &Tokens, p: &PlotPanel, id: &str, height: f32) {
     let labels = (p.x.title(), p.y.title(), p.x.log, p.y.log);
     let plot = axes
         .plot(id, height, p.x.title(), p.y.title())
-        .label_formatter(move |name, v| hover(name, v.x, v.y, &labels));
+        .label_formatter(move |pos| {
+            let (name, v) = match pos {
+                egui_plot::HoverPosition::NearDataPoint {
+                    plot_name,
+                    position,
+                    ..
+                } => (*plot_name, position),
+                egui_plot::HoverPosition::Elsewhere { position } => ("", position),
+            };
+            Some(hover(name, v.x, v.y, &labels))
+        });
     plot.show(ui, |plot_ui| {
         axes.paint_grid(plot_ui, tokens);
         match p.guide {
@@ -659,10 +669,9 @@ pub fn central(
                 .add_enabled(can_export, egui::Button::new("Export SVG…"))
                 .on_hover_text("Save the drawing as an SVG file (light colours, for documents)")
                 .clicked()
+                && let Some(id) = page.analysis
             {
-                if let Some(id) = page.analysis {
-                    actions.push(Action::ExportPlot(id));
-                }
+                actions.push(Action::ExportPlot(id));
             }
         });
     });

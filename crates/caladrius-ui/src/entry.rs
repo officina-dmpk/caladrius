@@ -865,7 +865,7 @@ fn long_table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Ac
                         let (response, _) = unitpick::field(
                             ui,
                             tokens,
-                            Id::new(("entry-unit", f.role())),
+                            Id::unique(("entry-unit", f.role())),
                             unit,
                             f.role(),
                             accepted,
@@ -888,7 +888,7 @@ fn long_table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Ac
                 for f in &fields {
                     let response = ui.add_sized(
                         cell,
-                        egui::TextEdit::singleline(row.get_mut(*f)).id(Id::new((
+                        egui::TextEdit::singleline(row.get_mut(*f)).id(Id::unique((
                             "entry-cell",
                             i,
                             f.role(),

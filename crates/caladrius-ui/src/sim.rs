@@ -457,12 +457,7 @@ pub fn central(
                 let selected = page.dosing == dosing;
                 let response = ui.selectable_label(selected, dosing.label());
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::SelectableLabel,
-                        true,
-                        selected,
-                        dosing.label(),
-                    )
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, dosing.label())
                 });
                 if response.clicked() && !selected {
                     page.set_dosing(dosing);
