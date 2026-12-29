@@ -154,13 +154,13 @@ impl Desktop {
     /// Takes what the interface reports about files: a dropped project that was opened (after
     /// the question, if there was one) becomes the project's file; a new project has none.
     fn sync(&mut self) {
-        if let Some(token) = self.ui.take_opened_token() {
-            if let Some((queued, path)) = self.queued.take() {
-                if queued == token {
-                    self.project_path = Some(path);
-                } else {
-                    self.queued = Some((queued, path));
-                }
+        if let Some(token) = self.ui.take_opened_token()
+            && let Some((queued, path)) = self.queued.take()
+        {
+            if queued == token {
+                self.project_path = Some(path);
+            } else {
+                self.queued = Some((queued, path));
             }
         }
         if self.ui.file_name().is_none() {
@@ -293,20 +293,19 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         // Files dropped on the window arrive as paths on a desktop.
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
-            if let Some(path) = file.path {
-                self.open(&path);
-            }
+            self.open(file.path());
         }
         // Closing the window with unsaved changes asks first.
         if ctx.input(|i| i.viewport().close_requested()) && !self.ui.close_requested() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        self.ui.ui(ctx);
-        self.serve(ctx);
+        self.ui.ui(ui);
+        self.serve(&ctx);
         self.sync();
         let title = self.ui.window_title();
         if title != self.title {

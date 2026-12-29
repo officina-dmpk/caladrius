@@ -82,10 +82,10 @@ impl UiApp {
 
     /// Leaves the verification page for what was on screen before it.
     pub(crate) fn close_verification(&mut self) {
-        if let Some(done) = self.verification.take() {
-            if self.state.selection == Selection::Verification {
-                self.select(done.back);
-            }
+        if let Some(done) = self.verification.take()
+            && self.state.selection == Selection::Verification
+        {
+            self.select(done.back);
         }
     }
 }

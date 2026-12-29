@@ -30,7 +30,7 @@ fn units(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Accepte
             let (response, _) = unitpick::field(
                 ui,
                 tokens,
-                Id::new(("entry-unit", role)),
+                Id::unique(("entry-unit", role)),
                 unit,
                 role,
                 accepted,
@@ -66,7 +66,7 @@ pub fn table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Acc
                             cell,
                             egui::TextEdit::singleline(name)
                                 .font(egui::TextStyle::Button)
-                                .id(Id::new(("entry-grid-subject", j))),
+                                .id(Id::unique(("entry-grid-subject", j))),
                         )
                         .on_hover_text("The subject's name; click to change it.");
                     }
@@ -78,7 +78,7 @@ pub fn table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Acc
                             cell,
                             egui::TextEdit::singleline(dose)
                                 .hint_text("dose")
-                                .id(Id::new(("entry-grid-dose", j))),
+                                .id(Id::unique(("entry-grid-dose", j))),
                         );
                     }
                     ui.end_row();
@@ -88,14 +88,14 @@ pub fn table(ui: &mut Ui, tokens: &Tokens, entry: &mut DataEntry, accepted: &Acc
                                 .small()
                                 .color(c.text_muted.color()),
                         );
-                        let id = Id::new(("entry-grid-cell", i, TIME_COLUMN));
+                        let id = Id::unique(("entry-grid-cell", i, TIME_COLUMN));
                         let response =
                             ui.add_sized(cell, egui::TextEdit::singleline(&mut row.time).id(id));
                         if response.has_focus() {
                             focus = Some((i, TIME_COLUMN));
                         }
                         for (j, value) in row.values.iter_mut().enumerate() {
-                            let id = Id::new(("entry-grid-cell", i, j + 1));
+                            let id = Id::unique(("entry-grid-cell", i, j + 1));
                             let response =
                                 ui.add_sized(cell, egui::TextEdit::singleline(value).id(id));
                             if response.has_focus() {

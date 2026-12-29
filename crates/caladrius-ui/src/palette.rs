@@ -441,7 +441,7 @@ pub fn draw(
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
-    let modal = egui::Modal::new(egui::Id::new("command-palette")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("command-palette")).show(ctx, |ui| {
         ui.set_width(tokens.size.palette_width);
         // The keys are taken before the text box sees them.
         let (down, up, enter) = ui.input_mut(|i| {
@@ -496,10 +496,8 @@ pub fn draw(
                     }
                 }
             });
-        if enter {
-            if let Some(entry) = results.get(state.selected) {
-                actions.push(Action::PaletteRun(entry.key.clone()));
-            }
+        if enter && let Some(entry) = results.get(state.selected) {
+            actions.push(Action::PaletteRun(entry.key.clone()));
         }
     });
     if modal.should_close() {

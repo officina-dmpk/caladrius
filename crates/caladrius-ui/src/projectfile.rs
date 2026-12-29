@@ -68,10 +68,10 @@ impl UiApp {
         // The project can only change through a command, which moves the engine's revision, so the
         // comparison is made again only when that number or the saved project has changed.
         let key = (self.engine.revision(), self.file.saved_generation);
-        if let Some((revision, generation, dirty)) = self.file.dirty_cache.get() {
-            if (revision, generation) == key {
-                return dirty;
-            }
+        if let Some((revision, generation, dirty)) = self.file.dirty_cache.get()
+            && (revision, generation) == key
+        {
+            return dirty;
         }
         let dirty = self.engine.project() != &self.file.saved;
         self.file.dirty_cache.set(Some((key.0, key.1, dirty)));

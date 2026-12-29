@@ -200,7 +200,7 @@ pub fn grid_with(
                     );
                     for (col, name) in table.columns.iter().enumerate() {
                         let shown = row.get(col).map(cell_text).unwrap_or_default();
-                        let id = Id::new(("cell", info.id, row_index, col));
+                        let id = Id::unique(("cell", info.id, row_index, col));
                         let bad = rejected.filter(|r| r.row == row_index && &r.column == name);
                         if let Some(text) = cell(ui, tokens, id, &shown, bad) {
                             actions.push(Action::SetCell {
@@ -305,7 +305,7 @@ pub fn screen(
                         unit: None,
                     });
                 }
-                let id = Id::new(("unit", info.id, &col.name));
+                let id = Id::unique(("unit", info.id, &col.name));
                 let mut text: String = ui
                     .data(|d| d.get_temp::<String>(id))
                     .unwrap_or_else(|| col.unit.clone().unwrap_or_default());

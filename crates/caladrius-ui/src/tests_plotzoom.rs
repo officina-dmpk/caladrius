@@ -163,6 +163,8 @@ fn a_pinch_and_a_box_zoom_narrow_the_view_and_a_double_click_restores_it() {
     h.input_mut().events.push(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, -80.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
         modifiers: Modifiers::NONE,
     });
     h.run_steps(3);

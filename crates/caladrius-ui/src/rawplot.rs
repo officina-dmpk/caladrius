@@ -213,7 +213,7 @@ pub fn hover_text(name: &str, x: f64, y: f64, log: bool, units: &(String, String
 
 /// The subjects hidden from the plot by a click on the legend (view state only).
 fn hidden_id(info: &WorksheetInfo) -> Id {
-    Id::new(("raw-plot-hidden", info.id))
+    Id::unique(("raw-plot-hidden", info.id))
 }
 
 /// The raw-data card of the worksheet screen: the quick look; "Keep as a plot" makes it a plot
@@ -505,7 +505,17 @@ fn one_plot(
     let id = format!("raw-{}-{}", if log { "log" } else { "lin" }, info.id);
     let plot = axes
         .plot(&id, height, labels.0, labels.1)
-        .label_formatter(move |name, v| hover_text(name, v.x, v.y, log, &units));
+        .label_formatter(move |pos| {
+            let (name, v) = match pos {
+                egui_plot::HoverPosition::NearDataPoint {
+                    plot_name,
+                    position,
+                    ..
+                } => (*plot_name, position),
+                egui_plot::HoverPosition::Elsewhere { position } => ("", position),
+            };
+            Some(hover_text(name, v.x, v.y, log, &units))
+        });
     plot.show(ui, |plot_ui| {
         axes.paint_grid(plot_ui, tokens);
         for (i, s) in shown {
@@ -768,7 +778,7 @@ mod tests {
         // The legend comes before the grid, whose cells also read P and Q.
         h.get_all_by_label("Q").next().unwrap().click();
         h.run_steps(2);
-        let id = Id::new(("raw-plot-hidden", 1_u64));
+        let id = Id::unique(("raw-plot-hidden", 1_u64));
         let hidden: Option<BTreeSet<String>> = h.ctx.data(|d| d.get_temp(id));
         assert_eq!(hidden, Some(BTreeSet::from(["Q".to_owned()])));
         h.get_by_label("Show all").click();

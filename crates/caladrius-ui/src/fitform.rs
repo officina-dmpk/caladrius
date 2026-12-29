@@ -529,8 +529,6 @@ fn preset_choice(ui: &mut Ui, tokens: &Tokens, page: &mut FitPage, changed: &mut
 /// One name of a choice; the selection is also told to assistive technology.
 fn choice(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
     let response = ui.selectable_label(selected, label);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     response
 }

@@ -11,14 +11,14 @@ use crate::unitpick::Accepted;
 impl UiApp {
     /// The units the engine recognises, asked once.
     pub(crate) fn fetch_units(&mut self) {
-        if self.units == Accepted::default() {
-            if let Ok(answer) = self.call("units.check", Value::Null) {
-                self.units = answer
-                    .get("accepted")
-                    .cloned()
-                    .and_then(|a| serde_json::from_value(a).ok())
-                    .unwrap_or_default();
-            }
+        if self.units == Accepted::default()
+            && let Ok(answer) = self.call("units.check", Value::Null)
+        {
+            self.units = answer
+                .get("accepted")
+                .cloned()
+                .and_then(|a| serde_json::from_value(a).ok())
+                .unwrap_or_default();
         }
     }
 

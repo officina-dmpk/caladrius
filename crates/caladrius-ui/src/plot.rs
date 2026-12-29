@@ -301,9 +301,13 @@ impl Axes {
                 fmt::number(mark.value)
             }
         })
-        .label_formatter(move |_, v| {
+        .label_formatter(move |pos| {
+            let v = match pos {
+                egui_plot::HoverPosition::NearDataPoint { position, .. }
+                | egui_plot::HoverPosition::Elsewhere { position } => position,
+            };
             let y = if log { 10f64.powf(v.y) } else { v.y };
-            format!("x = {}\ny = {}", fmt::number(v.x), fmt::number(y))
+            Some(format!("x = {}\ny = {}", fmt::number(v.x), fmt::number(y)))
         })
     }
 
@@ -312,7 +316,7 @@ impl Axes {
     /// visible now.
     pub(crate) fn paint_grid(&self, plot_ui: &mut egui_plot::PlotUi<'_>, tokens: &Tokens) {
         let response = plot_ui.response().clone();
-        let opened = egui::Id::new(("plot-opened", response.id));
+        let opened = egui::Id::unique(("plot-opened", response.id));
         let seen = plot_ui
             .ctx()
             .data(|d| d.get_temp::<bool>(opened))
@@ -529,14 +533,13 @@ pub(crate) fn profile_view(
             &screen,
             (f64::from(pos.x), f64::from(pos.y)),
             f64::from(tokens.size.hit_radius),
-        ) {
-            if let Some((set, index, point)) = candidates.get(i) {
-                clicked = Some(Clicked {
-                    set: *set,
-                    index: *index,
-                    point: *point,
-                });
-            }
+        ) && let Some((set, index, point)) = candidates.get(i)
+        {
+            clicked = Some(Clicked {
+                set: *set,
+                index: *index,
+                point: *point,
+            });
         }
     });
     (clicked, shown.transform)

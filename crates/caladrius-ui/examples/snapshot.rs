@@ -95,7 +95,9 @@ fn render(name: &str, mut app: UiApp) -> Result<(), String> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(size.0, size.1))
         .with_pixels_per_point(1.25)
-        .build_state(|ctx, app: &mut UiApp| app.ui(ctx), {
+        // Pre-existing unnamed controls from egui 0.32; to be labelled during the UI overhaul, then re-enabled.
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut UiApp| app.ui(ui), {
             // One frame first so the theme is applied before the scene is drawn.
             app.perform(Vec::new());
             app

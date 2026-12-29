@@ -40,13 +40,12 @@ pub fn threshold(
         if ui.checkbox(&mut on, label).changed() {
             changed = Some(on.then_some(current.unwrap_or(when_on)));
         }
-        if let Some(mut value) = current {
-            if ui
+        if let Some(mut value) = current
+            && ui
                 .add(egui::DragValue::new(&mut value).range(range).speed(speed))
                 .changed()
-            {
-                changed = Some(Some(value));
-            }
+        {
+            changed = Some(Some(value));
         }
     });
     changed
@@ -123,10 +122,10 @@ pub fn stale_banner(
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(sentence).strong().color(c.stale.color()));
-                if let Some(id) = analysis {
-                    if ui.add(tokens.primary_button("Run again")).clicked() {
-                        actions.push(crate::app::Action::RunAgain(id));
-                    }
+                if let Some(id) = analysis
+                    && ui.add(tokens.primary_button("Run again")).clicked()
+                {
+                    actions.push(crate::app::Action::RunAgain(id));
                 }
             });
         });

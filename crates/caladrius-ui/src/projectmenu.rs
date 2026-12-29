@@ -79,7 +79,7 @@ pub fn guard_dialog(
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
-    let modal = egui::Modal::new(egui::Id::new("unsaved-changes")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
         ui.set_max_width(tokens.size.dialog_width);
         ui.label(
             RichText::new("Save the changes?")
