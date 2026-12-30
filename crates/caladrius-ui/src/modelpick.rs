@@ -25,50 +25,64 @@ pub struct Choice {
     pub set: ParameterSet,
 }
 
-/// The route, the number of compartments and the lag choice (and for two compartments the
-/// parameter set), then the diagram, the equation and the parameters of the model they pick.
+/// Compact inspector controls for picking route, compartments, lag time, and parameter set.
 /// Returns true when the choice changed.
-pub fn picker(ui: &mut Ui, tokens: &Tokens, choice: &mut Choice, what: &str) -> bool {
+pub fn controls(ui: &mut Ui, tokens: &Tokens, choice: &mut Choice, what: &str) -> bool {
     let c = &tokens.colors;
     let before = *choice;
-    ui.horizontal(|ui| {
-        ui.label("Route");
-        egui::ComboBox::from_id_salt("model-route")
-            .selected_text(choice.input.label())
-            .show_ui(ui, |ui| {
-                for option in Input::ALL {
-                    ui.selectable_value(&mut choice.input, option, option.label());
-                }
-            });
-        egui::ComboBox::from_id_salt("model-compartments")
-            .selected_text(choice.compartments.label())
-            .show_ui(ui, |ui| {
-                for option in Compartments::ALL {
-                    ui.selectable_value(&mut choice.compartments, option, option.label());
-                }
-            });
-        if choice.input.has_lag_choice() {
-            ui.checkbox(&mut choice.lag, "with a lag time");
-        }
-    });
+    ui.label(
+        RichText::new("Route")
+            .size(tokens.font.small)
+            .color(c.text_muted.color()),
+    );
+    egui::ComboBox::from_id_salt("model-route")
+        .width(ui.available_width() - tokens.spacing.small)
+        .selected_text(choice.input.label())
+        .show_ui(ui, |ui| {
+            for option in Input::ALL {
+                ui.selectable_value(&mut choice.input, option, option.label());
+            }
+        });
+    ui.add_space(tokens.spacing.small);
+    ui.label(
+        RichText::new("Compartments")
+            .size(tokens.font.small)
+            .color(c.text_muted.color()),
+    );
+    egui::ComboBox::from_id_salt("model-compartments")
+        .width(ui.available_width() - tokens.spacing.small)
+        .selected_text(choice.compartments.label())
+        .show_ui(ui, |ui| {
+            for option in Compartments::ALL {
+                ui.selectable_value(&mut choice.compartments, option, option.label());
+            }
+        });
+    if choice.input.has_lag_choice() {
+        ui.checkbox(&mut choice.lag, "with a lag time");
+    }
     let several = choice.compartments != Compartments::One;
     if several {
-        ui.horizontal(|ui| {
-            ui.label("Parameters as");
-            egui::ComboBox::from_id_salt("model-parameter-set")
-                .selected_text(choice.set.label_in(choice.compartments))
-                .show_ui(ui, |ui| {
-                    for option in ParameterSet::ALL {
-                        ui.selectable_value(
-                            &mut choice.set,
-                            option,
-                            option.label_in(choice.compartments),
-                        );
-                    }
-                });
-        });
+        ui.add_space(tokens.spacing.small);
+        ui.label(
+            RichText::new("Parameters as")
+                .size(tokens.font.small)
+                .color(c.text_muted.color()),
+        );
+        egui::ComboBox::from_id_salt("model-parameter-set")
+            .width(ui.available_width() - tokens.spacing.small)
+            .selected_text(choice.set.label_in(choice.compartments))
+            .show_ui(ui, |ui| {
+                for option in ParameterSet::ALL {
+                    ui.selectable_value(
+                        &mut choice.set,
+                        option,
+                        option.label_in(choice.compartments),
+                    );
+                }
+            });
     }
     let model = modelinfo::pick(choice.compartments, choice.input, choice.lag);
+    ui.add_space(tokens.spacing.small);
     ui.label(
         RichText::new(format!(
             "Compartments: {}.  Model {}.  {what}: {}.",
@@ -81,9 +95,20 @@ pub fn picker(ui: &mut Ui, tokens: &Tokens, choice: &mut Choice, what: &str) -> 
                 .collect::<Vec<_>>()
                 .join(", ")
         ))
+        .size(tokens.font.small)
         .color(c.text_muted.color()),
     );
-    tokens.card_frame().show(ui, |ui| {
+    *choice != before
+}
+
+/// The compartment diagram, closed-form equation, parameter relations, and note inside a flat
+/// hairline inset box.
+pub fn diagram_and_equation(ui: &mut Ui, tokens: &Tokens, choice: &Choice) {
+    let c = &tokens.colors;
+    let several = choice.compartments != Compartments::One;
+    let model = modelinfo::pick(choice.compartments, choice.input, choice.lag);
+    tokens.inset_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         modelinfo::diagram(ui, tokens, model);
         let equation = |ui: &mut Ui, line: &str| {
             ui.label(
@@ -107,7 +132,16 @@ pub fn picker(ui: &mut Ui, tokens: &Tokens, choice: &mut Choice, what: &str) -> 
                 .color(c.text_muted.color()),
         );
     });
-    *choice != before
+}
+
+/// The route, the number of compartments and the lag choice (and for two or three compartments the
+/// parameter set), then the diagram, the equation and the parameters of the model they pick.
+/// Returns true when the choice changed.
+#[allow(dead_code)]
+pub fn picker(ui: &mut Ui, tokens: &Tokens, choice: &mut Choice, what: &str) -> bool {
+    let changed = controls(ui, tokens, choice, what);
+    diagram_and_equation(ui, tokens, choice);
+    changed
 }
 
 /// The unit shown after a parameter, from the units of the worksheet when there is one.
@@ -166,7 +200,7 @@ pub fn parameter_rows(
     let mut changed = false;
     egui::Grid::new(("parameters", rows.id))
         .num_columns(3)
-        .spacing([tokens.spacing.large, tokens.spacing.small])
+        .spacing([tokens.spacing.medium, tokens.spacing.small])
         .show(ui, |ui| {
             for name in &rows.names {
                 let label = modelinfo::parameter_label(name, rows.extravascular);

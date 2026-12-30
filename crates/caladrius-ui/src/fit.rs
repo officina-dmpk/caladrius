@@ -82,6 +82,28 @@ pub struct Preview {
     pub error: Option<String>,
 }
 
+/// The active tab in the fit results pane (left).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitTab {
+    #[default]
+    Summary,
+    Model,
+    Matrices,
+    Trace,
+    Predicted,
+    Data,
+}
+
+/// The active view in the fit plot pane (right).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitPlotTab {
+    #[default]
+    Curve,
+    Diagnostics,
+}
+
 /// The state of the fit page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FitPage {
@@ -114,6 +136,12 @@ pub struct FitPage {
     pub pending: BTreeSet<String>,
     /// The options the person set, as the engine takes them (empty: the engine's defaults).
     pub options: Value,
+    /// Active tab in the left results pane.
+    #[serde(default)]
+    pub tab: FitTab,
+    /// Active view in the right plot pane.
+    #[serde(default)]
+    pub plot_tab: FitPlotTab,
     #[serde(skip)]
     pub view: Option<FitView>,
     #[serde(skip)]
@@ -142,6 +170,8 @@ impl FitPage {
             initial: BTreeMap::new(),
             pending: BTreeSet::new(),
             options: Value::Null,
+            tab: FitTab::default(),
+            plot_tab: FitPlotTab::default(),
             view: None,
             error: None,
             start_error: None,
@@ -195,6 +225,8 @@ impl FitPage {
             initial,
             pending: BTreeSet::new(),
             options,
+            tab: FitTab::default(),
+            plot_tab: FitPlotTab::default(),
             view: Some(v),
             error: None,
             start_error: None,

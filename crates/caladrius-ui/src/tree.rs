@@ -24,231 +24,261 @@ pub fn panel(
     let c = &tokens.colors;
 
     // Header
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Project")
-                .strong()
-                .size(tokens.font.heading)
-                .color(c.text.color()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let counts = format!(
-                "{} · {}",
-                overview.worksheets.len(),
-                overview.analyses.len()
-            );
+    let header = egui::Panel::top("tree-header")
+        .frame(tokens.panel_frame(c.panel_alt))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Project")
+                        .strong()
+                        .size(tokens.font.heading)
+                        .color(c.text.color()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let counts = format!(
+                        "{} · {}",
+                        overview.worksheets.len(),
+                        overview.analyses.len()
+                    );
+                    ui.label(
+                        RichText::new(counts)
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
+                });
+            });
+
+            let marker = if dirty { " *" } else { "" };
+            let title = match file_name {
+                Some(file) => format!("{}{marker}  ({file})", overview.name),
+                None => format!("{}{marker}", overview.name),
+            };
             ui.label(
-                RichText::new(counts)
+                RichText::new(title)
                     .size(tokens.font.small)
                     .color(c.text_muted.color()),
             );
-        });
-    });
 
-    let marker = if dirty { " *" } else { "" };
-    let title = match file_name {
-        Some(file) => format!("{}{marker}  ({file})", overview.name),
-        None => format!("{}{marker}", overview.name),
-    };
-    ui.label(
-        RichText::new(title)
-            .size(tokens.font.small)
-            .color(c.text_muted.color()),
+            let stale = overview
+                .analyses
+                .iter()
+                .filter(|a| a.status.is_stale())
+                .count();
+            if stale > 0 {
+                ui.label(
+                    RichText::new(format!("{stale} analysis result(s) out of date"))
+                        .size(tokens.font.small)
+                        .color(c.stale.color()),
+                );
+            }
+        });
+    let hr = header.response.rect;
+    ui.painter().hline(
+        hr.x_range(),
+        hr.bottom(),
+        Stroke::new(tokens.stroke.thin, c.border.color()),
     );
 
-    let stale = overview
-        .analyses
-        .iter()
-        .filter(|a| a.status.is_stale())
-        .count();
-    if stale > 0 {
-        ui.label(
-            RichText::new(format!("{stale} analysis result(s) out of date"))
-                .size(tokens.font.small)
-                .color(c.stale.color()),
-        );
-    }
-    ui.add_space(tokens.spacing.small);
-    ui.separator();
-
-    // Reserve height for footer
-    let footer_height = 54.0;
-    let scroll_height = (ui.available_height() - footer_height).max(80.0);
-
-    egui::ScrollArea::vertical()
-        .id_salt("project-tree-scroll")
-        .max_height(scroll_height)
-        .auto_shrink([false, false])
+    // Footer pinned cleanly to the bottom of the sidebar
+    let footer = egui::Panel::bottom("tree-footer")
+        .frame(tokens.panel_frame(c.panel_alt))
         .show(ui, |ui| {
-            ui.add_space(tokens.spacing.small);
-            if overview.worksheets.is_empty() && overview.analyses.is_empty() {
+            if ui
+                .button(RichText::new("+ Type or paste data").color(c.accent.color()))
+                .clicked()
+            {
+                actions.push(Action::OpenEntry);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens.spacing.small;
+                draw_dot(ui, tokens, true, c.ok.color());
                 ui.label(
-                    RichText::new("No data yet")
+                    RichText::new("Fresh")
                         .size(tokens.font.small)
                         .color(c.text_muted.color()),
                 );
                 ui.add_space(tokens.spacing.small);
-            }
+                draw_dot(ui, tokens, true, c.stale.color());
+                ui.label(
+                    RichText::new("Out of date")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
+            });
+        });
+    let fr = footer.response.rect;
+    ui.painter().hline(
+        fr.x_range(),
+        fr.top(),
+        Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
 
-            let mut placed: Vec<u64> = Vec::new();
-            for w in &overview.worksheets {
-                ui.push_id(("ws", w.id), |ui| {
-                    let selected = *selection == Selection::Worksheet(w.id);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let plus_btn = egui::Button::new(
-                                RichText::new("+").strong().color(c.accent.color()),
-                            )
-                            .small();
-                            egui::containers::menu::MenuButton::from_button(plus_btn).ui(
-                                ui,
-                                |ui| {
-                                    if ui.button("Non-compartmental analysis (NCA)").clicked() {
-                                        actions.push(Action::NewAnalysisFor(w.id));
-                                    }
-                                    if ui.button("Model fit").clicked() {
-                                        actions.push(Action::NewFitFor {
-                                            worksheet: w.id,
-                                            subject: None,
-                                            route: None,
-                                            infusion_duration: None,
-                                            dose: None,
-                                        });
-                                    }
-                                    if ui.button("XY plot of the data").clicked() {
-                                        actions.push(Action::NewPlotFor(w.id));
-                                    }
-                                    if ui.button("Population fit (all subjects)").clicked() {
-                                        actions.push(Action::NewPopFitFor(w.id));
-                                    }
-                                },
-                            );
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    kind_badge(ui, tokens, "worksheet", selected);
-                                    let resp = ui.add(
-                                        egui::Button::selectable(
-                                            selected,
-                                            RichText::new(&w.name).strong().color(c.text.color()),
-                                        )
-                                        .truncate(),
-                                    );
-                                    if resp.clicked() {
-                                        actions.push(Action::Select(Selection::Worksheet(w.id)));
-                                    }
-                                },
-                            );
-                        });
-                    });
-
-                    let n_subj = w.subjects.len();
-                    let meta = if n_subj > 0 {
-                        format!(
-                            "{} row{} · {} subject{}",
-                            w.rows,
-                            if w.rows == 1 { "" } else { "s" },
-                            n_subj,
-                            if n_subj == 1 { "" } else { "s" },
-                        )
-                    } else {
-                        format!("{} × {}", w.rows, w.columns)
-                    };
-                    ui.horizontal(|ui| {
-                        ui.add_space(tokens.size.badge_min_width + tokens.spacing.small);
+    egui::CentralPanel::default()
+        .frame(tokens.panel_frame(c.panel_alt))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("project-tree-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if overview.worksheets.is_empty() && overview.analyses.is_empty() {
                         ui.label(
-                            RichText::new(meta)
+                            RichText::new("No data yet")
                                 .size(tokens.font.small)
                                 .color(c.text_muted.color()),
                         );
-                    });
+                        ui.add_space(tokens.spacing.small);
+                    }
 
-                    // Direct children belonging to this worksheet
-                    let children: Vec<&AnalysisEntry> = overview
-                        .analyses
-                        .iter()
-                        .filter(|a| a.worksheet == Some(w.id) && a.source_analysis.is_none())
-                        .collect();
-                    if !children.is_empty() {
-                        draw_branch(ui, tokens, |ui| {
-                            for child in children {
-                                placed.push(child.id);
-                                draw_analysis_row(ui, tokens, child, selection, actions);
-                                let nested: Vec<&AnalysisEntry> = overview
-                                    .analyses
-                                    .iter()
-                                    .filter(|a| a.source_analysis == Some(child.id))
-                                    .collect();
-                                if !nested.is_empty() {
-                                    draw_branch(ui, tokens, |ui| {
-                                        for leaf in nested {
-                                            placed.push(leaf.id);
-                                            draw_analysis_row(ui, tokens, leaf, selection, actions);
+                    let mut placed: Vec<u64> = Vec::new();
+                    for w in &overview.worksheets {
+                        ui.push_id(("ws", w.id), |ui| {
+                            let selected = *selection == Selection::Worksheet(w.id);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let plus_btn = egui::Button::new(
+                                            RichText::new("+").strong().color(c.accent.color()),
+                                        )
+                                        .small();
+                                        egui::containers::menu::MenuButton::from_button(plus_btn)
+                                            .ui(ui, |ui| {
+                                                if ui
+                                                    .button("Non-compartmental analysis (NCA)")
+                                                    .clicked()
+                                                {
+                                                    actions.push(Action::NewAnalysisFor(w.id));
+                                                }
+                                                if ui.button("Model fit").clicked() {
+                                                    actions.push(Action::NewFitFor {
+                                                        worksheet: w.id,
+                                                        subject: None,
+                                                        route: None,
+                                                        infusion_duration: None,
+                                                        dose: None,
+                                                    });
+                                                }
+                                                if ui.button("XY plot of the data").clicked() {
+                                                    actions.push(Action::NewPlotFor(w.id));
+                                                }
+                                                if ui
+                                                    .button("Population fit (all subjects)")
+                                                    .clicked()
+                                                {
+                                                    actions.push(Action::NewPopFitFor(w.id));
+                                                }
+                                            });
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                kind_badge(ui, tokens, "worksheet", selected);
+                                                let resp = ui.add(
+                                                    egui::Button::selectable(
+                                                        selected,
+                                                        RichText::new(&w.name)
+                                                            .strong()
+                                                            .color(c.text.color()),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                if resp.clicked() {
+                                                    actions.push(Action::Select(
+                                                        Selection::Worksheet(w.id),
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+
+                            let n_subj = w.subjects.len();
+                            let meta = if n_subj > 0 {
+                                format!(
+                                    "{} row{} · {} subject{}",
+                                    w.rows,
+                                    if w.rows == 1 { "" } else { "s" },
+                                    n_subj,
+                                    if n_subj == 1 { "" } else { "s" },
+                                )
+                            } else {
+                                format!("{} × {}", w.rows, w.columns)
+                            };
+                            ui.horizontal(|ui| {
+                                ui.add_space(tokens.size.badge_min_width + tokens.spacing.small);
+                                ui.label(
+                                    RichText::new(meta)
+                                        .size(tokens.font.small)
+                                        .color(c.text_muted.color()),
+                                );
+                            });
+
+                            // Direct children belonging to this worksheet
+                            let children: Vec<&AnalysisEntry> = overview
+                                .analyses
+                                .iter()
+                                .filter(|a| {
+                                    a.worksheet == Some(w.id) && a.source_analysis.is_none()
+                                })
+                                .collect();
+                            if !children.is_empty() {
+                                draw_branch(ui, tokens, |ui| {
+                                    for child in children {
+                                        placed.push(child.id);
+                                        draw_analysis_row(ui, tokens, child, selection, actions);
+                                        let nested: Vec<&AnalysisEntry> = overview
+                                            .analyses
+                                            .iter()
+                                            .filter(|a| a.source_analysis == Some(child.id))
+                                            .collect();
+                                        if !nested.is_empty() {
+                                            draw_branch(ui, tokens, |ui| {
+                                                for leaf in nested {
+                                                    placed.push(leaf.id);
+                                                    draw_analysis_row(
+                                                        ui, tokens, leaf, selection, actions,
+                                                    );
+                                                }
+                                            });
                                         }
-                                    });
-                                }
+                                    }
+                                });
                             }
+                            ui.add_space(tokens.spacing.small);
                         });
                     }
-                    ui.add_space(tokens.spacing.small);
+
+                    // Standalone analyses (simulations, or derived objects whose source worksheet is gone)
+                    let rest: Vec<&AnalysisEntry> = overview
+                        .analyses
+                        .iter()
+                        .filter(|a| !placed.contains(&a.id))
+                        .collect();
+                    if !rest.is_empty() {
+                        if !overview.worksheets.is_empty() {
+                            ui.separator();
+                            ui.add_space(tokens.spacing.small);
+                        }
+                        let has_sim = rest.iter().any(|a| a.kind == "simulation");
+                        let heading = if has_sim && rest.iter().all(|a| a.kind == "simulation") {
+                            "SIMULATIONS"
+                        } else {
+                            "ANALYSES"
+                        };
+                        ui.label(
+                            RichText::new(heading)
+                                .size(tokens.font.small)
+                                .strong()
+                                .color(c.text_muted.color()),
+                        );
+                        ui.add_space(tokens.spacing.small);
+                        for a in rest {
+                            draw_analysis_row(ui, tokens, a, selection, actions);
+                        }
+                    }
                 });
-            }
-
-            // Standalone analyses (simulations, or derived objects whose source worksheet is gone)
-            let rest: Vec<&AnalysisEntry> = overview
-                .analyses
-                .iter()
-                .filter(|a| !placed.contains(&a.id))
-                .collect();
-            if !rest.is_empty() {
-                if !overview.worksheets.is_empty() {
-                    ui.separator();
-                    ui.add_space(tokens.spacing.small);
-                }
-                let has_sim = rest.iter().any(|a| a.kind == "simulation");
-                let heading = if has_sim && rest.iter().all(|a| a.kind == "simulation") {
-                    "SIMULATIONS"
-                } else {
-                    "ANALYSES"
-                };
-                ui.label(
-                    RichText::new(heading)
-                        .size(tokens.font.small)
-                        .strong()
-                        .color(c.text_muted.color()),
-                );
-                ui.add_space(tokens.spacing.small);
-                for a in rest {
-                    draw_analysis_row(ui, tokens, a, selection, actions);
-                }
-            }
         });
-
-    // Footer
-    ui.separator();
-    if ui
-        .button(RichText::new("+ Type or paste data").color(c.accent.color()))
-        .clicked()
-    {
-        actions.push(Action::OpenEntry);
-    }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-        draw_dot(ui, tokens, true, c.ok.color());
-        ui.label(
-            RichText::new("Fresh")
-                .size(tokens.font.small)
-                .color(c.text_muted.color()),
-        );
-        ui.add_space(tokens.spacing.small);
-        draw_dot(ui, tokens, true, c.stale.color());
-        ui.label(
-            RichText::new("Out of date")
-                .size(tokens.font.small)
-                .color(c.text_muted.color()),
-        );
-    });
 }
 
 /// Indents a block of child rows and paints a crisp `1px` vertical guide line along the left edge.

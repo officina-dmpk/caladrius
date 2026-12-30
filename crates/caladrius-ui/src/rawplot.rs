@@ -227,21 +227,19 @@ pub fn card(
 ) {
     let c = &tokens.colors;
     let data = raw_data(info, table);
-    tokens.card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Raw data").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("Keep as a plot")
-                    .on_hover_text(
-                        "Make this a plot of the project: choose the subjects, the scale and the layout, and export it as SVG",
-                    )
-                    .clicked()
-                {
-                    actions.push(crate::Action::NewPlot);
-                }
-            });
-        });
+    crate::widgets::pane_header(ui, tokens, "Raw data", |ui| {
+        if ui
+            .small_button("Keep as a plot")
+            .on_hover_text(
+                "Make this a plot of the project: choose the subjects, the scale and the layout, and export it as SVG",
+            )
+            .clicked()
+        {
+            actions.push(crate::Action::NewPlot);
+        }
+    });
+    let body = tokens.plot_body_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.label(
             RichText::new(
                 "The concentrations as entered, before any analysis: look at the shape of the curves first. Nothing is computed here.",
@@ -329,6 +327,12 @@ pub fn card(
             ui.label(RichText::new(note).small().color(c.text_muted.color()));
         }
     });
+    let r = body.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
 }
 
 /// The legend: one entry per subject (a click hides or shows it), and the BLQ marker.

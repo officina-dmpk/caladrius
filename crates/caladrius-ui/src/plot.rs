@@ -597,3 +597,56 @@ pub fn scatter(
         );
     });
 }
+
+/// A scatter plot with a shared range on both axes and a dashed `y = x` identity line
+/// (for observed against predicted diagnostics).
+pub fn identity_scatter(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    id: &str,
+    labels: (&str, &str),
+    points: &[[f64; 2]],
+    height: f32,
+) {
+    let finite: Vec<[f64; 2]> = points
+        .iter()
+        .copied()
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .collect();
+    if finite.is_empty() {
+        ui.label(RichText::new("Nothing to plot.").color(tokens.colors.text_muted.color()));
+        return;
+    }
+    let lo = finite
+        .iter()
+        .flat_map(|p| [p[0], p[1]])
+        .fold(f64::INFINITY, f64::min)
+        .min(0.0);
+    let hi = finite
+        .iter()
+        .flat_map(|p| [p[0], p[1]])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let span = if hi > lo { hi - lo } else { 1.0 };
+    let range = (lo - span * 0.04, hi + span * 0.06);
+    let axes = Axes::new(range, range, false);
+    let plot = axes.plot(id, height, labels.0.to_owned(), labels.1.to_owned());
+    plot.show(ui, |plot_ui| {
+        axes.paint_grid(plot_ui, tokens);
+        plot_ui.line(
+            Line::new(
+                "",
+                PlotPoints::from(vec![[range.0, range.0], [range.1, range.1]]),
+            )
+            .color(Tone::Other.color(tokens))
+            .width(tokens.stroke.medium)
+            .style(egui_plot::LineStyle::dashed_loose()),
+        );
+        plot_ui.points(
+            Points::new("", PlotPoints::from(finite.clone()))
+                .shape(MarkerShape::Circle)
+                .radius(dot_size(tokens, Dot::Medium))
+                .color(Tone::Observed.color(tokens))
+                .filled(true),
+        );
+    });
+}
