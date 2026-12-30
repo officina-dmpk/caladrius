@@ -211,6 +211,25 @@ pub const SAEM_VS_SAEMIX_THETA_REL: f64 = 0.08;
 /// margin over the measured cross-tool IS difference.
 pub const SAEM_VS_SAEMIX_OFV_ABS: f64 = 0.5;
 
+/// Distance of a SAEM estimate (typical value, variance, error parameter) from the exact maximum of the
+/// marginal likelihood in `saem_exact.json`, in standard errors of the reference.
+/// (1) Measured with the default options, 10 cases and 4 seeds: median `0.02`, worst `0.39`
+/// (`indometh_proportional`, 6 subjects). (2) The reference maximises a quadrature whose own error on the OFV
+/// is given by `ofv_finer`, at most `0.0008`. (3) `0.5` is the rule by which the fit is declared converged (`POP-SAEM-10`: a
+/// predicted decrease of `0.25`, half a standard error), so an estimate beyond it contradicts its status.
+pub const SAEM_EXACT_ESTIMATE_SE: f64 = 0.5;
+
+/// Gap on the OFV vs `saem_exact.json`. (1) Measured as above: median `0.02`, worst `0.18` (`theoph_proportional`). (2) As above.
+/// (3) `0.25`, the predicted decrease up to which a fit is declared converged (`POP-SAEM-10`).
+pub const SAEM_EXACT_OFV_ABS: f64 = 0.25;
+
+/// Relative error of the standard errors of kind `r` vs `saem_exact.json` (inverse Hessian of the quadrature).
+/// (1) Measured as above: median `0.01`, worst `0.12` (`theoph_proportional`, variance of `v`). (2) As above;
+/// a standard error follows the estimate it is computed at, and the estimate moves by up to `0.39` of one.
+/// (3) `0.20`, 1.7 times the worst; `fit_exact/` holds the same matrices to `SAEM_FIT_EXACT_SE_REL` where the
+/// estimate is closer.
+pub const SAEM_EXACT_SE_REL: f64 = 0.20;
+
 /// Maximum relative difference on typical values vs Caladrius `foce_i` across the 4 error models.
 /// (1) Measured worst: `0.0411` (`indometh_additive`); `theoph_combined = 0.0105`,
 /// `theoph_combined_sd = 0.0195`. (2) Deterministic FOCE-I linearisation vs exact marginal SAEM
@@ -1186,6 +1205,33 @@ pub struct PopSaemixFile {
 /// Loads `oracle/expected/pop/second_look/saemix.json` (read-only; never mutated).
 pub fn load_pop_saemix() -> Result<PopSaemixFile, OracleError> {
     json(&pop_dir().join("second_look").join("saemix.json"))
+}
+
+/// One case of `oracle/expected/pop/saem_exact.json`. A variance at 0 has the value 0 and no standard error.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSaemExactCase {
+    pub id: String,
+    pub random_effects: Vec<String>,
+    pub ofv: f64,
+    /// The OFV at the same estimate with more quadrature nodes.
+    pub ofv_finer: f64,
+    pub theta: BTreeMap<String, f64>,
+    pub omega: Vec<f64>,
+    pub xi: f64,
+    pub se_theta: BTreeMap<String, f64>,
+    pub se_omega: Vec<Option<f64>>,
+    pub se_xi: f64,
+}
+
+/// `oracle/expected/pop/saem_exact.json`: the exact maximum of the marginal likelihood by quadrature in R.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSaemExactFile {
+    pub cases: Vec<PopSaemExactCase>,
+}
+
+/// Loads `oracle/expected/pop/saem_exact.json`.
+pub fn load_pop_saem_exact() -> Result<PopSaemExactFile, OracleError> {
+    json(&pop_dir().join("saem_exact.json"))
 }
 
 // ---------------------------------------------------------------- SHA-256 (FIPS 180-4), for the seal

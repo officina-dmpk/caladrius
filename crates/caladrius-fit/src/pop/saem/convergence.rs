@@ -16,9 +16,12 @@ use crate::pop::phi::{Coord, Layout, at};
 /// predicted, after 1 + 1 iterations.
 pub(crate) const MAX_PREDICTED_DECREASE: f64 = 0.25;
 
-/// Score and curvature (per unit of `ln L_kk`, OFV scale) below which a variance has no measurable
-/// effect on the OFV. The value of `outer::COLLAPSE_CURVATURE`, used for the same purpose by FOCE.
-const NO_EFFECT: f64 = crate::pop::outer::COLLAPSE_CURVATURE;
+/// The change of the OFV between a variance and 0 below which the data do not tell the two apart: the
+/// estimate is within 0.1 of its standard errors of 0. The sign of a score this small is simulation noise,
+/// so the direction in which it points cannot decide. Measured with the default options: at most 0.006 in
+/// 13 of the 14 fits of `indometh_proportional` (35 seeds) whose score was too noisy to point at 0, the
+/// variance being 0 at the exact maximum; at least 1.9 for the variances that are positive there.
+const NO_EFFECT: f64 = 0.01;
 
 /// A score this many of its own standard deviations below 0 says that the variance has to grow.
 const GROWS: f64 = 2.0;
@@ -66,11 +69,13 @@ pub(crate) fn assess(
         let (g, h) = (score(j), r.at(a, a));
         match layout.coords.get(j) {
             Some(Coord::OmegaLog(k)) => {
+                // With u = ω², OFV'(u) = g/(2u) and OFV''(u) = (h − 2g)/(4u²), so to second order
+                // OFV(0) − OFV(u) = h/8 − 3g/4. The sizes are added: two large terms that cancel
+                // are a minimum between 0 and u, not a flat OFV.
                 let negligible =
-                    g.abs() < NO_EFFECT && h.abs() < NO_EFFECT && g > -GROWS * spread(j);
-                // With u = ω², OFV'(u) = g/(2u) and OFV''(u) = (h − 2g)/(4u²): the Newton step on
-                // the variance itself lands on 0 or below exactly when g > 0 and h ≤ 4g. (On
-                // ln ω the minimum is at −∞ and the step is always about −1/2.)
+                    h.abs() / 8.0 + 0.75 * g.abs() < NO_EFFECT && g > -GROWS * spread(j);
+                // The Newton step on the variance itself lands on 0 or below exactly when g > 0
+                // and h ≤ 4g. (On ln ω the minimum is at −∞ and the step is always about −1/2.)
                 let heads_to_zero = g > 0.0 && h <= 4.0 * g;
                 if negligible {
                     held.push(j);
@@ -193,6 +198,65 @@ mod tests {
         let f = 0.5 * (0.3 * g[0] - 0.2 * g[1]);
         let d = newton_decrease(&r, &[(0, 0), (1, 1)], &g).unwrap();
         assert!((d - f).abs() < 1e-10 * f, "{d} {f}");
+    }
+
+    /// The assessment of one variance (with a well-determined typical value) whose score is the sum
+    /// of `per_subject` and whose curvature is `h`.
+    fn one_variance(per_subject: &[f64], h: f64) -> Assessment {
+        let mut l = Mat::zeros(1, 1);
+        l.set(0, 0, 0.0076);
+        let base = crate::pop::phi::Params {
+            theta: [("cl".to_owned(), 2.0)].into_iter().collect(),
+            l,
+            xi: vec![0.1],
+            omega_held: None,
+        };
+        let layout = Layout::new(
+            base.clone(),
+            crate::pop::ErrorModel::Additive,
+            false,
+            &crate::pop::phi::Holds {
+                fixed_theta: &[],
+                with_random_effect: &["cl".to_owned()],
+                bounds: &std::collections::BTreeMap::new(),
+                fixed_omega: &[false],
+                fixed_xi: &[true],
+            },
+        );
+        let j = layout
+            .coords
+            .iter()
+            .position(|c| matches!(c, Coord::OmegaLog(_)))
+            .unwrap();
+        let n = layout.coords.len();
+        assert_eq!(n, 2);
+        let mut r = Mat::zeros(n, n);
+        r.set(1 - j, 1 - j, 40.0);
+        r.set(j, j, h);
+        let g: Vec<Vec<f64>> = per_subject
+            .iter()
+            .map(|x| (0..n).map(|k| if k == j { *x } else { 0.0 }).collect())
+            .collect();
+        assess(&layout, &[0.7, -4.9], &[0, 1], &r, &g)
+    }
+
+    #[test]
+    fn a_variance_the_data_do_not_tell_from_0_is_at_0_whatever_the_sign_of_the_noise() {
+        // The scores of `indometh_proportional` with the default options and seed 123456: the exact
+        // maximum has this variance at 0, and the noise turned the sign of the score.
+        let noisy = [
+            0.0010672, -0.0003600, 0.0059804, -0.0060554, -0.0066387, 0.0044398,
+        ];
+        assert_eq!(one_variance(&noisy, 9.9384e-4).held.len(), 1);
+        // The same with a negative curvature (another seed).
+        assert_eq!(one_variance(&noisy, -0.0034).held.len(), 1);
+        // A score that asks the variance to grow beyond its noise is not at 0.
+        assert!(one_variance(&[-0.001; 6], 9.9384e-4).held.is_empty());
+        // An estimable variance has a curvature of the order of the number of subjects.
+        assert!(one_variance(&noisy, 12.0).held.is_empty());
+        // h/8 = 3g/4: 0 is no worse than the estimate, but the minimum lies between them.
+        let between = one_variance(&[0.5, 0.5], 6.0);
+        assert!(between.held.is_empty() && between.predicted_decrease.is_some());
     }
 
     #[test]

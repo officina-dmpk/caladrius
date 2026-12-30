@@ -22,12 +22,13 @@ use caladrius_fit::pop::{self, PopRequest, influence};
 use caladrius_math::log as math_log;
 use caladrius_testkit::{
     PopModel, PopSubject, SAEM_D06_QUADRATURE_OFV_ABS, SAEM_D06_QUADRATURE_THETA_REL,
-    SAEM_FIT_EXACT_BOUNDARY_OFV_ABS, SAEM_FIT_EXACT_BOUNDARY_THETA_REL,
-    SAEM_FIT_EXACT_BOUNDARY_XI_REL, SAEM_FIT_EXACT_OFV_ABS, SAEM_FIT_EXACT_OMEGA_REL,
-    SAEM_FIT_EXACT_SE_REL, SAEM_FIT_EXACT_THETA_REL, SAEM_FIT_EXACT_XI_REL, SAEM_IDENTITY_ABS,
-    SAEM_IS_EXACT_OFV_ABS, SAEM_IS_EXACT_Z, SAEM_MULTISEED_THETA_SPREAD_REL, SAEM_VS_FOCEI_OFV_ABS,
-    SAEM_VS_FOCEI_THETA_REL, SAEM_VS_SAEMIX_OFV_ABS, SAEM_VS_SAEMIX_THETA_REL, load_pop_errors,
-    load_pop_exact_case, load_pop_fit_case, load_pop_ofv_case, load_pop_saemix, load_pop_sealed,
+    SAEM_EXACT_ESTIMATE_SE, SAEM_EXACT_OFV_ABS, SAEM_EXACT_SE_REL, SAEM_FIT_EXACT_BOUNDARY_OFV_ABS,
+    SAEM_FIT_EXACT_BOUNDARY_THETA_REL, SAEM_FIT_EXACT_BOUNDARY_XI_REL, SAEM_FIT_EXACT_OFV_ABS,
+    SAEM_FIT_EXACT_OMEGA_REL, SAEM_FIT_EXACT_SE_REL, SAEM_FIT_EXACT_THETA_REL,
+    SAEM_FIT_EXACT_XI_REL, SAEM_IDENTITY_ABS, SAEM_IS_EXACT_OFV_ABS, SAEM_IS_EXACT_Z,
+    SAEM_MULTISEED_THETA_SPREAD_REL, SAEM_VS_FOCEI_OFV_ABS, SAEM_VS_FOCEI_THETA_REL,
+    SAEM_VS_SAEMIX_OFV_ABS, SAEM_VS_SAEMIX_THETA_REL, load_pop_errors, load_pop_exact_case,
+    load_pop_fit_case, load_pop_ofv_case, load_pop_saem_exact, load_pop_saemix, load_pop_sealed,
     load_pop_sealed_fits, load_pop_sealed_replicate,
 };
 use serde_json::{Value, json};
@@ -951,6 +952,80 @@ fn an_error_parameter_whose_maximum_is_0_is_put_there() {
     assert!(ans["se"]["xi"]["a"].is_null());
     let gap = ans["ofv"].as_f64().unwrap() - quadrature[5].ofv;
     assert!(gap.abs() <= SAEM_D06_QUADRATURE_OFV_ABS, "{gap}");
+}
+
+// ---------------------------------------------------------------- Exact likelihood (`saem_exact.json`)
+
+/// Default options against the exact maximum computed in R by quadrature: status, collapsed variances, every
+/// estimate, every standard error of kind `r`, OFV.
+#[test]
+fn default_options_reach_the_exact_maximum_on_10_cases() {
+    let file = load_pop_saem_exact().unwrap();
+    assert_eq!(file.cases.len(), 10);
+    for c in &file.cases {
+        // The reference is precise enough for the tolerance on the OFV.
+        assert!(
+            (c.ofv_finer - c.ofv).abs() < 0.01 * SAEM_EXACT_OFV_ABS,
+            "{}",
+            c.id
+        );
+        let case = load_pop_ofv_case(&c.id).unwrap();
+        let options = json!({ "method": "saem", "seed": 123_456 });
+        let a = run_json(&model_request(&case.model, &case.subjects, options)).unwrap();
+        assert_eq!(a["status"], "converged", "{}", c.id);
+        let (e, se) = (&a["estimate"], &a["se_by_kind"]["r"]);
+        // (name, estimate, its SE, exact value, its SE)
+        let mut rows: Vec<(String, Value, Value, f64, f64)> = Vec::new();
+        for (name, want) in &c.theta {
+            rows.push((
+                name.clone(),
+                e[name].clone(),
+                se[name].clone(),
+                *want,
+                c.se_theta[name],
+            ));
+        }
+        let mut at_zero = Vec::new();
+        for (i, name) in c.random_effects.iter().enumerate() {
+            let (got, got_se) = (&e["omega_full"][i][i], &se["omega_full"][i][i]);
+            match c.se_omega[i] {
+                Some(want_se) => rows.push((
+                    format!("omega2.{name}"),
+                    got.clone(),
+                    got_se.clone(),
+                    c.omega[i],
+                    want_se,
+                )),
+                None => {
+                    assert!(got_se.is_null(), "{} {name}: {got_se}", c.id);
+                    at_zero.push(name.clone());
+                }
+            }
+        }
+        let (xi, got) = e["xi"].as_object().unwrap().iter().next().unwrap();
+        rows.push((xi.clone(), got.clone(), se["xi"][xi].clone(), c.xi, c.se_xi));
+
+        let collapsed = &a["covariance"]["collapsed"];
+        if at_zero.is_empty() {
+            assert!(collapsed.is_null(), "{}: {collapsed}", c.id);
+        } else {
+            assert_eq!(collapsed, &json!(at_zero), "{}", c.id);
+        }
+        let (mut worst, mut worst_se) = (0.0_f64, 0.0_f64);
+        for (name, got, got_se, want, want_se) in rows {
+            let z = (got.as_f64().unwrap() - want).abs() / want_se;
+            let d = rel_err(got_se.as_f64().unwrap(), want_se);
+            assert!(z <= SAEM_EXACT_ESTIMATE_SE, "{} {name}: {z} SE", c.id);
+            assert!(d <= SAEM_EXACT_SE_REL, "{} SE of {name}: {d}", c.id);
+            (worst, worst_se) = (worst.max(z), worst_se.max(d));
+        }
+        let gap = (a["ofv"].as_f64().unwrap() - c.ofv).abs();
+        eprintln!(
+            "{}: estimates {worst:.3} SE, SE {worst_se:.4}, OFV {gap:.4}",
+            c.id
+        );
+        assert!(gap <= SAEM_EXACT_OFV_ABS, "{}: OFV {gap}", c.id);
+    }
 }
 
 // ---------------------------------------------------------------- Level 6: bit-exact determinism
