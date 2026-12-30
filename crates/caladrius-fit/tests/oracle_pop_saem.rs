@@ -501,12 +501,18 @@ fn level3b_fit_exact_boundary() {
             "{id}: {}",
             ans["status"]
         );
-        assert!(
-            flags.iter().any(|fl| {
-                fl == "omega_collapse" || fl == "omega_singular" || fl == "high_eta_shrinkage"
-            }) || !collapsed.is_empty(),
-            "{id}: expected collapse/singular/shrinkage indicator, got flags={flags:?}, collapsed={collapsed:?}"
-        );
+        // The variance that is 0 at the maximum is named, and has no standard error.
+        let (flag, re) = match id {
+            "fit_q1_boundary" => ("omega_collapse", "intercept"),
+            "fit_q2_diag_boundary" => ("omega_collapse", "slope"),
+            _ => ("omega_singular", "slope"),
+        };
+        assert!(flags.iter().any(|fl| fl == flag), "{id}: flags={flags:?}");
+        assert_eq!(collapsed, [re], "{id}");
+        if flag == "omega_collapse" {
+            let se = &ans["se"]["omega_diagonal"][re];
+            assert!(se.is_null(), "{id}: SE {se}");
+        }
         assert!(
             t1_rel <= SAEM_FIT_EXACT_BOUNDARY_THETA_REL
                 && t2_rel <= SAEM_FIT_EXACT_BOUNDARY_THETA_REL
@@ -760,7 +766,7 @@ fn level5d_edge_cases_bounds_tlag_block_singularity() {
         "error_model": "combined_sd",
         "error_init": [0.05, 0.05],
         "bounds": { "cl": { "upper": 0.3 } },
-        "options": { "method": "saem", "seed": 7, "saem": { "k1": 20, "k2": 10, "is_draws": 200 } },
+        "options": { "method": "saem", "seed": 7, "saem": { "k1": 300, "k2": 150, "is_draws": 200 } },
         "subjects": oral_subjects,
     }))
     .unwrap();
@@ -831,7 +837,7 @@ fn level5d_edge_cases_bounds_tlag_block_singularity() {
         "omega": [[1.0]],
         "error_model": "additive",
         "error_init": [0.5],
-        "options": { "method": "saem", "seed": 7, "saem": { "k1": 20, "k2": 10, "is_draws": 300 } },
+        "options": { "method": "saem", "seed": 7, "saem": { "k1": 300, "k2": 150, "is_draws": 300 } },
         "subjects": [
             { "id": "S1", "dose": 1.0, "time": [1.0], "y": [9.5] },
             { "id": "S2", "dose": 1.0, "time": [1.0], "y": [10.4] },
@@ -894,6 +900,57 @@ fn level5d_edge_cases_bounds_tlag_block_singularity() {
         "expected few_subjects flag: {}",
         few_subj["covariance"]
     );
+}
+
+// ---------------------------------------------------------------- Convergence (`POP-SAEM-10`)
+
+#[test]
+fn a_fit_stopped_far_from_the_optimum_is_not_converged() {
+    let case = load_pop_ofv_case("indometh_additive").unwrap();
+    let fit = |saem: Value| {
+        run_json(&model_request(
+            &case.model,
+            &case.subjects,
+            json!({ "method": "saem", "saem": saem }),
+        ))
+        .unwrap()
+    };
+    let done = fit(json!({}));
+    assert_eq!(done["status"], "converged");
+    assert!(done["saem"]["predicted_ofv_decrease"].as_f64().unwrap() < 0.25);
+    let stopped = fit(json!({ "k1": 1, "k2": 1, "burn_in": 0 }));
+    assert!(stopped["ofv"].as_f64().unwrap() - done["ofv"].as_f64().unwrap() > 1.0);
+    assert_eq!(stopped["status"], "max_iterations");
+    assert_eq!(stopped["covariance"]["r"]["nc"], json!(["not_converged"]));
+    assert!(stopped["se"]["cl"].is_null());
+
+    // The default iterations are not enough from a variance that starts far too small.
+    let case = load_pop_ofv_case("syn_oral_additive").unwrap();
+    let mut request = model_request(&case.model, &case.subjects, json!({ "method": "saem" }));
+    request["omega"] = json!([[0.001, 0.0], [0.0, 0.001]]);
+    let slow = run_json(&request).unwrap();
+    assert_eq!(slow["status"], "max_iterations");
+    assert!(slow["saem"]["predicted_ofv_decrease"].as_f64().unwrap() > 0.25);
+}
+
+#[test]
+fn an_error_parameter_whose_maximum_is_0_is_put_there() {
+    // Replicate 6 of `accurate`: the exact likelihood has its maximum at a = 0.
+    let sealed = load_pop_sealed("accurate").unwrap();
+    let fits = load_pop_sealed_fits("accurate").unwrap();
+    let quadrature = fits.form("quadrature", sealed.design.replicates).unwrap();
+    let subjects = load_pop_sealed_replicate(&sealed, 6).unwrap();
+    let ans = run_json(&model_request(
+        &sealed.model,
+        &subjects,
+        json!({ "method": "saem", "seed": 506, "saem": { "k1": 200, "k2": 100, "n_chains": 2 } }),
+    ))
+    .unwrap();
+    assert_eq!(ans["status"], "at_bound");
+    assert_eq!(ans["estimate"]["xi"]["a"], 0.0);
+    assert!(ans["se"]["xi"]["a"].is_null());
+    let gap = ans["ofv"].as_f64().unwrap() - quadrature[5].ofv;
+    assert!(gap.abs() <= SAEM_D06_QUADRATURE_OFV_ABS, "{gap}");
 }
 
 // ---------------------------------------------------------------- Level 6: bit-exact determinism

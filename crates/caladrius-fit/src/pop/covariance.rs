@@ -18,6 +18,7 @@ use super::outer::{
     Outcome, Problem, Status, collapsed_coords, held_variances_for, principal, spd_inverse,
 };
 use super::phi::{Coord, Layout, at};
+use super::saem::convergence::is_determined;
 
 /// The ratio ω̂_k/ω_k⁰ (standard deviations, the fitted value over the start used) below which the
 /// flag `omega_collapse` is raised (POP-EST-04). OP-11, waits for Q-026. Measured (T-154): on the
@@ -192,7 +193,7 @@ fn flags(
     if status == Status::AtBound {
         out.push("at_bound");
     }
-    // Both are false when the fit did not converge.
+    // Both are false when a FOCE or FO fit did not converge.
     if collapsed {
         out.push("omega_collapse");
     }
@@ -241,6 +242,9 @@ pub(crate) struct MatrixCovarianceInput<'a> {
     pub per_subject_g: Option<&'a [Vec<f64>]>,
     /// Optional refinement of `R` on `(free, plain)` (`Some` for FOCE/FO Q-033, `None` for SAEM).
     pub refine_r: Option<&'a RefineHessian<'a>>,
+    /// The variances at 0 when the caller has found them (SAEM), reported even when the fit did not
+    /// converge; `None` to find them here, by [`held_variances_for`] (FOCE/FO).
+    pub held: Option<Vec<usize>>,
 }
 
 /// The covariance block and the standard errors at the end of a FOCE/FO fit.
@@ -276,6 +280,7 @@ pub(crate) fn covariance(
         r_unbound: whole.and_then(Result::ok),
         per_subject_g: outcome.gradient.as_ref().map(|g| g.per_subject.as_slice()),
         refine_r: Some(&refine),
+        held: None,
     })
 }
 
@@ -293,7 +298,10 @@ pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
     let names = layout.user_names(&setup.random_effects, super::error_keys(setup.error_model));
     let converged = matches!(input.status, Status::Converged | Status::AtBound);
     let unbound: Vec<usize> = (0..p_all).filter(|&j| !layout.on_bound(phi, j)).collect();
-    let gone = if !converged {
+    let found = input.held.is_some();
+    let gone = if let Some(held) = input.held {
+        held
+    } else if !converged {
         Vec::new()
     } else if let Some(r) = &input.r_unbound {
         held_variances_for(layout, &setup.start, phi, &unbound, r)
@@ -305,7 +313,7 @@ pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
             .any(|&j| layout.coords.get(j) == Some(&Coord::OmegaLog(k)))
     };
     let at_zero: Vec<bool> = (0..counts.omega_sd.len())
-        .map(|k| held(k) && counts.variance_collapsed(k))
+        .map(|k| held(k) && (counts.variance_collapsed(k) || (found && !layout.block)))
         .collect();
     let flags = flags(
         input.status,
@@ -315,6 +323,13 @@ pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
         at_zero.contains(&true),
         layout.block && !gone.is_empty(),
     );
+    let collapsed: Vec<String> = gone
+        .iter()
+        .filter_map(|&j| match layout.coords.get(j) {
+            Some(Coord::OmegaLog(k)) => setup.random_effects.get(*k).cloned(),
+            _ => None,
+        })
+        .collect();
     let empty = |why: &str| Errors {
         block: CovarianceBlock {
             printed: printed.to_string(),
@@ -336,7 +351,7 @@ pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
             condition_number: None,
             rse: BTreeMap::new(),
             flags: flags.clone(),
-            collapsed: Vec::new(),
+            collapsed: collapsed.clone(),
         },
         by_kind: ["sandwich", "r", "s"]
             .iter()
@@ -380,8 +395,13 @@ pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
             }
         }
     }
-    let r_inv = spd_inverse(&r);
-    let s_inv = spd_inverse(&s);
+    let inverse = |a: &Mat| {
+        (!found || is_determined(a))
+            .then(|| spd_inverse(a))
+            .flatten()
+    };
+    let r_inv = inverse(&r);
+    let s_inv = inverse(&s);
     let m = counts.m;
     let phi_kinds: [(&str, Result<Mat, &str>); 3] = [
         (
@@ -433,13 +453,6 @@ pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
             (!gone.is_empty() && at_one)
                 || at_zero.get(i) == Some(&true)
                 || at_zero.get(j) == Some(&true)
-        })
-        .collect();
-    let collapsed: Vec<String> = gone
-        .iter()
-        .filter_map(|&j| match layout.coords.get(j) {
-            Some(Coord::OmegaLog(k)) => setup.random_effects.get(*k).cloned(),
-            _ => None,
         })
         .collect();
     let labels: Vec<String> = moving

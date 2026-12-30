@@ -12,7 +12,9 @@
 //!   Student-t / Gaussian Importance Sampling (`OFV`, `ESS`, `MC-SE`, quality flags).
 //! - [`fisher`]: stochastic Louis Fisher Information Matrix with exact adaptive partial whitening
 //!   and shared covariance assembly (`sandwich`, `r`, `s`, delta-method SE/RSE, collapse flags).
+//! - [`convergence`]: whether the last iterate is the maximum, and which variances are at 0.
 
+pub(crate) mod convergence;
 pub(crate) mod fisher;
 pub(crate) mod importance;
 pub(crate) mod mcmc;
@@ -22,12 +24,13 @@ pub(crate) mod options;
 use std::collections::BTreeMap;
 
 use crate::linalg::Mat;
-use crate::pop::covariance::Counts;
+use crate::pop::covariance::{Counts, MatrixCovarianceInput, assemble_covariance};
 use crate::pop::outer::Status;
-use crate::pop::phi::Part;
+use crate::pop::phi::{Params, Part};
 use crate::pop::rng::{RNG_SPEC, Rng};
-use crate::pop::saem::fisher::{LouisCovarianceInput, louis_covariance};
-use crate::pop::saem::importance::{K2EmpiricalAccumulator, evaluate_is_with_hook};
+use crate::pop::saem::convergence::assess;
+use crate::pop::saem::fisher::compute_louis_r_and_g;
+use crate::pop::saem::importance::{IsOutput, K2EmpiricalAccumulator, evaluate_is_with_hook};
 use crate::pop::saem::mcmc::McmcState;
 use crate::pop::saem::mstep::{SaState, SaStepConfig, sa_and_m_step};
 use crate::pop::saem::options::{SaemDiagnostics, SaemPhase, SaemTraceRow};
@@ -123,7 +126,7 @@ pub(crate) fn run_saem(
     };
 
     // Post-SAEM EBE centering and Importance Sampling marginal likelihood.
-    let is_out = evaluate_is_with_hook(
+    let mut is_out = evaluate_is_with_hook(
         setup,
         &params,
         opts,
@@ -131,6 +134,51 @@ pub(crate) fn run_saem(
         &mut rng,
         fail_inner,
     )?;
+
+    // The marginal score and Hessian at the estimate, and what they say of it.
+    let louis_at = |params: &Params, is_out: &IsOutput| {
+        let mut phi = layout.phi(params);
+        layout.project(&mut phi);
+        let unbound: Vec<usize> = (0..phi.len())
+            .filter(|&j| !layout.on_bound(&phi, j))
+            .collect();
+        let louis = compute_louis_r_and_g(setup, &layout, params, &unbound, is_out);
+        let found = louis
+            .as_ref()
+            .map(|(r, g)| assess(&layout, &phi, &unbound, r, g));
+        (louis, found)
+    };
+    let (mut louis, mut found) = if evaluate_only {
+        (None, None)
+    } else {
+        louis_at(&params, &is_out)
+    };
+    // An error parameter whose maximum is at 0 only gets close to it: put it there, as FOCE does,
+    // and evaluate the likelihood again. The other error parameter stays positive.
+    let at_zero = found
+        .as_ref()
+        .filter(|f| f.converged())
+        .map(|f| f.xi_at_zero.clone())
+        .unwrap_or_default();
+    if let [k] = at_zero.as_slice() {
+        let other = params
+            .xi
+            .iter()
+            .enumerate()
+            .any(|(i, x)| i != *k && *x > 0.0);
+        if let (true, Some(x)) = (other, params.xi.get_mut(*k)) {
+            *x = 0.0;
+            is_out = evaluate_is_with_hook(
+                setup,
+                &params,
+                opts,
+                k2_empirical.as_deref(),
+                &mut rng,
+                fail_inner,
+            )?;
+            (louis, found) = louis_at(&params, &is_out);
+        }
+    }
 
     let eval = is_out.to_evaluation();
     let mut subjects = Vec::with_capacity(setup.subjects.len());
@@ -212,6 +260,7 @@ pub(crate) fn run_saem(
         mcmc_steps: opts.mcmc_steps,
         simulated_annealing: opts.simulated_annealing,
         ebe_fallbacks: is_out.ebe_fallbacks,
+        predicted_ofv_decrease: found.as_ref().and_then(|f| f.predicted_decrease),
         mcmc: mcmc_summary,
         importance_sampling: is_out.summary.clone(),
         trace,
@@ -249,10 +298,11 @@ pub(crate) fn run_saem(
     let mut phi_hat = layout.phi(&params);
     layout.project(&mut phi_hat);
     let on_bound = (0..phi_hat.len()).any(|j| layout.on_bound(&phi_hat, j));
-    let fit_status = if on_bound {
-        Status::AtBound
-    } else {
-        Status::Converged
+    let fit_status = match &found {
+        None => Status::NonFinite,
+        Some(f) if !f.converged() => Status::MaxIterations,
+        Some(_) if on_bound => Status::AtBound,
+        Some(_) => Status::Converged,
     };
 
     let omega = params.omega();
@@ -285,15 +335,19 @@ pub(crate) fn run_saem(
         eta_shrinkage: shrinkage.eta.clone(),
     };
 
-    let errors = louis_covariance(LouisCovarianceInput {
+    let (r_unbound, per_subject_g) = louis.unzip();
+    let errors = assemble_covariance(MatrixCovarianceInput {
         setup,
         layout: &layout,
-        params: &params,
-        phi_hat: &phi_hat,
-        is_out: &is_out,
-        counts: &counts,
-        printed: &setup.printed,
+        phi: &phi_hat,
         status: fit_status,
+        slow_convergence: false,
+        printed: &setup.printed,
+        counts: &counts,
+        r_unbound,
+        per_subject_g: per_subject_g.as_deref(),
+        refine_r: None,
+        held: found.map(|f| f.held),
     });
 
     let pairs = layout.correlation_pairs();
@@ -671,11 +725,13 @@ mod tests {
 
             let ans = run(&req).unwrap();
             assert_eq!(ans.method, Method::Saem, "{case_id}");
-            assert!(
-                matches!(ans.status.as_str(), "converged" | "at_bound"),
-                "{case_id} status={}",
-                ans.status
-            );
+            // 150 + 100 iterations leave the block boundary case 0.44 above the exact OFV.
+            let (status, most) = match case_id {
+                "fit_q2_block_boundary" => ("max_iterations", 1.5),
+                _ => ("converged", 0.25),
+            };
+            assert_eq!(ans.status, status, "{case_id}");
+            assert!((ans.ofv - exact_ofv).abs() < most, "{case_id}");
             assert!(ans.trace.is_none(), "{case_id} FOCE trace must be None");
             assert_eq!(ans.iterations, Some(250));
             assert!(ans.start.is_some());

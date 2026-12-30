@@ -411,6 +411,10 @@ pub struct SaemDiagnostics {
     pub simulated_annealing: bool,
     /// Number of subjects whose EBE solve fell back to empirical `K2` moments.
     pub ebe_fallbacks: u32,
+    /// How much lower the OFV is predicted to get from the estimate, by its marginal score and
+    /// Hessian (`POP-SAEM-10`); absent for `evaluate_only = true`, or when they predict no minimum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_ofv_decrease: Option<f64>,
     /// Present for a full SAEM fit; `None` for `evaluate_only = true` (IS only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcmc: Option<McmcSummary>,

@@ -1010,6 +1010,7 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                 ),
                 ("simulated_annealing", boolean()),
                 ("ebe_fallbacks", integer()),
+                ("predicted_ofv_decrease", number()),
                 ("mcmc", reference("SaemMcmcSummary")),
                 ("importance_sampling", reference("SaemIsSummary")),
                 ("trace", array_of(reference("SaemTraceRow"))),

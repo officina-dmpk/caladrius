@@ -1,6 +1,6 @@
 # SAEM UI Plots and Convergence Diagnostics (`caladrius-ui`)
 
-Implementation-ready visual drafts, layout architecture, JSON field bindings, theme token mappings, and interaction specifications for SAEM (`pop.fit` with `options.method = "saem"`) in `crates/caladrius-ui`. This file specifies UI behavior only; `crates/caladrius-ui` is not modified on branch `gemini/pop-saem`. Aligned with `specs/ux.md`, `specs/population.md` (`POP-SAEM-01`..`09`), and `specs/popnca_ui_plots.md`.
+Implementation-ready visual drafts, layout architecture, JSON field bindings, theme token mappings, and interaction specifications for SAEM (`pop.fit` with `options.method = "saem"`) in `crates/caladrius-ui`. This file specifies the plots, which are not built yet; the population page already offers SAEM as a method and shows its status and notes. Aligned with `specs/ux.md`, `specs/population.md` (`POP-SAEM-01`..`09`), and `specs/popnca_ui_plots.md`.
 
 ## 0. How to read this file
 
@@ -19,7 +19,7 @@ All SAEM panels activate when `result.kind == "pop_fit"` and `result.method == "
 | UI Element | JSON Path (`result.*`) | Notes |
 |---|---|---|
 | Fit status & criteria | `status`, `ofv`, `ofv_convention`, `k`, `aic`, `bic`, `bic_lme` | `bic_lme` is SAEM-only (`null` if `m == 0`, `N == 0`, or non-finite) |
-| Provenance header | `saem.{seed, rng_spec, k1, k2, alpha, n_chains, burn_in, mcmc_steps, simulated_annealing, ebe_fallbacks}` | Read-only run badge and reproducibility drawer |
+| Provenance header | `saem.{seed, rng_spec, k1, k2, alpha, n_chains, burn_in, mcmc_steps, simulated_annealing, ebe_fallbacks, predicted_ofv_decrease}` | Read-only run badge and reproducibility drawer |
 | Convergence traces | `saem.trace[j].{iteration, phase, gamma, annealing_active, parameters, acceptance}` | Omitted when `evaluate_only = true` |
 | MCMC summary | `saem.mcmc.{acceptance_k1, acceptance_k2, tau_mv, tau_1d}` | Omitted when `evaluate_only = true`; 3 kernels `[prior, mv_rw, 1d_rw]` |
 | IS summary | `saem.importance_sampling.{proposal, df, draws, log_likelihood, ofv, mc_se_log_likelihood, mc_se_ofv, ess_min, ess_median, ess_ratio_min, rejected_draws, flags}` | Present for both full fits and `evaluate_only = true` |

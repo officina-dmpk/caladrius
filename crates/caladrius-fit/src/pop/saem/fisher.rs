@@ -11,7 +11,7 @@
 //!   on interior fits) and whitens collapsed / high-shrinkage random effects (`z_k = (L^-1 eta)_k`
 //!   held fixed) via an exact lower-triangular forward pass, eliminating `1 / L_kk^2` poles at
 //!   boundary and rank-deficient `Omega` optima with zero approximation.
-//! - Reuses [`crate::pop::covariance::assemble_covariance`] (`#34`–`#37` collapse conditioning,
+//! - Feeds [`crate::pop::covariance::assemble_covariance`] (`#34`–`#37` collapse conditioning,
 //!   delta-method SE/RSE, near-boundary correlation SE suppression, strict `dense::cholesky`
 //!   singularity refusal with zero hidden ridge, and `slow_convergence = false`).
 
@@ -23,8 +23,10 @@ use crate::ErrorModel;
 use crate::arith::powi;
 use crate::linalg::Mat;
 use crate::model::FitModel;
+#[cfg(test)]
 use crate::pop::covariance::{self, Counts, Errors, MatrixCovarianceInput};
 use crate::pop::dense;
+#[cfg(test)]
 use crate::pop::outer::Status;
 use crate::pop::phi::{Coord, Layout, Params, at, put};
 use crate::pop::saem::importance::IsOutput;
@@ -70,6 +72,7 @@ struct ObsVar {
 }
 
 /// Inputs for [`louis_covariance`].
+#[cfg(test)]
 pub(crate) struct LouisCovarianceInput<'a> {
     pub setup: &'a Setup,
     pub layout: &'a Layout,
@@ -81,28 +84,21 @@ pub(crate) struct LouisCovarianceInput<'a> {
     pub status: Status,
 }
 
-/// Computes SAEM covariance (`sandwich`, `r`, `s`), standard errors, RSE, correlation, eigenvalues,
-/// condition number, and `#34`–`#37` flags from Importance Sampling draws using Louis's identity.
+/// The covariance (`sandwich`, `r`, `s`, SE, RSE, flags) at an estimate taken to be the optimum,
+/// without the assessment of [`super::convergence`].
+#[cfg(test)]
 pub(crate) fn louis_covariance(input: LouisCovarianceInput<'_>) -> Errors {
-    let p_all = input.layout.len();
-    let unbound: Vec<usize> = (0..p_all)
+    let unbound: Vec<usize> = (0..input.layout.len())
         .filter(|&j| !input.layout.on_bound(input.phi_hat, j))
         .collect();
-    let computed = if matches!(input.status, Status::Converged | Status::AtBound) {
-        compute_louis_r_and_g(
-            input.setup,
-            input.layout,
-            input.params,
-            &unbound,
-            input.is_out,
-        )
-    } else {
-        None
-    };
-    let (r_unbound, per_subject_g) = match computed {
-        Some((r, g)) => (Some(r), Some(g)),
-        None => (None, None),
-    };
+    let (r_unbound, per_subject_g) = compute_louis_r_and_g(
+        input.setup,
+        input.layout,
+        input.params,
+        &unbound,
+        input.is_out,
+    )
+    .unzip();
     covariance::assemble_covariance(MatrixCovarianceInput {
         setup: input.setup,
         layout: input.layout,
@@ -114,6 +110,7 @@ pub(crate) fn louis_covariance(input: LouisCovarianceInput<'_>) -> Errors {
         r_unbound,
         per_subject_g: per_subject_g.as_deref(),
         refine_r: None,
+        held: None,
     })
 }
 

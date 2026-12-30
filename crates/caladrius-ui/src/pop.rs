@@ -33,7 +33,15 @@ pub fn error_formula(id: &str) -> &'static str {
 }
 
 /// The methods of the objective, by engine id.
-pub const METHODS: [(&str, &str); 3] = [("foce_i", "FOCEI"), ("foce", "FOCE"), ("fo", "FO")];
+pub const METHODS: [(&str, &str); 4] = [
+    ("foce_i", "FOCEI"),
+    ("foce", "FOCE"),
+    ("fo", "FO"),
+    ("saem", "SAEM"),
+];
+
+/// The options that the engine takes with SAEM only, and refuses with another method.
+const SAEM_ONLY: [&str; 2] = ["seed", "saem"];
 
 /// The method the page starts on (the engine's default).
 pub const DEFAULT_METHOD: &str = "foce_i";
@@ -498,7 +506,8 @@ impl PopPage {
         for (key, x) in &self.kept {
             match (key.as_str(), x.as_object()) {
                 ("options", Some(options)) => {
-                    names.extend(options.keys().map(|k| format!("options.{k}")));
+                    let sent = options.keys().filter(|k| self.sends_option(k));
+                    names.extend(sent.map(|k| format!("options.{k}")));
                 }
                 // A duration typed on the page replaces the estimated one.
                 ("initial", _) if !self.estimates_duration() => {}
@@ -631,6 +640,12 @@ impl PopPage {
         }
     }
 
+    /// Whether a stored option goes with the method of the page. The others stay in the page, for
+    /// when its method is chosen again.
+    fn sends_option(&self, key: &str) -> bool {
+        self.method == "saem" || !SAEM_ONLY.contains(&key)
+    }
+
     /// `pop.fit`.
     pub fn params(&self) -> Result<Value, String> {
         let mut params = json!({
@@ -654,7 +669,7 @@ impl PopPage {
                 if let (Some(sent), Some(stored)) =
                     (params["options"].as_object_mut(), x.as_object())
                 {
-                    for (k, v) in stored {
+                    for (k, v) in stored.iter().filter(|(k, _)| self.sends_option(k)) {
                         sent.entry(k.clone()).or_insert_with(|| v.clone());
                     }
                 }
@@ -776,6 +791,15 @@ fn singular_note(answer: &Value) -> Vec<String> {
         return Vec::new();
     }
     vec!["The data do not seem to determine all the parameters: other values can fit as well, so there are no standard errors. Try other starting values first; if the status stays, fix a parameter or use a simpler model (one random effect fewer, or a diagonal Ω).".to_owned()]
+}
+
+/// What to do when SAEM stopped before the optimum (POP-SAEM-10).
+fn saem_stop_note(answer: &Value) -> Vec<String> {
+    let is = |key: &str, x: &str| answer.get(key).and_then(Value::as_str) == Some(x);
+    if !(is("method", "saem") && is("status", "max_iterations")) {
+        return Vec::new();
+    }
+    vec!["SAEM ran all its iterations and the estimates are not at the optimum yet, so there are no standard errors. Start from values closer to these estimates, or give it more iterations (options.saem.k1 and k2, from the command line or an agent). If a note says that a variance fell to 0, remove that random effect first.".to_owned()]
 }
 
 /// What a collapsed variance means, in a sentence (`covariance.collapsed`, POP-COV-03).
@@ -938,7 +962,13 @@ pub fn summary(answer: &Value, order: &[&str]) -> Summary {
         aic: number(answer.get("aic")),
         bic: number(answer.get("bic")),
         refused,
-        notes: [singular_note(answer), collapse_notes(answer), notes].concat(),
+        notes: [
+            singular_note(answer),
+            saem_stop_note(answer),
+            collapse_notes(answer),
+            notes,
+        ]
+        .concat(),
     }
 }
 
@@ -1622,6 +1652,34 @@ mod tests {
             },
             "result": null,
         })
+    }
+
+    #[test]
+    fn the_saem_options_go_with_saem_only() {
+        let mut view = stored_view();
+        view["spec"]["options"] = json!({ "method": "saem", "seed": 42, "covariance": "r",
+                                          "saem": { "k1": 20, "k2": 10 } });
+        let mut page = PopPage::from_view(&view).unwrap();
+        let options = page.params().unwrap()["options"].clone();
+        assert_eq!(options, view["spec"]["options"]);
+        page.method = "foce_i".to_owned();
+        let options = page.params().unwrap()["options"].clone();
+        assert_eq!(options, json!({ "method": "foce_i", "covariance": "r" }));
+        assert!(!page.kept_summary().unwrap().contains("saem"));
+        assert!(!page.kept_summary().unwrap().contains("seed"));
+        // Back to SAEM: the stored options are still there.
+        page.method = "saem".to_owned();
+        assert_eq!(page.params().unwrap()["options"], view["spec"]["options"]);
+    }
+
+    #[test]
+    fn a_saem_fit_that_stopped_early_says_what_to_do() {
+        let notes = |method: &str, status: &str| {
+            summary(&json!({ "method": method, "status": status }), &[]).notes
+        };
+        assert!(notes("saem", "max_iterations")[0].contains("more iterations"));
+        assert!(notes("saem", "converged").is_empty());
+        assert!(notes("foce_i", "max_iterations").is_empty());
     }
 
     #[test]
