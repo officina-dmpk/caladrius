@@ -330,7 +330,7 @@ impl Setup {
                         }),
                     }
                 }
-                Method::FoceI | Method::Foce => {
+                Method::FoceI | Method::Foce | Method::Saem => {
                     let sigma0: Option<Vec<f64>> = (self.method == Method::Foce).then(|| {
                         pred.iter()
                             .flatten()
@@ -528,11 +528,11 @@ impl Setup {
         let pred = model.predict(zero)?;
         let eta: &[f64] = match self.method {
             Method::Fo => zero,
-            Method::FoceI | Method::Foce => value.eta.as_deref()?,
+            Method::FoceI | Method::Foce | Method::Saem => value.eta.as_deref()?,
         };
         let ev = model.evaluate(eta)?;
-        // POP-OBJ-02: σ̂ at IPRED; POP-OBJ-06 and POP-OBJ-03: σ⁰ at PRED.
-        let at = if self.method == Method::FoceI {
+        // POP-OBJ-02: σ̂ at IPRED (FOCE-I and SAEM); POP-OBJ-06 and POP-OBJ-03: σ⁰ at PRED.
+        let at = if matches!(self.method, Method::FoceI | Method::Saem) {
             &ev.pred
         } else {
             &pred

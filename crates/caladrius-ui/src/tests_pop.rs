@@ -408,6 +408,38 @@ fn a_stored_fit_opens_with_its_result_and_the_palette_offers_a_new_one() {
 }
 
 #[test]
+fn a_saem_fit_made_outside_the_page_runs_again_with_another_method_and_back() {
+    let mut app = with_demo();
+    let made = app
+        .engine_mut()
+        .execute(
+            "pop.fit",
+            json!({
+                "worksheet": 1, "model": "pk1.oral_1", "random_effects": ["cl", "v", "ka"],
+                "error_model": "proportional",
+                "options": { "method": "saem", "seed": 42,
+                             "saem": { "k1": 20, "k2": 10, "is_draws": 200 } },
+            }),
+        )
+        .unwrap();
+    app.refresh_overview();
+    let id = made["analysis"].as_u64().unwrap();
+    app.perform(vec![Action::Select(Selection::Analysis(id))]);
+    for method in ["foce_i", "saem"] {
+        app.state.pop.as_mut().unwrap().method = method.to_owned();
+        app.perform(vec![Action::RunPopFit]);
+        let run = run_of(&app);
+        assert_eq!(run.answer["method"], method);
+        assert_eq!(
+            run.request["options"].get("seed").is_some(),
+            method == "saem"
+        );
+    }
+    // The same seed and options: the same answer as the fit made outside.
+    assert_eq!(run_of(&app).answer["ofv"], made["ofv"]);
+}
+
+#[test]
 fn run_again_on_a_fit_made_outside_the_page_runs_the_same_fit() {
     let mut app = with_demo();
     // A fit made through the engine, as the CLI or MCP make one, with what the page does not edit.

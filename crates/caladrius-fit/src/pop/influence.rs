@@ -249,7 +249,11 @@ pub fn influence_with(
 ) -> Result<InfluenceAnswer, PopError> {
     // Before `Setup::new`: a fit's setup may already run the individual fits of a two-stage start.
     refuse_evaluate_only(input.request.options.evaluate_only)?;
+    refuse_saem(input.request.options.method.as_deref())?;
     let setup = Setup::new(&input.request)?;
+    if setup.method == Method::Saem {
+        refuse_saem(Some("saem"))?;
+    }
     let layout = setup.layout();
     let validated_groups = validate_groups(&setup.subjects, &input.groups)?;
 
@@ -624,6 +628,17 @@ fn refuse_evaluate_only(evaluate_only: bool) -> Result<(), PopError> {
     Ok(())
 }
 
+/// Influence diagnostics use the deterministic outer Hessian and are not defined for SAEM.
+fn refuse_saem(method: Option<&str>) -> Result<(), PopError> {
+    if method == Some("saem") {
+        return Err(invalid(
+            "method",
+            "the influence diagnostics are available for `foce_i`, `foce` and `fo`, not `saem`; choose one of those methods",
+        ));
+    }
+    Ok(())
+}
+
 /// Only `converged` and `at_bound` leave a point where the free score is 0 to working accuracy.
 pub(super) fn require_converged(status: Status) -> Result<(), PopError> {
     if matches!(status, Status::Converged | Status::AtBound) {
@@ -873,5 +888,22 @@ mod held {
         }
         let pair = answer.groups.get("pair").map(|g| (&g.screen, &g.refit));
         assert_eq!(pair, Some((&OneStepScreen::none(), &None)));
+    }
+
+    #[test]
+    fn saem_is_refused_in_influence_with_invalid_option_naming_method() {
+        let mut request = super::super::tests::mubble_cohort();
+        request.options.method = Some("saem".to_string());
+        let err = influence(&InfluenceRequest {
+            request,
+            groups: BTreeMap::new(),
+        })
+        .expect_err("SAEM must be refused by pop.influence");
+        assert_eq!(err.code, crate::pop::PopErrorCode::InvalidOption);
+        assert!(
+            err.message.contains("method"),
+            "expected `method` in refusal message: {}",
+            err.message
+        );
     }
 }

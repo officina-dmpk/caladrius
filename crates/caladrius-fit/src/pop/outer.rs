@@ -15,7 +15,7 @@ use super::covariance::OMEGA_COLLAPSE_RATIO;
 use super::curvature::H_COVARIANCE_XI;
 use super::dense;
 use super::evaluation::{Evaluation, Failure, Settings};
-use super::phi::{Coord, Layout, Part, at, put};
+use super::phi::{Coord, Layout, Params, Part, at, put};
 use super::{OfvConvention, Setup};
 
 /// ε_out, the outer stop on the predicted decrease and on the confirmation decrement ½·gᵀR⁻¹g, in
@@ -37,7 +37,7 @@ const HESSIAN_NOISE_UNITS: f64 = 4.0;
 /// (POP-COV-03). At a variance of 0 it vanishes like L_kk²; at an estimable one it is of the order
 /// of the number of subjects. Measured on the exact cases from starts 0.1 to 1e8 times the
 /// generating value: at most 7.5e-5 on 416 variances at 0, at least 19.7 on 436 estimable ones.
-const COLLAPSE_CURVATURE: f64 = 1e-3;
+pub(crate) const COLLAPSE_CURVATURE: f64 = 1e-3;
 /// How far under its start, in λ_k, a collapsed variance is raised from: e⁻³⁰ of the start is 0.
 const COLLAPSE_DEPTH: f64 = 30.0;
 /// The move of [`Problem::valley`], in units of 1/√R_jj: 0.35 conditional standard error.
@@ -667,25 +667,13 @@ impl Problem<'_> {
     /// random effect k adds to the ones before it, and Ω is singular at 0. A start far too large
     /// passes this ratio at an ordinary optimum too: [`Self::held_variances`] settles it.
     pub fn collapsed(&self, phi: &[f64]) -> Vec<usize> {
-        let start = self.layout.phi(&self.setup.start);
-        let limit = caladrius_math::log(OMEGA_COLLAPSE_RATIO);
-        (0..phi.len())
-            .filter(|&j| {
-                matches!(self.layout.coords.get(j), Some(Coord::OmegaLog(_)))
-                    && at(phi, j) - at(&start, j) < limit
-            })
-            .collect()
+        collapsed_coords(self.layout, &self.setup.start, phi)
     }
 
     /// The coordinates of [`Self::collapsed`] whose curvature has vanished (`r` over `set`, under
     /// [`COLLAPSE_CURVATURE`]): the variances that are at 0, and held (POP-COV-03).
     pub fn held_variances(&self, phi: &[f64], set: &[usize], r: &Mat) -> Vec<usize> {
-        let low = self.collapsed(phi);
-        set.iter()
-            .enumerate()
-            .filter(|&(a, j)| low.contains(j) && r.at(a, a).abs() < COLLAPSE_CURVATURE)
-            .map(|(_, &j)| j)
-            .collect()
+        held_variances_for(self.layout, &self.setup.start, phi, set, r)
     }
 
     /// The best point with one variance of [`Self::collapsed`] larger, when it beats `current` by
@@ -1475,6 +1463,35 @@ fn one_sided(base: &Evaluation, near: &Evaluation, far: &Evaluation, h: f64) -> 
         .zip(&near.subjects)
         .zip(&far.subjects)
         .map(|((f0, f1), f2)| (-3.0 * f0.core + 4.0 * f1.core - f2.core) / (2.0 * h))
+        .collect()
+}
+
+/// The coordinates λ_k = ln L_kk with L_kk under [`OMEGA_COLLAPSE_RATIO`] times its start.
+pub(crate) fn collapsed_coords(layout: &Layout, start: &Params, phi: &[f64]) -> Vec<usize> {
+    let start_phi = layout.phi(start);
+    let limit = caladrius_math::log(OMEGA_COLLAPSE_RATIO);
+    (0..phi.len())
+        .filter(|&j| {
+            matches!(layout.coords.get(j), Some(Coord::OmegaLog(_)))
+                && at(phi, j) - at(&start_phi, j) < limit
+        })
+        .collect()
+}
+
+/// The coordinates of [`collapsed_coords`] whose curvature in `r` (over `set`) has vanished below
+/// [`COLLAPSE_CURVATURE`]: variances at 0, conditioned on in the covariance (POP-COV-03).
+pub(crate) fn held_variances_for(
+    layout: &Layout,
+    start: &Params,
+    phi: &[f64],
+    set: &[usize],
+    r: &Mat,
+) -> Vec<usize> {
+    let low = collapsed_coords(layout, start, phi);
+    set.iter()
+        .enumerate()
+        .filter(|&(a, j)| low.contains(j) && r.at(a, a).abs() < COLLAPSE_CURVATURE)
+        .map(|(_, &j)| j)
         .collect()
 }
 

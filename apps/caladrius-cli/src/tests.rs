@@ -1365,3 +1365,66 @@ S4,1.5,<1.0,100\nS4,5.5,4.0,100\nS4,12.5,2.0,100\nS4,22.0,<1.0,100\n",
     assert!(csv_curve.starts_with("subject,curve_kind,time,conc\n"));
     assert_eq!(csv_curve.lines().count(), 17, "{csv_curve}"); // header + 4 subjects * (2 v3 + 2 c3)
 }
+
+#[test]
+fn pop_fit_saem_runs_from_cli_and_replays() {
+    let dir = scratch("pop-saem");
+    let theoph = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/data/population/event_theoph.csv");
+    let csv = theoph.to_str().unwrap().to_owned();
+    let project = dir.join("saem.caladrius.json");
+    let project_arg = project.to_str().unwrap().to_owned();
+
+    let out = run_args(&[
+        "pop.fit",
+        "--csv",
+        &csv,
+        "--project",
+        &project_arg,
+        "--param",
+        "model=pk1.oral_1",
+        "--param",
+        "initial={\"v\":32.0,\"cl\":2.8,\"ka\":1.5}",
+        "--param",
+        "random_effects=[\"cl\",\"v\",\"ka\"]",
+        "--param",
+        "omega=[[0.09,0.0,0.0],[0.0,0.04,0.0],[0.0,0.0,0.25]]",
+        "--param",
+        "omega_shape=diagonal",
+        "--param",
+        "error_model=additive",
+        "--param",
+        "error_init=[0.7]",
+        "--param",
+        "options.method=saem",
+        "--param",
+        "options.seed=42",
+        "--param",
+        "options.saem.k1=12",
+        "--param",
+        "options.saem.k2=8",
+        "--param",
+        "options.saem.n_chains=2",
+        "--param",
+        "options.saem.burn_in=2",
+        "--param",
+        "options.saem.mcmc_steps=[1,1,1]",
+        "--param",
+        "options.saem.is_draws=200",
+    ])
+    .unwrap();
+    assert_eq!(out.exit_code, 0, "{:?}", out.notes);
+    let val = json_out(&out);
+    assert_eq!(val["method"], "saem");
+    assert!(val["bic_lme"].as_f64().is_some_and(f64::is_finite));
+    assert!(val["saem"]["mcmc"].is_object());
+    assert!(
+        val["saem"]["importance_sampling"]["ess_min"]
+            .as_f64()
+            .is_some()
+    );
+
+    let replay = run_args(&["project.replay", "--project", &project_arg]).unwrap();
+    assert_eq!(replay.exit_code, 0, "{:?}", replay.notes);
+    assert_eq!(json_out(&replay)["verdict"], "verified");
+}

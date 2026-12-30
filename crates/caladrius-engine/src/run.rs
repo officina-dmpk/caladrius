@@ -808,6 +808,15 @@ pub(crate) fn run_pop_influence_stored(
             ),
         ));
     };
+    // Before the convergence: no other SAEM fit would do.
+    if run.answer.method == caladrius_fit::pop::Method::Saem {
+        return Err(CommandError::new(
+            "invalid_option",
+            format!(
+                "analysis {id} was fitted with `saem`; the influence diagnostics are available for `foce_i`, `foce` and `fo`: fit it with one of those methods"
+            ),
+        ));
+    }
     // Estimates are kept at every status of a fit, but only a converged one (or one at a bound) is
     // an optimum to take the influence at.
     let converged = matches!(run.answer.status.as_str(), "converged" | "at_bound");

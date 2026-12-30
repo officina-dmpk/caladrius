@@ -24,6 +24,8 @@ mod inner;
 mod measure;
 mod outer;
 mod phi;
+mod rng;
+mod saem;
 mod start;
 mod structure;
 #[cfg(test)]
@@ -51,6 +53,14 @@ pub use covariance::{CovarianceBlock, Kind as CovarianceKind};
 pub use influence::{
     DEFAULT_REFIT_TOP, GroupReceipt, InfluenceAnswer, InfluenceRequest, LeaveOutRefit,
     OneStepScreen, RefitPlan, SubjectInfluence, influence, influence_with,
+};
+pub use saem::options::{
+    DEFAULT_ALPHA, DEFAULT_BURN_IN, DEFAULT_IS_DF, DEFAULT_IS_DRAWS, DEFAULT_K1, DEFAULT_K2,
+    DEFAULT_MCMC_STEPS, DEFAULT_SAEM_SEED, DEFAULT_SIMULATED_ANNEALING, DEFAULT_TRACE_STRIDE,
+    ImportanceSamplingSummary, MAX_BURN_IN, MAX_IS_DF, MAX_IS_DRAWS, MAX_K1, MAX_K2, MAX_MCMC_STEP,
+    MAX_N_CHAINS, MAX_TRACE_STRIDE, MIN_IS_DF, MIN_IS_DRAWS, MIN_K1, MIN_K2, MIN_N_CHAINS,
+    MIN_TRACE_STRIDE, McmcSummary, SaemDiagnostics, SaemOptions, SaemPhase, SaemTraceRow,
+    SubjectIsSummary,
 };
 
 // ---------------------------------------------------------------- the request
@@ -112,7 +122,7 @@ pub struct ModelOptions {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PopOptions {
-    /// `foce_i` (the default), `foce` or `fo`.
+    /// `foce_i` (the default), `foce`, `fo` or `saem`.
     pub method: Option<String>,
     /// `full` (the default) or `no_2pi`.
     pub ofv_convention: Option<String>,
@@ -124,6 +134,13 @@ pub struct PopOptions {
     /// The objective and the modes at the given parameters, with no outer iteration.
     #[serde(default)]
     pub evaluate_only: bool,
+    /// Explicit PRNG seed for `method = "saem"` (default [`DEFAULT_SAEM_SEED`]); refused for
+    /// `foce_i`, `foce` and `fo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// SAEM hyperparameters (`method = "saem"` only); refused for `foce_i`, `foce` and `fo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saem: Option<SaemOptions>,
 }
 
 /// One subject, inline: the times are measured from the dose (POP-DAT-01).
@@ -151,6 +168,9 @@ pub enum Method {
     Foce,
     /// First order, η̂ = 0 (POP-OBJ-03).
     Fo,
+    /// Stochastic Approximation Expectation-Maximization (Delyon, Lavielle & Moulines 1999;
+    /// Kuhn & Lavielle 2005).
+    Saem,
 }
 
 /// The constant of the objective (POP-OBJ-05).
@@ -217,6 +237,14 @@ pub struct PopAnswer {
     /// have empty diagnostics (POP-DIA-01). Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics_note: Option<String>,
+    /// A SAEM run only: modified BIC for mixed-effects models,
+    /// `OFV + d_R·ln(m) + d_F·ln(N)` (Delattre–Lavielle–Poursat 2014). Absent for FOCE/FO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bic_lme: Option<f64>,
+    /// A SAEM run only: MCMC acceptance summary, Importance Sampling diagnostics (ESS, MC-SE) and
+    /// trajectory. Absent for FOCE/FO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saem: Option<SaemDiagnostics>,
 }
 
 /// The estimates of a fit, in the user's units.
@@ -581,6 +609,9 @@ pub(crate) fn run_with(
     fail_inner: &dyn Fn(&str) -> bool,
 ) -> Result<PopAnswer, PopError> {
     let setup = Setup::new(request)?;
+    if setup.method == Method::Saem {
+        return saem::run_saem(&setup, request.options.evaluate_only, fail_inner);
+    }
     if request.options.evaluate_only {
         setup.evaluate(fail_inner)
     } else {
@@ -626,6 +657,8 @@ pub(crate) struct Setup {
     pub(crate) printed: String,
     /// Where the start came from (a fit only).
     pub(crate) start_record: Option<StartRecord>,
+    /// Resolved SAEM options (`Some` iff `method == Method::Saem`).
+    pub(crate) saem: Option<saem::options::ResolvedSaemOptions>,
 }
 
 fn method_of(word: Option<&str>) -> Result<Method, PopError> {
@@ -633,9 +666,10 @@ fn method_of(word: Option<&str>) -> Result<Method, PopError> {
         None | Some("foce_i") => Ok(Method::FoceI),
         Some("foce") => Ok(Method::Foce),
         Some("fo") => Ok(Method::Fo),
+        Some("saem") => Ok(Method::Saem),
         Some(other) => Err(invalid(
             "method",
-            format!("unknown method `{other}`; use `foce_i` (the default), `foce` or `fo`"),
+            format!("unknown method `{other}`; use `foce_i` (the default), `foce`, `fo` or `saem`"),
         )),
     }
 }
@@ -1337,6 +1371,27 @@ impl Setup {
         let method = method_of(request.options.method.as_deref())?;
         let convention = convention_of(request.options.ofv_convention.as_deref())?;
         let printed = covariance_of(request.options.covariance.as_deref())?;
+        if method != Method::Saem {
+            if request.options.seed.is_some() {
+                return Err(invalid(
+                    "seed",
+                    "only applies to `method = \"saem\"`; leave `seed` out or set `method` to `saem`",
+                ));
+            }
+            if request.options.saem.is_some() {
+                return Err(invalid(
+                    "saem",
+                    "only applies to `method = \"saem\"`; leave `saem` out or set `method` to `saem`",
+                ));
+            }
+        } else {
+            // Fast-fail validation of SAEM hyperparameters before reading data or running two-stage fits.
+            saem::options::ResolvedSaemOptions::resolve(
+                request.options.seed,
+                request.options.saem.as_ref(),
+                1,
+            )?;
+        }
         let block = block_of(request.omega_shape.as_deref())?;
         let error_model = error_model_of(request.error_model.as_deref())?;
         let structure = structure_of(request)?;
@@ -1383,6 +1438,16 @@ impl Setup {
         };
         let given = error_given(request, error_model)?;
         let subjects = data::subjects(request)?;
+        let n_subj_with_obs = subjects.iter().filter(|s| !s.y.is_empty()).count();
+        let saem = if method == Method::Saem {
+            Some(saem::options::ResolvedSaemOptions::resolve(
+                request.options.seed,
+                request.options.saem.as_ref(),
+                n_subj_with_obs,
+            )?)
+        } else {
+            None
+        };
 
         // POP-INN-03 item 3. The counts are left out of an evaluation that gives every parameter
         // (θ, Ω and ξ): it fits nothing (design choice, see the report of T-153).
@@ -1590,6 +1655,7 @@ impl Setup {
             bounds,
             printed,
             start_record,
+            saem,
         })
     }
 
@@ -1716,6 +1782,8 @@ impl Setup {
             trace: None,
             start: None,
             diagnostics_note: None,
+            bic_lme: None,
+            saem: None,
         }
     }
 
@@ -1860,7 +1928,7 @@ impl Setup {
     }
 
     /// The estimates in the user's units (POP-EST-04, POP-API-01 item 13).
-    fn estimate(&self, p: &Params) -> Estimate {
+    pub(crate) fn estimate(&self, p: &Params) -> Estimate {
         let omega = p.omega();
         let q = self.random_effects.len();
         let mut full = vec![vec![0.0; q]; q];
@@ -1909,7 +1977,7 @@ impl Setup {
     }
 
     /// The standard errors of one kind, from the values in the order of [`Layout::user_names`].
-    fn standard_errors(
+    pub(crate) fn standard_errors(
         &self,
         p: &Params,
         se: &[Option<f64>],
@@ -1986,7 +2054,7 @@ impl Setup {
 }
 
 /// The typical values with the subject's own duration merged in (POP-API-01 item 11).
-fn subject_theta(
+pub(crate) fn subject_theta(
     theta: &BTreeMap<String, f64>,
     s: &Subject,
 ) -> Result<BTreeMap<String, f64>, PopError> {

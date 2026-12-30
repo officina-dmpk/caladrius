@@ -268,6 +268,7 @@ fn setup(
                     let hover = match id {
                         "foce_i" => "First-order conditional estimation with interaction",
                         "foce" => "First-order conditional estimation, without interaction",
+                        "saem" => "Stochastic approximation EM: the exact likelihood, by simulation from a fixed seed",
                         _ => "First order: the random effects at 0",
                     };
                     ui.selectable_value(&mut page.method, id.to_owned(), label)

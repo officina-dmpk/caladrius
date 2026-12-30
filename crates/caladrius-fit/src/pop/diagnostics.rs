@@ -8,10 +8,12 @@
 use crate::ErrorModel;
 use crate::linalg::Mat;
 
-use super::Method;
 use super::data::Subject;
 use super::dense;
 use super::evaluation::{Evaluation, Linearisation, SubjectValue};
+use super::phi::{Coord, Layout};
+use super::structure::Structure;
+use super::{Method, Setup};
 
 /// η-shrinkage and ε-shrinkage.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,4 +190,250 @@ pub(crate) fn criteria(ofv: f64, k: usize, n: usize) -> (Option<f64>, Option<f64
     let aic = ofv + 2.0 * k;
     let bic = ofv + k * caladrius_math::log(n as f64);
     (Some(aic), Some(bic))
+}
+
+/// Partition of the free coordinates of `layout` into `(d_r, d_f)` for Delattre–Lavielle–Poursat
+/// (2014) `BIC_LME`:
+/// - `d_r`: free typical values carrying a random effect plus free elements of `Omega`
+///   (effective sample size `m`, number of active subjects);
+/// - `d_f`: free typical values without a random effect plus free residual error parameters `xi`
+///   (effective sample size `N`, number of observations).
+///
+/// Always satisfies `d_r + d_f == layout.len()` (fixed parameters excluded; bounded parameters
+/// included, matching `POP-DIA-04`).
+pub(crate) fn bic_lme_counts(setup: &Setup, layout: &Layout) -> (usize, usize) {
+    let mut d_r = 0_usize;
+    let mut d_f = 0_usize;
+    for coord in &layout.coords {
+        match coord {
+            Coord::OmegaLog(_) | Coord::OmegaOff(_, _) => d_r += 1,
+            Coord::Xi(_) => d_f += 1,
+            Coord::Theta { name, .. } => {
+                let has_re = match &setup.structure {
+                    Structure::Catalogue(_) => setup.random_effects.contains(name),
+                    Structure::IdentityLinear { z_powers } => {
+                        (name == "theta1" && z_powers.contains(&0))
+                            || (name == "theta2" && z_powers.contains(&1))
+                    }
+                };
+                if has_re {
+                    d_r += 1;
+                } else {
+                    d_f += 1;
+                }
+            }
+        }
+    }
+    (d_r, d_f)
+}
+
+/// Modified BIC for mixed-effects models (Delattre, Lavielle & Poursat 2014):
+/// `BIC_LME = OFV + d_r * ln(m) + d_f * ln(N)`.
+/// Returns `None` when `ofv` is not finite, `n_subjects == 0`, or `n_obs == 0`.
+pub(crate) fn bic_lme(
+    ofv: f64,
+    d_r: usize,
+    d_f: usize,
+    n_subjects: usize,
+    n_obs: usize,
+) -> Option<f64> {
+    if !ofv.is_finite() || n_subjects == 0 || n_obs == 0 {
+        return None;
+    }
+    let val = ofv
+        + (d_r as f64) * caladrius_math::log(n_subjects as f64)
+        + (d_f as f64) * caladrius_math::log(n_obs as f64);
+    val.is_finite().then_some(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::Bounds;
+    use crate::pop::{ModelOptions, PopOptions, PopRequest, Setup, SubjectInput};
+
+    use super::{bic_lme, bic_lme_counts};
+
+    #[test]
+    fn bic_lme_formula_and_none_guards() {
+        assert_eq!(bic_lme(f64::NAN, 3, 2, 10, 50), None);
+        assert_eq!(bic_lme(f64::INFINITY, 3, 2, 10, 50), None);
+        assert_eq!(bic_lme(f64::NEG_INFINITY, 3, 2, 10, 50), None);
+        assert_eq!(bic_lme(100.0, 3, 2, 0, 50), None);
+        assert_eq!(bic_lme(100.0, 3, 2, 10, 0), None);
+
+        let ofv = -42.5;
+        let got = bic_lme(ofv, 4, 3, 12, 72).unwrap();
+        let want = ofv + 4.0 * caladrius_math::log(12.0) + 3.0 * caladrius_math::log(72.0);
+        assert_eq!(got.to_bits(), want.to_bits());
+
+        // Zero free parameters -> BIC_LME == OFV.
+        let got_zero = bic_lme(ofv, 0, 0, 12, 72).unwrap();
+        assert_eq!(got_zero.to_bits(), ofv.to_bits());
+    }
+
+    fn oral_subjects() -> Vec<SubjectInput> {
+        let times = vec![0.5, 1.0, 2.0, 4.0, 8.0];
+        let ys = [
+            vec![Some(2.2), Some(3.8), Some(4.1), Some(2.7), Some(1.1)],
+            vec![Some(1.8), Some(3.2), Some(3.6), Some(2.4), Some(0.9)],
+            vec![Some(2.5), Some(4.2), Some(4.4), Some(2.9), Some(1.3)],
+            vec![Some(2.0), Some(3.5), Some(3.9), Some(2.5), Some(1.0)],
+        ];
+        ys.into_iter()
+            .enumerate()
+            .map(|(i, y)| SubjectInput {
+                id: format!("S{}", i + 1),
+                dose: 100.0,
+                time: times.clone(),
+                y,
+                duration: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bic_lme_counts_catalogue_variants_and_all_error_models() {
+        for (em, xi_init, xi_len) in [
+            ("additive", vec![0.2], 1_usize),
+            ("proportional", vec![0.1], 1_usize),
+            ("combined", vec![0.2, 0.1], 2_usize),
+            ("combined_sd", vec![0.2, 0.1], 2_usize),
+        ] {
+            // Diagonal Omega on (cl, v), non-IIV ka.
+            let mut req = PopRequest {
+                model: Some("pk1.oral_1".to_string()),
+                initial: [
+                    ("cl".to_string(), 1.5),
+                    ("v".to_string(), 15.0),
+                    ("ka".to_string(), 1.2),
+                ]
+                .into_iter()
+                .collect(),
+                random_effects: Some(vec!["cl".to_string(), "v".to_string()]),
+                omega: Some(vec![vec![0.1, 0.0], vec![0.0, 0.1]]),
+                omega_shape: Some("diagonal".to_string()),
+                error_model: Some(em.to_string()),
+                error_init: Some(xi_init.clone()),
+                options: PopOptions::default(),
+                subjects: Some(oral_subjects()),
+                ..PopRequest::default()
+            };
+            let setup = Setup::new(&req).unwrap();
+            let layout = setup.layout();
+            let (d_r, d_f) = bic_lme_counts(&setup, &layout);
+            // d_r = 2 (cl, v) + 2 (omega diag) = 4; d_f = 1 (ka) + xi_len.
+            assert_eq!((d_r, d_f), (4, 1 + xi_len), "diag {em}");
+            assert_eq!(d_r + d_f, layout.len());
+
+            // Bounds do not remove parameters from d_r / d_f.
+            req.bounds.insert(
+                "ka".to_string(),
+                Bounds {
+                    lower: Some(0.1),
+                    upper: Some(5.0),
+                },
+            );
+            req.bounds.insert(
+                "cl".to_string(),
+                Bounds {
+                    lower: Some(0.1),
+                    upper: Some(10.0),
+                },
+            );
+            let setup_b = Setup::new(&req).unwrap();
+            let layout_b = setup_b.layout();
+            assert_eq!(bic_lme_counts(&setup_b, &layout_b), (4, 1 + xi_len));
+            assert_eq!(d_r + d_f, layout_b.len());
+
+            // Block Omega (q = 2 -> 3 free Omega coords).
+            req.omega_shape = Some("block".to_string());
+            let setup_blk = Setup::new(&req).unwrap();
+            let layout_blk = setup_blk.layout();
+            let (dr_blk, df_blk) = bic_lme_counts(&setup_blk, &layout_blk);
+            assert_eq!((dr_blk, df_blk), (5, 1 + xi_len), "block {em}");
+            assert_eq!(dr_blk + df_blk, layout_blk.len());
+        }
+
+        // Fixed ka, fixed omega.v, fixed error `a` on combined diagonal.
+        let req_fixed = PopRequest {
+            model: Some("pk1.oral_1".to_string()),
+            initial: [("cl".to_string(), 1.5), ("v".to_string(), 15.0)]
+                .into_iter()
+                .collect(),
+            random_effects: Some(vec!["cl".to_string(), "v".to_string()]),
+            omega: Some(vec![vec![0.1, 0.0], vec![0.0, 0.04]]),
+            omega_shape: Some("diagonal".to_string()),
+            error_model: Some("combined".to_string()),
+            error_init: Some(vec![0.1, 0.1]),
+            fixed: BTreeMap::from([
+                ("ka".to_string(), 1.2),
+                ("omega.v".to_string(), 0.04),
+                ("a".to_string(), 0.1),
+            ]),
+            options: PopOptions::default(),
+            subjects: Some(oral_subjects()),
+            ..PopRequest::default()
+        };
+        let setup_f = Setup::new(&req_fixed).unwrap();
+        let layout_f = setup_f.layout();
+        let (dr_f, df_f) = bic_lme_counts(&setup_f, &layout_f);
+        // Free: cl, v (2 RE theta), omega.cl (1), xi.b (1) => d_r = 3, d_f = 1.
+        assert_eq!((dr_f, df_f), (3, 1));
+        assert_eq!(dr_f + df_f, layout_f.len());
+    }
+
+    #[test]
+    fn bic_lme_counts_identity_linear_z_powers() {
+        let subjects: Vec<SubjectInput> = (0..6)
+            .map(|i| SubjectInput {
+                id: format!("L{}", i + 1),
+                dose: 1.0,
+                time: vec![0.0, 1.0, 2.0, 3.0],
+                y: vec![Some(10.0), Some(9.2), Some(8.5), Some(7.8)],
+                duration: None,
+            })
+            .collect();
+
+        let make_setup = |z_powers: Vec<u32>, shape: &str, omega: Vec<Vec<f64>>| {
+            let re: Vec<String> = (0..z_powers.len()).map(|k| format!("e{}", k + 1)).collect();
+            let req = PopRequest {
+                model: Some("identity_linear".to_string()),
+                initial: [("theta1".to_string(), 10.0), ("theta2".to_string(), -0.8)]
+                    .into_iter()
+                    .collect(),
+                random_effects: Some(re),
+                omega: Some(omega),
+                omega_shape: Some(shape.to_string()),
+                error_model: Some("additive".to_string()),
+                error_init: Some(vec![0.5]),
+                model_options: ModelOptions {
+                    z_powers: Some(z_powers),
+                },
+                options: PopOptions::default(),
+                subjects: Some(subjects.clone()),
+                ..PopRequest::default()
+            };
+            Setup::new(&req).unwrap()
+        };
+
+        // z_powers = [0]: theta1 has RE, theta2 does not, 1 omega, 1 xi -> d_r = 2, d_f = 2.
+        let s0 = make_setup(vec![0], "diagonal", vec![vec![1.0]]);
+        let l0 = s0.layout();
+        assert_eq!(bic_lme_counts(&s0, &l0), (2, 2));
+        assert_eq!(2 + 2, l0.len());
+
+        // z_powers = [0, 1], block: theta1 & theta2 have RE, 3 block omega, 1 xi -> d_r = 5, d_f = 1.
+        let s01 = make_setup(vec![0, 1], "block", vec![vec![1.0, 0.1], vec![0.1, 0.25]]);
+        let l01 = s01.layout();
+        assert_eq!(bic_lme_counts(&s01, &l01), (5, 1));
+        assert_eq!(5 + 1, l01.len());
+
+        // z_powers = [2], diagonal: neither theta1 nor theta2 has RE, 1 omega, 1 xi -> d_r = 1, d_f = 3.
+        let s2 = make_setup(vec![2], "diagonal", vec![vec![0.5]]);
+        let l2 = s2.layout();
+        assert_eq!(bic_lme_counts(&s2, &l2), (1, 3));
+        assert_eq!(1 + 3, l2.len());
+    }
 }

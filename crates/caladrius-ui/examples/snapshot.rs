@@ -877,6 +877,19 @@ fn pop_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
     add("71-pop-results-light", &|| {
         run(ThemeMode::Light, None, false)
     });
+    // SAEM stopped after a few iterations: the status and what to do.
+    add("87-pop-saem-not-converged-light", &|| {
+        let mut app = demo();
+        if let Some(page) = app.state.pop.as_mut() {
+            page.method = "saem".to_owned();
+            page.kept.insert(
+                "options".to_owned(),
+                serde_json::json!({ "seed": 42, "saem": { "k1": 1, "k2": 1 } }),
+            );
+        }
+        app.perform(vec![Action::RunPopFit]);
+        app
+    });
     add("72-pop-results-dark", &|| run(ThemeMode::Dark, None, false));
     add("73-pop-goodness-of-fit-light", &|| {
         run(ThemeMode::Light, Some(Section::Goodness), false)

@@ -1219,3 +1219,97 @@ S4,1.5,<1.0,100\nS4,5.5,4.0,100\nS4,12.5,2.0,100\nS4,22.0,<1.0,100\n";
         4
     );
 }
+
+#[test]
+fn pop_fit_saem_works_over_mcp_with_seal_and_replay() {
+    let mut s = Server::new();
+    let list = send(
+        &mut s,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    );
+    let pop_tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "pop_fit")
+        .expect("pop_fit tool exposed");
+    let method_enum =
+        pop_tool["inputSchema"]["$defs"]["PopOptions"]["properties"]["method"]["anyOf"][0]["enum"]
+            .as_array()
+            .expect("PopOptions method enum");
+    assert!(
+        method_enum.iter().any(|v| v == "saem"),
+        "expected saem in {method_enum:?}"
+    );
+    assert!(
+        pop_tool["inputSchema"]["$defs"]["PopOptions"]["properties"]
+            .get("seed")
+            .is_some()
+    );
+    assert!(
+        pop_tool["inputSchema"]["$defs"]
+            .get("SaemOptions")
+            .is_some()
+    );
+
+    let csv_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/data/population/event_theoph.csv");
+    let csv = std::fs::read_to_string(&csv_path).unwrap();
+    let imp = call(
+        &mut s,
+        2,
+        "data_import",
+        json!({ "name": "theoph", "csv": csv }),
+    );
+    assert_eq!(imp["result"]["isError"], false, "{imp}");
+    let ws = imp["result"]["structuredContent"]["worksheet"]["id"].clone();
+
+    let run = call(
+        &mut s,
+        3,
+        "pop_fit",
+        json!({
+            "worksheet": ws,
+            "model": "pk1.oral_1",
+            "initial": { "v": 32.0, "cl": 2.8, "ka": 1.5 },
+            "random_effects": ["cl", "v", "ka"],
+            "omega": [[0.09, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.25]],
+            "omega_shape": "diagonal",
+            "error_model": "additive",
+            "error_init": [0.7],
+            "options": {
+                "method": "saem",
+                "seed": 42,
+                "saem": {
+                    "k1": 12,
+                    "k2": 8,
+                    "n_chains": 2,
+                    "burn_in": 2,
+                    "mcmc_steps": [1, 1, 1],
+                    "is_draws": 200,
+                },
+            },
+        }),
+    );
+    assert_jsonrpc(&run);
+    assert_eq!(run["result"]["isError"], false, "{run}");
+    let sc = &run["result"]["structuredContent"];
+    assert_eq!(sc["method"], "saem");
+    assert!(sc["bic_lme"].as_f64().is_some_and(f64::is_finite));
+    assert!(sc["saem"]["mcmc"].is_object());
+    assert!(
+        sc["saem"]["importance_sampling"]["ess_min"]
+            .as_f64()
+            .is_some()
+    );
+    assert!(run["result"]["_meta"][SEAL_KEY]["sha256"].is_string());
+    assert!(
+        !has_digest(&read_by_the_model(&run["result"])),
+        "model-visible reply must not leak seal digest"
+    );
+
+    let replayed = call(&mut s, 4, "project_replay", json!({}))["result"].clone();
+    assert_eq!(replayed["isError"], false, "{replayed}");
+    assert_eq!(replayed["structuredContent"]["verdict"], "verified");
+    assert_eq!(replayed["structuredContent"]["counts"]["matched"], 2);
+}

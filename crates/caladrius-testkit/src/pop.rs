@@ -118,6 +118,143 @@ impl AbsoluteTolerance {
     pub const NAIVE_POP_OFV: AbsoluteTolerance = AbsoluteTolerance { abs: 1e-9 };
 }
 
+// ---------------------------------------------------------------- SAEM tolerances (measured on converged engine)
+
+/// Maximum standardized Monte Carlo error `|OFV_IS - OFV_exact| / mc_se_ofv` for autonomous IS
+/// evaluation (`oracle_pop_saem::level2_autonomous_is_matches_exact_256bit_marginals`).
+/// (1) Measured on 13 `exact/` cases (`is_draws = 5_000`, Student-t df = 5, seed `123_456`): worst
+/// `z = 2.134` (`lin_q2_diag` / `lin_q2_block`), all nonlinear `q = 1` quadrature cases `<= 0.70`.
+/// (2) Reference is 256-bit exact closed-form/trapezoidal quadrature (`error_bound <= 2e-9`); Monte
+/// Carlo precision is the per-case reported `mc_se_ofv` (`0.006`–`0.017`). (3) Standard 3.5-sigma
+/// coverage gate for importance-sampling estimators in open NLME literature (`saemix`, `nlmixr2`).
+pub const SAEM_IS_EXACT_Z: f64 = 3.5;
+
+/// Maximum absolute gap `|OFV_IS - OFV_exact|` for autonomous IS evaluation at `is_draws = 5_000`.
+/// (1) Measured worst gap: `0.035547` (`lin_q2_diag` / `lin_q2_block`); nonlinear `q = 1` worst:
+/// `0.008571`. (2) 256-bit exact reference; reported `mc_se_ofv` up to `0.017`. (3) Bound of `0.08`
+/// gives ~2.25× margin over the worst measured gap and ~4.7× `mc_se_ofv`, matching typical
+/// `saemix` IS precision on 5,000 draws.
+pub const SAEM_IS_EXACT_OFV_ABS: f64 = 0.08;
+
+/// Maximum relative error on typical values `theta` for exact `identity_linear` interior MLEs
+/// (`fit_q1_h38`, `fit_q2_diag`, `fit_q2_block`; `k1 = 300, k2 = 200, is_draws = 5_000`).
+/// (1) Measured worst: `0.00387` (`fit_q1_h38`, `theta2`); `0.00055` (`fit_q2_diag`), `0.00222`
+/// (`fit_q2_block`). (2) 256-bit exact closed-form MLE. (3) `0.01` (1%) gives ~2.6× margin and
+/// reflects standard stochastic-approximation EM MLE accuracy vs deterministic `1e-4` fitting.
+pub const SAEM_FIT_EXACT_THETA_REL: f64 = 0.01;
+
+/// Maximum relative error on `Omega` entries for exact `identity_linear` interior MLEs.
+/// (1) Measured worst: `0.01066` (`fit_q1_h38`), `0.00701` (`fit_q2_diag`), `0.01021`
+/// (`fit_q2_block`). (2) 256-bit exact MLE. (3) `0.025` (2.5%) gives ~2.3× margin; variance
+/// components converge more slowly than fixed effects under SAEM (`saemix` / `nlmixr2` benchmarks).
+pub const SAEM_FIT_EXACT_OMEGA_REL: f64 = 0.025;
+
+/// Maximum relative error on `xi.a` for exact `identity_linear` interior MLEs.
+/// (1) Measured worst: `0.00223` (`fit_q2_diag`); `0.00006` (`fit_q1_h38`), `0.00101`
+/// (`fit_q2_block`). (2) 256-bit exact MLE. (3) `0.005` (0.5%) gives ~2.2× margin, reflecting
+/// closed-form residual variance averaging in SAEM.
+pub const SAEM_FIT_EXACT_XI_REL: f64 = 0.005;
+
+/// Maximum absolute gap on `OFV` for exact `identity_linear` interior MLEs.
+/// (1) Measured worst: `0.00721` (`fit_q2_diag`); `0.00175` (`fit_q1_h38`), `0.00561`
+/// (`fit_q2_block`). (2) 256-bit exact MLE; IS `mc_se_ofv ~ 0.01` at `5_000` draws. (3) `0.02`
+/// gives ~2.8× margin over measured error and ~2× IS Monte Carlo SE.
+pub const SAEM_FIT_EXACT_OFV_ABS: f64 = 0.02;
+
+/// Maximum relative error on stochastic Louis standard errors (`r`, `s`, `sandwich`) against exact
+/// `fit_exact/` `standard_errors`.
+/// (1) Measured worst: `0.04913` (`fit_q2_block`), `0.02269` (`fit_q2_diag`), `0.01844`
+/// (`fit_q1_h38`). (2) Exact 256-bit Hessian/score SEs; Louis `Cov_w` amplifies finite-draw IS noise.
+/// (3) `0.10` (10%) gives ~2.0× margin, aligned with published stochastic Louis FIM variability.
+pub const SAEM_FIT_EXACT_SE_REL: f64 = 0.10;
+
+/// Maximum relative error on `theta` for exact `identity_linear` boundary MLEs
+/// (`fit_q1_boundary`, `fit_q2_diag_boundary`, `fit_q2_block_boundary`; `k1 = 300, k2 = 200`).
+/// (1) Measured worst: `0.01753` (`fit_q2_diag_boundary`, `theta2`); `0.01685` (`fit_q1_boundary`),
+/// `0.00063` (`fit_q2_block_boundary`). (2) 256-bit exact boundary MLE. (3) `0.04` (4%) gives ~2.3×
+/// margin for finite-budget sublinear EM decay toward a zero-variance boundary.
+pub const SAEM_FIT_EXACT_BOUNDARY_THETA_REL: f64 = 0.04;
+
+/// Maximum relative error on `xi.a` for exact `identity_linear` boundary MLEs.
+/// (1) Measured worst: `0.00235` (`fit_q2_diag_boundary`); `0.00169` (`fit_q1_boundary`),
+/// `0.00177` (`fit_q2_block_boundary`). (2) 256-bit exact boundary MLE. (3) `0.01` (1%) gives
+/// ~4.2× margin while staying distinct from interior `SAEM_FIT_EXACT_XI_REL`.
+pub const SAEM_FIT_EXACT_BOUNDARY_XI_REL: f64 = 0.01;
+
+/// Maximum absolute gap on `OFV` for exact `identity_linear` boundary MLEs.
+/// (1) Measured worst: `0.15609` (`fit_q2_diag_boundary`); `0.12849` (`fit_q1_boundary`),
+/// `0.08448` (`fit_q2_block_boundary`). (2) 256-bit exact boundary MLE. (3) `0.35` gives ~2.2×
+/// margin over the sublinear `O(1/k)` boundary approach after `500` SAEM iterations.
+pub const SAEM_FIT_EXACT_BOUNDARY_OFV_ABS: f64 = 0.35;
+
+/// Maximum relative error on 10-replicate mean `cl`/`v`/`ka` vs `sealed_fit/accurate.json`
+/// `quadrature` column (D-06 exact nonlinear likelihood, `pk1.oral_1` + `combined`).
+/// (1) Measured: `cl = 0.00138` (vs FOCE-I bias `+0.0145`), `v = 0.00169`, `ka = 0.00277`.
+/// (2) Reference is adaptive quadrature MLE in `sealed_fit/accurate.json` (`gradient <= 4.3e-5`).
+/// (3) `0.01` (1%) gives ~3.6× margin and cleanly distinguishes unbiased SAEM from FOCE-I on `cl`.
+pub const SAEM_D06_QUADRATURE_THETA_REL: f64 = 0.01;
+
+/// Maximum absolute per-replicate OFV gap vs `sealed_fit/accurate.json` `quadrature` column (D-06).
+/// (1) Measured worst across replicates `1..=10`: `0.28417` (`rep 3`). (2) Quadrature MLE OFV at
+/// `is_draws = 2_000`. (3) `0.6` gives ~2.1× margin for stochastic optimization plus IS noise.
+pub const SAEM_D06_QUADRATURE_OFV_ABS: f64 = 0.6;
+
+/// Maximum relative difference on typical values vs informational `second_look/saemix.json` (10 cases).
+/// (1) Measured worst: `0.0391` (`indometh_additive`); 8 of 10 cases `<= 0.012`. (2) Reference is
+/// `saemix` 3.5 default SAEM run (its own RNG seed and finite iteration count). (3) `0.08` (8%)
+/// gives ~2.0× margin for cross-implementation Monte Carlo variance.
+pub const SAEM_VS_SAEMIX_THETA_REL: f64 = 0.08;
+
+/// Maximum absolute OFV difference vs informational `second_look/saemix.json` (`minus2ll_is`).
+/// (1) Measured worst: `0.1685` (`theoph_proportional`); 9 of 10 cases `<= 0.092`. (2) Both sides
+/// use Importance Sampling (`saemix` 3.5 vs Caladrius `is_draws = 2_000`). (3) `0.5` gives ~3.0×
+/// margin over the measured cross-tool IS difference.
+pub const SAEM_VS_SAEMIX_OFV_ABS: f64 = 0.5;
+
+/// Distance of a SAEM estimate (typical value, variance, error parameter) from the exact maximum of the
+/// marginal likelihood in `saem_exact.json`, in standard errors of the reference.
+/// (1) Measured with the default options, 10 cases and 4 seeds: median `0.02`, worst `0.39`
+/// (`indometh_proportional`, 6 subjects). (2) The reference maximises a quadrature whose own error on the OFV
+/// is given by `ofv_finer`, at most `0.0008`. (3) `0.5` is the rule by which the fit is declared converged (`POP-SAEM-10`: a
+/// predicted decrease of `0.25`, half a standard error), so an estimate beyond it contradicts its status.
+pub const SAEM_EXACT_ESTIMATE_SE: f64 = 0.5;
+
+/// Gap on the OFV vs `saem_exact.json`. (1) Measured as above: median `0.02`, worst `0.18` (`theoph_proportional`). (2) As above.
+/// (3) `0.25`, the predicted decrease up to which a fit is declared converged (`POP-SAEM-10`).
+pub const SAEM_EXACT_OFV_ABS: f64 = 0.25;
+
+/// Relative error of the standard errors of kind `r` vs `saem_exact.json` (inverse Hessian of the quadrature).
+/// (1) Measured as above: median `0.01`, worst `0.12` (`theoph_proportional`, variance of `v`). (2) As above;
+/// a standard error follows the estimate it is computed at, and the estimate moves by up to `0.39` of one.
+/// (3) `0.20`, 1.7 times the worst; `fit_exact/` holds the same matrices to `SAEM_FIT_EXACT_SE_REL` where the
+/// estimate is closer.
+pub const SAEM_EXACT_SE_REL: f64 = 0.20;
+
+/// Maximum relative difference on typical values vs Caladrius `foce_i` across the 4 error models.
+/// (1) Measured worst: `0.0411` (`indometh_additive`); `theoph_combined = 0.0105`,
+/// `theoph_combined_sd = 0.0195`. (2) Deterministic FOCE-I linearisation vs exact marginal SAEM
+/// (known method difference D-06). (3) `0.08` (8%) gives ~1.95× margin.
+pub const SAEM_VS_FOCEI_THETA_REL: f64 = 0.08;
+
+/// Maximum absolute OFV difference vs Caladrius `foce_i` across the 4 error models.
+/// (1) Measured worst: `6.3875` (`theoph_proportional`), `2.2201` (`theoph_combined_sd`),
+/// `2.1827` (`theoph_combined`), `1.2803` (`theoph_additive`). (2) Known method gap between
+/// linearised FOCE-I and exact marginal likelihood (`saemix.json` itself differs from linearisation
+/// by `7.96` on `theoph_proportional`). (3) `8.5` covers that documented method gap without hiding
+/// order-of-magnitude divergence.
+pub const SAEM_VS_FOCEI_OFV_ABS: f64 = 8.5;
+
+/// Maximum relative spread `(max - min) / median` across 5 distinct seeds on `syn_oral_additive`.
+/// (1) Measured: `cl = 0.03292`, `v = 0.01674`. (2) Finite-iteration SAEM stochastic spread at
+/// `k1 = 250, k2 = 150`. (3) `0.06` (6%) gives ~1.8× margin confirming multi-seed stability.
+pub const SAEM_MULTISEED_THETA_SPREAD_REL: f64 = 0.06;
+
+/// Arithmetic identity bound for SAEM derived quantities (`OFV_full - OFV_no_2pi`, `AIC`, `BIC`,
+/// `BIC_LME`).
+/// (1) Floating-point rounding of `N * ln(2*pi)` and log penalties is `< 1e-13`. (2) Exact IEEE-754
+/// arithmetic identity. (3) `1e-9` matches `common/mod.rs` AIC/SBC identity checks.
+pub const SAEM_IDENTITY_ABS: f64 = 1e-9;
+
 // ---------------------------------------------------------------- one-step leave-one-out accuracy
 
 /// The total-core outer Hessian of a population fit (differenced from the total objective) against the sum of
@@ -1034,6 +1171,67 @@ pub fn verify_pop_sealed(sealed: &PopSealed) -> Result<(), OracleError> {
         });
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- informational saemix cross-check
+
+/// One case in `oracle/expected/pop/second_look/saemix.json` (read-only informational reference).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSaemixCase {
+    pub id: String,
+    pub model: String,
+    pub error_model: String,
+    pub random_effects: Vec<String>,
+    pub n_obs: usize,
+    pub seed: u64,
+    pub converged: bool,
+    pub theta_hat: BTreeMap<String, f64>,
+    pub omega_hat: Vec<Vec<f64>>,
+    pub respar: Vec<f64>,
+    pub minus2ll_is: f64,
+    pub minus2ll_lin: f64,
+}
+
+/// Top-level `oracle/expected/pop/second_look/saemix.json`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSaemixFile {
+    pub schema: u32,
+    pub kind: String,
+    pub informational: bool,
+    pub generated_by: String,
+    pub cases: Vec<PopSaemixCase>,
+}
+
+/// Loads `oracle/expected/pop/second_look/saemix.json` (read-only; never mutated).
+pub fn load_pop_saemix() -> Result<PopSaemixFile, OracleError> {
+    json(&pop_dir().join("second_look").join("saemix.json"))
+}
+
+/// One case of `oracle/expected/pop/saem_exact.json`. A variance at 0 has the value 0 and no standard error.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSaemExactCase {
+    pub id: String,
+    pub random_effects: Vec<String>,
+    pub ofv: f64,
+    /// The OFV at the same estimate with more quadrature nodes.
+    pub ofv_finer: f64,
+    pub theta: BTreeMap<String, f64>,
+    pub omega: Vec<f64>,
+    pub xi: f64,
+    pub se_theta: BTreeMap<String, f64>,
+    pub se_omega: Vec<Option<f64>>,
+    pub se_xi: f64,
+}
+
+/// `oracle/expected/pop/saem_exact.json`: the exact maximum of the marginal likelihood by quadrature in R.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopSaemExactFile {
+    pub cases: Vec<PopSaemExactCase>,
+}
+
+/// Loads `oracle/expected/pop/saem_exact.json`.
+pub fn load_pop_saem_exact() -> Result<PopSaemExactFile, OracleError> {
+    json(&pop_dir().join("saem_exact.json"))
 }
 
 // ---------------------------------------------------------------- SHA-256 (FIPS 180-4), for the seal

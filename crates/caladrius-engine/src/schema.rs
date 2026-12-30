@@ -821,7 +821,7 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                 vec![
                     (
                         "method",
-                        nullable(one_of_strings(&["foce_i", "foce", "fo"])),
+                        nullable(one_of_strings(&["foce_i", "foce", "fo", "saem"])),
                     ),
                     (
                         "ofv_convention",
@@ -833,10 +833,201 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
                     ),
                     ("exclude_subjects", array_of(string())),
                     ("evaluate_only", boolean()),
+                    ("seed", nullable(json!({ "type": "integer", "minimum": 0 }))),
+                    ("saem", nullable(reference("SaemOptions"))),
                 ],
                 &[],
             ),
-            "Options of the population fit; every field is optional. method: foce_i (FOCE with interaction, the default), foce or fo. ofv_convention: full (the default, with N ln 2 pi) or no_2pi. covariance: the kind printed in `se`, sandwich (the default), r or s. exclude_subjects: labels of subjects left out. evaluate_only: the objective, the conditional modes and the diagnostics at the given parameters (`initial`, `omega`, `error_init`), with no iteration.",
+            "Options of the population fit; every field is optional. method: foce_i (FOCE with interaction, the default), foce, fo or saem. ofv_convention: full (the default, with N ln 2 pi) or no_2pi. covariance: the kind printed in `se`, sandwich (the default), r or s. exclude_subjects: labels of subjects left out. evaluate_only: the objective, the conditional modes and the diagnostics at the given parameters (`initial`, `omega`, `error_init`), with no iteration. seed and saem apply to method = saem only (refused for foce_i, foce and fo).",
+        ),
+        "SaemOptions" => described(
+            object(
+                vec![
+                    (
+                        "k1",
+                        nullable(json!({ "type": "integer", "minimum": 1, "maximum": 10000 })),
+                    ),
+                    (
+                        "k2",
+                        nullable(json!({ "type": "integer", "minimum": 1, "maximum": 10000 })),
+                    ),
+                    (
+                        "alpha",
+                        nullable(
+                            json!({ "type": "number", "exclusiveMinimum": 0.5, "maximum": 1.0 }),
+                        ),
+                    ),
+                    (
+                        "n_chains",
+                        nullable(json!({ "type": "integer", "minimum": 1, "maximum": 32 })),
+                    ),
+                    (
+                        "burn_in",
+                        nullable(json!({ "type": "integer", "minimum": 0, "maximum": 100 })),
+                    ),
+                    (
+                        "mcmc_steps",
+                        nullable(json!({
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 0, "maximum": 20 },
+                            "minItems": 3,
+                            "maxItems": 3,
+                        })),
+                    ),
+                    (
+                        "is_draws",
+                        nullable(json!({ "type": "integer", "minimum": 100, "maximum": 100000 })),
+                    ),
+                    (
+                        "is_proposal",
+                        nullable(one_of_strings(&["student_t", "gaussian"])),
+                    ),
+                    (
+                        "is_df",
+                        nullable(json!({ "type": "integer", "minimum": 3, "maximum": 100 })),
+                    ),
+                    ("simulated_annealing", nullable(boolean())),
+                    (
+                        "trace_stride",
+                        nullable(json!({ "type": "integer", "minimum": 1, "maximum": 100 })),
+                    ),
+                ],
+                &[],
+            ),
+            "Hyperparameters for method = saem; every field is optional. k1: exploratory iterations (gamma = 1, default 300). k2: smoothing iterations (default 150). alpha: Robbins-Monro exponent in (0.5, 1.0] (default 1.0). n_chains: parallel MCMC chains per subject (default auto). burn_in: initial frozen MCMC sweeps (default 5). mcmc_steps: sweeps per kernel [prior, mv_rw, 1d_rw] (default [2, 2, 2]). is_draws: Importance Sampling draws per subject (default 5000). is_proposal: student_t (default) or gaussian. is_df: Student-t degrees of freedom (default 5, refused for gaussian). simulated_annealing: variance floor during k <= k1 / 2 (default true). trace_stride: recorded iteration stride (default 1).",
+        ),
+        "SaemTraceRow" => object(
+            vec![
+                ("iteration", integer()),
+                ("phase", one_of_strings(&["k1", "k2"])),
+                ("gamma", number()),
+                ("annealing_active", boolean()),
+                (
+                    "parameters",
+                    json!({ "type": "object", "additionalProperties": number() }),
+                ),
+                (
+                    "acceptance",
+                    json!({
+                        "type": "array",
+                        "items": number(),
+                        "minItems": 3,
+                        "maxItems": 3,
+                    }),
+                ),
+            ],
+            &[
+                "iteration",
+                "phase",
+                "gamma",
+                "annealing_active",
+                "parameters",
+                "acceptance",
+            ],
+        ),
+        "SaemMcmcSummary" => object(
+            vec![
+                (
+                    "acceptance_k1",
+                    json!({
+                        "type": "array",
+                        "items": number(),
+                        "minItems": 3,
+                        "maxItems": 3,
+                    }),
+                ),
+                (
+                    "acceptance_k2",
+                    json!({
+                        "type": "array",
+                        "items": number(),
+                        "minItems": 3,
+                        "maxItems": 3,
+                    }),
+                ),
+                ("tau_mv", number()),
+                ("tau_1d", array_of(number())),
+            ],
+            &["acceptance_k1", "acceptance_k2", "tau_mv", "tau_1d"],
+        ),
+        "SaemSubjectIs" => object(
+            vec![
+                ("id", string()),
+                ("ess", number()),
+                ("mc_se_ofv", number()),
+                ("ebe_fallback", boolean()),
+            ],
+            &["id", "ess", "mc_se_ofv", "ebe_fallback"],
+        ),
+        "SaemIsSummary" => object(
+            vec![
+                ("proposal", one_of_strings(&["student_t", "gaussian"])),
+                ("df", integer()),
+                ("draws", integer()),
+                ("log_likelihood", number()),
+                ("ofv", number()),
+                ("mc_se_log_likelihood", number()),
+                ("mc_se_ofv", number()),
+                ("ess_min", number()),
+                ("ess_median", number()),
+                ("ess_ratio_min", number()),
+                ("rejected_draws", integer()),
+                ("per_subject", array_of(reference("SaemSubjectIs"))),
+                ("flags", array_of(string())),
+            ],
+            &[
+                "proposal",
+                "draws",
+                "log_likelihood",
+                "ofv",
+                "mc_se_log_likelihood",
+                "mc_se_ofv",
+                "ess_min",
+                "ess_median",
+                "ess_ratio_min",
+                "rejected_draws",
+                "per_subject",
+                "flags",
+            ],
+        ),
+        "SaemDiagnostics" => object(
+            vec![
+                ("seed", integer()),
+                ("rng_spec", string()),
+                ("k1", integer()),
+                ("k2", integer()),
+                ("alpha", number()),
+                ("n_chains", integer()),
+                ("burn_in", integer()),
+                (
+                    "mcmc_steps",
+                    json!({
+                        "type": "array",
+                        "items": integer(),
+                        "minItems": 3,
+                        "maxItems": 3,
+                    }),
+                ),
+                ("simulated_annealing", boolean()),
+                ("ebe_fallbacks", integer()),
+                ("predicted_ofv_decrease", number()),
+                ("mcmc", reference("SaemMcmcSummary")),
+                ("importance_sampling", reference("SaemIsSummary")),
+                ("trace", array_of(reference("SaemTraceRow"))),
+            ],
+            &[
+                "seed",
+                "rng_spec",
+                "k1",
+                "k2",
+                "alpha",
+                "n_chains",
+                "burn_in",
+                "mcmc_steps",
+                "simulated_annealing",
+                "ebe_fallbacks",
+                "importance_sampling",
+            ],
         ),
         "PopEstimate" => described(
             json!({
@@ -1055,7 +1246,7 @@ pub(crate) fn pop_fit_result(extra: Vec<(&str, Value)>, extra_required: &[&str])
                 "evaluated",
             ]),
         ),
-        ("method", one_of_strings(&["foce_i", "foce", "fo"])),
+        ("method", one_of_strings(&["foce_i", "foce", "fo", "saem"])),
         ("ofv_convention", one_of_strings(&["full", "no_2pi"])),
         ("ofv", number()),
         ("n_subjects", integer()),
@@ -1074,6 +1265,8 @@ pub(crate) fn pop_fit_result(extra: Vec<(&str, Value)>, extra_required: &[&str])
         ("k", integer()),
         ("aic", nullable(number())),
         ("bic", nullable(number())),
+        ("bic_lme", nullable(number())),
+        ("saem", reference("SaemDiagnostics")),
         ("estimate", reference("PopEstimate")),
         ("se", reference("PopStandardErrors")),
         (

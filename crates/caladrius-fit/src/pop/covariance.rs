@@ -13,8 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::linalg::{Mat, symmetric_eigenvalues};
 
-use super::outer::{Outcome, Problem, Status, principal, spd_inverse};
+use super::Setup;
+use super::outer::{
+    Outcome, Problem, Status, collapsed_coords, held_variances_for, principal, spd_inverse,
+};
 use super::phi::{Coord, Layout, at};
+use super::saem::convergence::is_determined;
 
 /// The ratio ω̂_k/ω_k⁰ (standard deviations, the fitted value over the start used) below which the
 /// flag `omega_collapse` is raised (POP-EST-04). OP-11, waits for Q-026. Measured (T-154): on the
@@ -179,7 +183,7 @@ fn correlation_of(c: &Mat, keep: &[usize]) -> Mat {
 /// The flags of POP-EST-04 that do not need the matrices.
 fn flags(
     status: Status,
-    iterations: usize,
+    slow_convergence: bool,
     counts: &Counts,
     p: usize,
     collapsed: bool,
@@ -189,7 +193,7 @@ fn flags(
     if status == Status::AtBound {
         out.push("at_bound");
     }
-    // Both are false when the fit did not converge.
+    // Both are false when a FOCE or FO fit did not converge.
     if collapsed {
         out.push("omega_collapse");
     }
@@ -213,13 +217,37 @@ fn flags(
     if counts.n <= counts.theta_free + counts.xi_free + counts.omega_free {
         out.push("few_observations");
     }
-    if iterations > SLOW_ITERATIONS {
+    if slow_convergence {
         out.push("slow_convergence");
     }
     out.into_iter().map(str::to_string).collect()
 }
 
-/// The covariance block and the standard errors at the end of a fit.
+/// Optional refinement callback applied to the free-block Hessian `R` (`Some` for FOCE/FO Q-033).
+pub(crate) type RefineHessian<'a> = dyn Fn(&[usize], &Mat) -> Mat + 'a;
+
+/// Precomputed Hessian `R` (on unbound coordinates) and per-subject OFV gradients `g_i` passed
+/// into [`assemble_covariance`] by FOCE/FO and SAEM.
+pub(crate) struct MatrixCovarianceInput<'a> {
+    pub setup: &'a Setup,
+    pub layout: &'a Layout,
+    pub phi: &'a [f64],
+    pub status: Status,
+    pub slow_convergence: bool,
+    pub printed: &'a str,
+    pub counts: &'a Counts,
+    /// `Some(r_unbound)` when converged and finite; `None` when not converged or non-finite.
+    pub r_unbound: Option<Mat>,
+    /// Per-subject OFV gradients `g_i` (each length `layout.len()`, in dataset subject order).
+    pub per_subject_g: Option<&'a [Vec<f64>]>,
+    /// Optional refinement of `R` on `(free, plain)` (`Some` for FOCE/FO Q-033, `None` for SAEM).
+    pub refine_r: Option<&'a RefineHessian<'a>>,
+    /// The variances at 0 when the caller has found them (SAEM), reported even when the fit did not
+    /// converge; `None` to find them here, by [`held_variances_for`] (FOCE/FO).
+    pub held: Option<Vec<usize>>,
+}
+
+/// The covariance block and the standard errors at the end of a FOCE/FO fit.
 pub(crate) fn covariance(
     problem: &Problem<'_>,
     outcome: &Outcome,
@@ -228,12 +256,6 @@ pub(crate) fn covariance(
 ) -> Errors {
     let layout: &Layout = problem.layout;
     let p_all = layout.len();
-    let params = layout.params(&outcome.phi);
-    let n_user = layout.user_values(&params).len();
-    let names = layout.user_names(
-        &problem.setup.random_effects,
-        super::error_keys(problem.setup.error_model),
-    );
     // R over the coordinates not on a bound (FIT-BND-02: the others are conditioned on), when the
     // fit converged: its diagonal says which variances are at 0.
     let converged = matches!(outcome.status, Status::Converged | Status::AtBound);
@@ -245,26 +267,69 @@ pub(crate) fn covariance(
         Some((set, r)) if *set == unbound => Ok(r.clone()),
         _ => problem.hessian(&outcome.phi, &unbound, &warm),
     });
-    let gone = match &whole {
-        Some(Ok(r)) => problem.held_variances(&outcome.phi, &unbound, r),
-        Some(Err(_)) => problem.collapsed(&outcome.phi),
-        None => Vec::new(),
+    let refine =
+        |free: &[usize], plain: &Mat| problem.covariance_hessian(&outcome.phi, free, &warm, plain);
+    assemble_covariance(MatrixCovarianceInput {
+        setup: problem.setup,
+        layout,
+        phi: &outcome.phi,
+        status: outcome.status,
+        slow_convergence: outcome.iterations > SLOW_ITERATIONS,
+        printed,
+        counts,
+        r_unbound: whole.and_then(Result::ok),
+        per_subject_g: outcome.gradient.as_ref().map(|g| g.per_subject.as_slice()),
+        refine_r: Some(&refine),
+        held: None,
+    })
+}
+
+/// Shared covariance assembler (`POP-COV-01` to `POP-COV-04`, `#34`–`#37` collapse conditioning and
+/// strict SPD refusal) used by both FOCE/FO and SAEM.
+pub(crate) fn assemble_covariance(input: MatrixCovarianceInput<'_>) -> Errors {
+    let setup = input.setup;
+    let layout = input.layout;
+    let phi = input.phi;
+    let printed = input.printed;
+    let counts = input.counts;
+    let p_all = layout.len();
+    let params = layout.params(phi);
+    let n_user = layout.user_values(&params).len();
+    let names = layout.user_names(&setup.random_effects, super::error_keys(setup.error_model));
+    let converged = matches!(input.status, Status::Converged | Status::AtBound);
+    let unbound: Vec<usize> = (0..p_all).filter(|&j| !layout.on_bound(phi, j)).collect();
+    let found = input.held.is_some();
+    let gone = if let Some(held) = input.held {
+        held
+    } else if !converged {
+        Vec::new()
+    } else if let Some(r) = &input.r_unbound {
+        held_variances_for(layout, &setup.start, phi, &unbound, r)
+    } else {
+        collapsed_coords(layout, &setup.start, phi)
     };
     let held = |k: usize| {
         gone.iter()
             .any(|&j| layout.coords.get(j) == Some(&Coord::OmegaLog(k)))
     };
     let at_zero: Vec<bool> = (0..counts.omega_sd.len())
-        .map(|k| held(k) && counts.variance_collapsed(k))
+        .map(|k| held(k) && (counts.variance_collapsed(k) || (found && !layout.block)))
         .collect();
     let flags = flags(
-        outcome.status,
-        outcome.iterations,
+        input.status,
+        input.slow_convergence,
         counts,
         p_all,
         at_zero.contains(&true),
         layout.block && !gone.is_empty(),
     );
+    let collapsed: Vec<String> = gone
+        .iter()
+        .filter_map(|&j| match layout.coords.get(j) {
+            Some(Coord::OmegaLog(k)) => setup.random_effects.get(*k).cloned(),
+            _ => None,
+        })
+        .collect();
     let empty = |why: &str| Errors {
         block: CovarianceBlock {
             printed: printed.to_string(),
@@ -286,7 +351,7 @@ pub(crate) fn covariance(
             condition_number: None,
             rse: BTreeMap::new(),
             flags: flags.clone(),
-            collapsed: Vec::new(),
+            collapsed: collapsed.clone(),
         },
         by_kind: ["sandwich", "r", "s"]
             .iter()
@@ -294,10 +359,10 @@ pub(crate) fn covariance(
             .collect(),
         correlations_by_kind: BTreeMap::new(),
     };
-    let Some(whole) = whole else {
+    if !converged {
         return empty("not_converged");
-    };
-    let (Some(gradient), Ok(whole)) = (&outcome.gradient, whole) else {
+    }
+    let (Some(per_subject_g), Some(whole)) = (input.per_subject_g, input.r_unbound) else {
         return empty("non_finite");
     };
     // A variance at 0 is conditioned on, like a parameter on a bound: its log cannot reach 0, and
@@ -317,18 +382,26 @@ pub(crate) fn covariance(
         .collect();
     let pf = free.len();
     let plain = principal(&whole, &keep);
-    let r = problem.covariance_hessian(&outcome.phi, &free, &warm, &plain);
+    let r = match input.refine_r {
+        Some(refine) => refine(&free, &plain),
+        None => plain,
+    };
     // S over the free set, in subject order (POP-DET-01).
     let mut s = Mat::zeros(pf, pf);
-    for g in &gradient.per_subject {
+    for g in per_subject_g {
         for (a, &ja) in free.iter().enumerate() {
             for (b, &jb) in free.iter().enumerate() {
                 s.set(a, b, s.at(a, b) + at(g, ja) * at(g, jb));
             }
         }
     }
-    let r_inv = spd_inverse(&r);
-    let s_inv = spd_inverse(&s);
+    let inverse = |a: &Mat| {
+        (!found || is_determined(a))
+            .then(|| spd_inverse(a))
+            .flatten()
+    };
+    let r_inv = inverse(&r);
+    let s_inv = inverse(&s);
     let m = counts.m;
     let phi_kinds: [(&str, Result<Mat, &str>); 3] = [
         (
@@ -380,13 +453,6 @@ pub(crate) fn covariance(
             (!gone.is_empty() && at_one)
                 || at_zero.get(i) == Some(&true)
                 || at_zero.get(j) == Some(&true)
-        })
-        .collect();
-    let collapsed: Vec<String> = gone
-        .iter()
-        .filter_map(|&j| match layout.coords.get(j) {
-            Some(Coord::OmegaLog(k)) => problem.setup.random_effects.get(*k).cloned(),
-            _ => None,
         })
         .collect();
     let labels: Vec<String> = moving
