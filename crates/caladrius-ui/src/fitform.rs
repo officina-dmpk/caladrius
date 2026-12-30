@@ -269,6 +269,24 @@ pub fn workspace(
                 {
                     actions.push(Action::RunFit);
                 }
+                let can_export = page.analysis.is_some() && page.ok().is_some();
+                ui.add_enabled_ui(can_export, |ui| {
+                    egui::containers::menu::MenuButton::new("Export CSV…").ui(ui, |ui| {
+                        for (table, label) in [
+                            ("fit.parameters", "Parameters"),
+                            ("fit.observations", "Predicted & residuals"),
+                            ("fit.trace", "Minimization trace"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                actions.push(Action::ExportTable {
+                                    table: table.to_owned(),
+                                    analysis: page.analysis,
+                                    worksheet: None,
+                                });
+                            }
+                        }
+                    });
+                });
                 let subjects: Vec<(&str, &str)> = info
                     .subjects
                     .iter()

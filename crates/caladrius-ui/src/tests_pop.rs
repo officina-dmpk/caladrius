@@ -1034,5 +1034,9 @@ fn every_part_draws_after_fo_in_both_themes_and_both_axes() {
         }
         h.run();
     }
+    if let Some(page) = h.state_mut().state.pop.as_mut() {
+        page.plot_tab = pop::PopPlotTab::Goodness;
+    }
+    h.run();
     assert!(h.get_all_by_label("No individual prediction after FO (it fits with η = 0): run FOCE or FOCEI for this plot.").count() == 3);
 }

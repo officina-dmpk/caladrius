@@ -263,6 +263,15 @@ pub enum Section {
     Individual,
 }
 
+/// Active tab of the right-hand plot pane on the population fit workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PopPlotTab {
+    #[default]
+    Goodness,
+    Individual,
+}
+
 /// The state of the population-fit page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PopPage {
@@ -294,6 +303,8 @@ pub struct PopPage {
     /// holds it.
     #[serde(default)]
     pub kept: serde_json::Map<String, Value>,
+    #[serde(default)]
+    pub plot_tab: PopPlotTab,
     #[serde(skip)]
     pub run: Option<PopRun>,
     #[serde(skip)]
@@ -317,6 +328,7 @@ impl PopPage {
             duration: String::new(),
             file_durations: FileDurations::default(),
             kept: serde_json::Map::new(),
+            plot_tab: PopPlotTab::default(),
             run: None,
             error: None,
             jump: None,
@@ -402,6 +414,7 @@ impl PopPage {
                 .to_owned(),
             initial,
             kept,
+            plot_tab: PopPlotTab::default(),
             run: None,
             error: None,
             jump: None,

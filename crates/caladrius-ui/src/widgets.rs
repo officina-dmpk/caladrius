@@ -97,12 +97,9 @@ pub fn units_line(ui: &mut Ui, tokens: &Tokens, info: &WorksheetInfo) {
 
 pub fn error_box(ui: &mut Ui, tokens: &Tokens, text: &str) {
     let c = &tokens.colors;
-    tokens
-        .card_frame()
-        .stroke(egui::Stroke::new(tokens.stroke.medium, c.error.color()))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(c.error.color()));
-        });
+    tokens.banner_frame(c.panel_alt, c.error).show(ui, |ui| {
+        ui.label(RichText::new(text).color(c.error.color()));
+    });
 }
 
 /// The banner of a result that no longer matches its inputs, with the button to run it again.
@@ -309,4 +306,99 @@ pub fn pane_header(ui: &mut Ui, tokens: &Tokens, title: &str, right: impl FnOnce
         r.bottom(),
         egui::Stroke::new(tokens.stroke.thin, c.border.color()),
     );
+}
+
+/// Non-wrapping monospace cell for horizontally scrollable grids where `Layout::right_to_left`
+/// would collide when the table is wider than the viewport.
+pub fn mono_cell(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: impl Into<String>,
+    color: egui::Color32,
+    strong: bool,
+) {
+    let mut rich = RichText::new(text.into())
+        .size(tokens.font.small)
+        .monospace()
+        .color(color);
+    if strong {
+        rich = rich.strong();
+    }
+    ui.add(egui::Label::new(rich).extend());
+}
+
+/// Balanced default height for a single primary plot, capped so tall windows keep good proportions.
+pub fn balanced_plot_height(ui: &Ui, tokens: &Tokens, min_height: f32) -> f32 {
+    let target = ui.available_width() * tokens.size.plot_aspect_ratio;
+    target.clamp(
+        min_height,
+        tokens.size.plot_max_default_height.max(min_height),
+    )
+}
+
+/// Reads the user's dragged plot height override if present, else returns the clamped default.
+pub fn resizable_plot_height(
+    ui: &Ui,
+    id: egui::Id,
+    tokens: &Tokens,
+    min_height: f32,
+    default_height: f32,
+) -> f32 {
+    let ceiling = tokens.size.plot_max_height.max(min_height);
+    if let Some(saved) = ui.data(|d| d.get_temp::<f32>(id)) {
+        saved.clamp(min_height, ceiling)
+    } else {
+        let def_cap = tokens.size.plot_max_default_height.max(min_height);
+        default_height.clamp(min_height, def_cap)
+    }
+}
+
+/// Draggable bottom resize strip under a plot. Drag vertically to resize; double-click to reset.
+pub fn plot_resize_handle(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    id: egui::Id,
+    current_height: f32,
+    min_height: f32,
+) {
+    let c = &tokens.colors;
+    let width = ui.available_width();
+    let height = tokens.size.resize_handle_height;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
+    let response = response.on_hover_text("Drag vertically to resize plot (double-click to reset)");
+    let active = response.hovered() || response.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let line_color = if active {
+        c.accent.color()
+    } else {
+        c.border.color()
+    };
+    let grip_color = if active {
+        c.accent.color()
+    } else {
+        c.text_muted.color()
+    };
+    let cy = rect.center().y;
+    let cx = rect.center().x;
+    let half = tokens.size.resize_grip_width * 0.5;
+    ui.painter().hline(
+        rect.x_range(),
+        cy,
+        egui::Stroke::new(tokens.stroke.thin, line_color),
+    );
+    ui.painter().hline(
+        (cx - half)..=(cx + half),
+        cy,
+        egui::Stroke::new(tokens.stroke.thick, grip_color),
+    );
+    if response.double_clicked() {
+        ui.data_mut(|d| d.remove::<f32>(id));
+    } else if response.dragged() {
+        let ceiling = tokens.size.plot_max_height.max(min_height);
+        let next = (current_height + response.drag_delta().y).clamp(min_height, ceiling);
+        ui.data_mut(|d| d.insert_temp(id, next));
+    }
 }

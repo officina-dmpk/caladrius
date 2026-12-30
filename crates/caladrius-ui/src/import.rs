@@ -212,16 +212,13 @@ pub fn screen(ui: &mut Ui, tokens: &Tokens, p: &mut PendingImport, actions: &mut
     });
     if let Some(error) = &p.error {
         ui.add_space(tokens.spacing.medium);
-        tokens
-            .card_frame()
-            .stroke(egui::Stroke::new(tokens.stroke.medium, c.error.color()))
-            .show(ui, |ui| {
-                ui.label(RichText::new(error).color(c.error.color()));
-                ui.label(
-                    RichText::new("Change the separator or the decimal mark above, or fix the file and open it again.")
-                        .color(c.text_muted.color()),
-                );
-            });
+        tokens.banner_frame(c.panel_alt, c.error).show(ui, |ui| {
+            ui.label(RichText::new(error).color(c.error.color()));
+            ui.label(
+                RichText::new("Change the separator or the decimal mark above, or fix the file and open it again.")
+                    .color(c.text_muted.color()),
+            );
+        });
     }
     if p.needs_choice {
         ui.add_space(tokens.spacing.medium);
@@ -239,7 +236,7 @@ pub fn screen(ui: &mut Ui, tokens: &Tokens, p: &mut PendingImport, actions: &mut
     ui.add_space(tokens.spacing.medium);
     let count = p.readings.len();
     for (i, reading) in p.readings.clone().iter().enumerate() {
-        tokens.card_frame().show(ui, |ui| {
+        tokens.inset_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 if (count > 1 || !reading.checks.is_empty()) && ui.radio(p.chosen == i, "").clicked() {
                     p.chosen = i;

@@ -490,12 +490,19 @@ pub fn drawing(ui: &mut Ui, tokens: &Tokens, run: &PlotRun, id: u64) {
     legend(ui, tokens, run);
     let cols = columns(run, ui.available_width(), tokens.size.plot_panel_min_width);
     let single_row = run.panels.len() <= cols;
-    let height = if single_row {
-        (ui.available_height() - tokens.size.header_bar_height - tokens.spacing.xlarge)
-            .max(tokens.size.plot_min_height)
+    let plot_id = egui::Id::unique(("plot-page-h", id));
+    let default_h = if single_row {
+        crate::widgets::balanced_plot_height(ui, tokens, tokens.size.plot_min_height)
     } else {
         tokens.size.plot_min_height
     };
+    let height = crate::widgets::resizable_plot_height(
+        ui,
+        plot_id,
+        tokens,
+        tokens.size.plot_min_height,
+        default_h,
+    );
     for (row, chunk) in run.panels.chunks(cols).enumerate() {
         ui.columns(cols, |uis| {
             for (k, (p, col)) in chunk.iter().zip(uis.iter_mut()).enumerate() {
@@ -503,6 +510,7 @@ pub fn drawing(ui: &mut Ui, tokens: &Tokens, run: &PlotRun, id: u64) {
             }
         });
     }
+    crate::widgets::plot_resize_handle(ui, tokens, plot_id, height, tokens.size.plot_min_height);
     for note in &run.notes {
         ui.label(RichText::new(note).small().color(c.text_muted.color()));
     }
@@ -753,6 +761,17 @@ pub fn workspace(ui: &mut Ui, tokens: &Tokens, page: &PlotPage, actions: &mut Ve
                     && let Some(id) = page.analysis
                 {
                     actions.push(Action::ExportPlot(id));
+                }
+                if ui
+                    .add_enabled(can_export, egui::Button::new("Export CSV…"))
+                    .on_hover_text("Export the plotted points table as CSV")
+                    .clicked()
+                {
+                    actions.push(Action::ExportTable {
+                        table: "plot.points".to_owned(),
+                        analysis: page.analysis,
+                        worksheet: None,
+                    });
                 }
             });
         });

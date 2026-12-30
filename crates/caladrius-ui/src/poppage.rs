@@ -1,21 +1,23 @@
-//! The population-fit page, read from top to bottom: the setup (worksheet, model, random effects,
-//! error model, method, optional starting values, Run), then the results: one status line, the
-//! estimates, the second look in R when the fit is a reference case, the goodness-of-fit plots and
-//! the individual fits. Every number is a field of the engine's answer (or of the R outputs of the
-//! second look), formatted by `fmt`; this file only lays them out.
+//! The population-fit page in Style 4 flat hairline layout: a collapsible right `SETTINGS`
+//! inspector (worksheet, model, random effects, error model, method, optional starting values),
+//! a resizable left results pane (status line, quick section links, estimates, optional second
+//! look in R), and a right plot pane (`Goodness of fit` / `Individual fits` with user-resizable
+//! plots). Every number is a field of the engine's answer (or of the R outputs of the second
+//! look), formatted by `fmt`; this file only lays them out.
 
 use egui::{RichText, Ui};
 
 use crate::app::Action;
-use crate::fitplots::scale_switch;
 use crate::fmt;
 use crate::model::{AnalysisEntry, WorksheetEntry, WorksheetInfo};
-use crate::modelinfo;
+use crate::modelinfo::{self, ParameterSet};
 use crate::modelpick;
-use crate::pop::{self, Estimate, PopPage, PopRun, SecondLook, Section, Summary};
+use crate::pop::{self, Estimate, PopPage, PopPlotTab, PopRun, SecondLook, Section, Summary};
 use crate::popplots;
 use crate::theme::Tokens;
-use crate::widgets::{combo, error_box, stale_banner};
+use crate::widgets::{
+    combo, error_box, inspector_section, mono_cell, num_cell, pane_header, stale_banner,
+};
 
 /// What the page reads from the project besides its own state.
 pub struct Context<'a> {
@@ -26,96 +28,51 @@ pub struct Context<'a> {
     pub worksheets: &'a [WorksheetEntry],
 }
 
-/// The page body.
-pub fn central(
+/// The collapsible right `SETTINGS` inspector for a population fit.
+pub fn inspector(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut PopPage,
     cx: Context,
-    log_axis: &mut bool,
-    actions: &mut Vec<Action>,
-) {
-    let title = cx
-        .entry
-        .map_or_else(|| "New population fit".to_owned(), |e| e.label.clone());
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(tokens.font.title).strong());
-        validation_tag(ui, tokens);
-    });
-    let status = cx.entry.map(|e| e.status.clone()).unwrap_or_default();
-    stale_banner(ui, tokens, &status, page.analysis, actions);
-    setup(ui, tokens, page, &cx, actions);
-    if let Some(error) = &page.error {
-        ui.add_space(tokens.spacing.small);
-        error_box(ui, tokens, error);
-    }
-    let PopPage { run, jump, .. } = page;
-    match run {
-        Some(run) => results(ui, tokens, run, jump, cx.info, log_axis),
-        None => {
-            ui.add_space(tokens.spacing.medium);
-            ui.label(
-                RichText::new("The estimates, the goodness of fit and the individual fits appear here once the model has been fitted.")
-                    .color(tokens.colors.text_muted.color()),
-            );
-        }
-    }
-}
-
-/// The small tag beside the title.
-fn validation_tag(ui: &mut Ui, tokens: &Tokens) {
-    let c = &tokens.colors;
-    tokens
-        .tag_frame()
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new("in validation")
-                    .small()
-                    .color(c.text_muted.color()),
-            );
-        })
-        .response
-        .on_hover_text(
-            "The population fit is new in this version: its validation against the reference tools is in progress.",
-        );
-}
-
-// ---- setup -------------------------------------------------------------------------------------
-
-/// One line of the setup, as tall as a control (a combo box, a text field), its content centred:
-/// the label of a row and the controls beside it sit on one line.
-fn line<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
-    let height =
-        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-    ui.horizontal(|ui| {
-        ui.set_min_height(height);
-        body(ui)
-    })
-    .inner
-}
-
-/// The label of a setup row.
-fn row_label(ui: &mut Ui, text: &str) {
-    line(ui, |ui| ui.label(text));
-}
-
-fn setup(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    page: &mut PopPage,
-    cx: &Context,
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
     let muted = c.text_muted.color();
     let extravascular = page.model_info().is_some_and(|m| m.input.extravascular());
-    ui.add_space(tokens.spacing.medium);
-    egui::Grid::new("pop-setup")
-        .num_columns(2)
-        .spacing([tokens.spacing.large, tokens.spacing.medium])
+
+    let bar = tokens.hairline_bar_frame(c.panel_alt).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("SETTINGS")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide settings")
+                    .clicked()
+                {
+                    actions.push(Action::ToggleInspector);
+                }
+            });
+        });
+    });
+    let r = bar.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
+    egui::ScrollArea::vertical()
+        .id_salt("pop-inspector-scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            row_label(ui, "Worksheet");
-            line(ui, |ui| {
+            inspector_section(ui, tokens, "Model & data", |ui| {
+                ui.label(RichText::new("Worksheet").size(tokens.font.small).color(muted));
                 let ids: Vec<(String, String)> = cx
                     .worksheets
                     .iter()
@@ -139,20 +96,22 @@ fn setup(
                             if n == 1 { "" } else { "s" },
                             w.rows
                         ))
+                        .size(tokens.font.small)
                         .color(muted),
                     );
                     if n < 2 {
                         ui.label(
-                            RichText::new("a population fit needs several subjects (a subject column)")
-                                .color(c.warning.color()),
+                            RichText::new(
+                                "a population fit needs several subjects (a subject column)",
+                            )
+                            .size(tokens.font.small)
+                            .color(c.warning.color()),
                         );
                     }
                 }
-            });
-            ui.end_row();
 
-            row_label(ui, "Model");
-            line(ui, |ui| {
+                ui.add_space(tokens.spacing.small);
+                ui.label(RichText::new("Model").size(tokens.font.small).color(muted));
                 let labels: Vec<(&str, String)> =
                     pop::models().map(|m| (m.id, pop::model_label(m))).collect();
                 let choices: Vec<(&str, &str)> =
@@ -160,32 +119,38 @@ fn setup(
                 if let Some(id) = combo(ui, "pop-model", &page.model, &choices) {
                     page.set_model(&id);
                 }
-                ui.label(RichText::new(&page.model).monospace().color(muted));
-            });
-            ui.end_row();
+                ui.label(
+                    RichText::new(&page.model)
+                        .size(tokens.font.small)
+                        .monospace()
+                        .color(muted),
+                );
 
-            if page.takes_duration() {
-                row_label(ui, "Infusion duration");
-                let given = page.estimates_duration() || page.file_durations.complete();
-                line(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut page.duration)
-                            .hint_text(if given {
-                                "auto"
-                            } else {
-                                "required"
-                            })
-                            .desired_width(tokens.size.short_field_width),
+                if page.takes_duration() {
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new("Infusion duration")
+                            .size(tokens.font.small)
+                            .color(muted),
                     );
-                    let unit = modelpick::unit_of("time", cx.info);
-                    if !unit.is_empty() {
-                        ui.label(RichText::new(unit).color(muted));
-                    }
+                    let given = page.estimates_duration() || page.file_durations.complete();
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut page.duration)
+                                .hint_text(if given { "auto" } else { "required" })
+                                .desired_width(tokens.size.short_field_width),
+                        );
+                        let unit = modelpick::unit_of("time", cx.info);
+                        if !unit.is_empty() {
+                            ui.label(RichText::new(unit).size(tokens.font.small).color(muted));
+                        }
+                    });
                     let file = &page.file_durations;
                     let typed = !page.duration.trim().is_empty();
                     if page.estimates_duration() {
                         ui.label(
                             RichText::new("empty: estimated, as in the stored analysis")
+                                .size(tokens.font.small)
                                 .color(muted),
                         );
                     } else if !typed && file.complete() {
@@ -194,158 +159,405 @@ fn setup(
                                 "empty: each subject's own, from its dose row ({})",
                                 file.text()
                             ))
+                            .size(tokens.font.small)
                             .color(muted),
                         );
                     } else {
-                        ui.label(RichText::new("held for every subject").color(muted));
+                        ui.label(
+                            RichText::new("held for every subject")
+                                .size(tokens.font.small)
+                                .color(muted),
+                        );
                         if typed && file.given > 0 {
                             ui.label(
                                 RichText::new(format!(
                                     "replaces the durations of the dose rows ({})",
                                     file.text()
                                 ))
+                                .size(tokens.font.small)
                                 .color(c.warning.color()),
                             );
                         }
                     }
-                });
-                ui.end_row();
-            }
+                }
 
-            row_label(ui, "Random effects");
-            line(ui, |ui| {
-                for name in page.parameters() {
-                    let label = modelinfo::parameter_label(name, extravascular);
-                    let mut on = page.random_effects.iter().any(|r| r == name);
-                    if !pop::takes_random_effect(name) {
-                        // The engine takes no random effect on the lag time or on the duration of
-                        // a zero-order input in this version (POP-MOD-02). A stored fit that has
-                        // one can still be unticked.
-                        let why = if name == "tlag" {
-                            "No random effect on the lag time in this version: it is a shared typical value"
-                        } else {
-                            "No random effect on the duration of the zero-order input in this version: it is a shared typical value"
-                        };
+                ui.add_space(tokens.spacing.small);
+                ui.label(
+                    RichText::new("Random effects")
+                        .size(tokens.font.small)
+                        .color(muted),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for name in page.parameters() {
+                        let label = modelinfo::parameter_label(name, extravascular);
+                        let mut on = page.random_effects.iter().any(|r| r == name);
+                        if !pop::takes_random_effect(name) {
+                            let why = if name == "tlag" {
+                                "No random effect on the lag time in this version: it is a shared typical value"
+                            } else {
+                                "No random effect on the duration of the zero-order input in this version: it is a shared typical value"
+                            };
+                            if ui
+                                .add_enabled(on, egui::Checkbox::new(&mut on, label))
+                                .on_disabled_hover_text(why)
+                                .on_hover_text(why)
+                                .changed()
+                            {
+                                page.set_random_effect(name, on);
+                            }
+                            continue;
+                        }
                         if ui
-                            .add_enabled(on, egui::Checkbox::new(&mut on, label))
-                            .on_disabled_hover_text(why)
-                            .on_hover_text(why)
+                            .checkbox(&mut on, label)
+                            .on_hover_text(modelinfo::parameter_meaning(name))
                             .changed()
                         {
                             page.set_random_effect(name, on);
                         }
-                        continue;
                     }
-                    if ui
-                        .checkbox(&mut on, label)
-                        .on_hover_text(modelinfo::parameter_meaning(name))
-                        .changed()
-                    {
-                        page.set_random_effect(name, on);
-                    }
-                }
-                let shape = if page.kept.get("omega_shape").and_then(|s| s.as_str()) == Some("block") {
+                });
+                let shape = if page.kept.get("omega_shape").and_then(|s| s.as_str()) == Some("block")
+                {
                     "log-normal, block Ω (as stored)"
                 } else {
                     "log-normal, diagonal Ω"
                 };
-                ui.label(RichText::new(shape).color(muted));
+                ui.label(RichText::new(shape).size(tokens.font.small).color(muted));
             });
-            ui.end_row();
 
-            row_label(ui, "Error model");
-            line(ui, |ui| {
-                if let Some(id) = combo(ui, "pop-error-model", &page.error_model, &pop::ERROR_MODELS) {
+            inspector_section(ui, tokens, "Estimation", |ui| {
+                ui.label(
+                    RichText::new("Error model")
+                        .size(tokens.font.small)
+                        .color(muted),
+                );
+                if let Some(id) =
+                    combo(ui, "pop-error-model", &page.error_model, &pop::ERROR_MODELS)
+                {
                     page.set_error_model(&id);
                 }
-                ui.label(RichText::new(pop::error_formula(&page.error_model)).color(muted));
-            });
-            ui.end_row();
+                ui.label(
+                    RichText::new(pop::error_formula(&page.error_model))
+                        .size(tokens.font.small)
+                        .color(muted),
+                );
 
-            row_label(ui, "Method");
-            line(ui, |ui| {
-                for (id, label) in pop::METHODS {
-                    let hover = match id {
-                        "foce_i" => "First-order conditional estimation with interaction",
-                        "foce" => "First-order conditional estimation, without interaction",
-                        _ => "First order: the random effects at 0",
-                    };
-                    ui.selectable_value(&mut page.method, id.to_owned(), label)
-                        .on_hover_text(hover);
+                ui.add_space(tokens.spacing.small);
+                ui.label(RichText::new("Method").size(tokens.font.small).color(muted));
+                ui.horizontal_wrapped(|ui| {
+                    for (id, label) in pop::METHODS {
+                        let hover = match id {
+                            "foce_i" => "First-order conditional estimation with interaction",
+                            "foce" => "First-order conditional estimation, without interaction",
+                            _ => "First order: the random effects at 0",
+                        };
+                        ui.selectable_value(&mut page.method, id.to_owned(), label)
+                            .on_hover_text(hover);
+                    }
+                });
+
+                ui.add_space(tokens.spacing.small);
+                ui.label(
+                    RichText::new("Starting values")
+                        .size(tokens.font.small)
+                        .color(muted),
+                );
+                egui::Grid::new("pop-initial-grid")
+                    .num_columns(3)
+                    .spacing([tokens.spacing.medium, tokens.spacing.small])
+                    .show(ui, |ui| {
+                        for name in page.parameters() {
+                            ui.label(modelinfo::parameter_label(name, extravascular));
+                            let text = page.initial.entry(name.to_owned()).or_default();
+                            ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .hint_text("auto")
+                                    .desired_width(tokens.size.short_field_width),
+                            );
+                            let unit = modelpick::unit_of(name, cx.info);
+                            ui.label(RichText::new(unit).size(tokens.font.small).color(muted));
+                            ui.end_row();
+                        }
+                    });
+                ui.label(
+                    RichText::new("optional; empty: the engine's two-stage start")
+                        .size(tokens.font.small)
+                        .color(muted),
+                );
+
+                // Unused fields stay empty in the state, not in the request.
+                page.initial.retain(|_, t| !t.is_empty());
+                let missing = page.missing_values();
+                if !missing.is_empty() {
+                    let names: Vec<String> = missing
+                        .iter()
+                        .map(|n| modelinfo::parameter_label(n, extravascular))
+                        .collect();
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new(format!(
+                            "Give a starting value for {}: without a random effect, the two-stage start does not compute it.",
+                            names.join(" and ")
+                        ))
+                        .size(tokens.font.small)
+                        .color(c.warning.color()),
+                    );
+                }
+                if let (true, Err(message)) = (page.duration_missing(), page.duration_value())
+                    && page.error.as_ref() != Some(&message)
+                {
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new(message)
+                            .size(tokens.font.small)
+                            .color(c.warning.color()),
+                    );
+                }
+                if let Some(kept) = page.kept_summary() {
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new(format!(
+                            "Also sent as stored, set outside this page: {kept}."
+                        ))
+                        .size(tokens.font.small)
+                        .color(muted),
+                    );
+                }
+                let subjects = cx
+                    .worksheets
+                    .iter()
+                    .find(|w| w.id == page.worksheet)
+                    .map_or(0, |w| w.subjects.len());
+                ui.add_space(tokens.spacing.small);
+                ui.label(
+                    RichText::new(format!(
+                        "Fits the {subjects} subjects together, in one call to pop.fit."
+                    ))
+                    .size(tokens.font.small)
+                    .color(muted),
+                );
+            });
+        });
+}
+
+/// The main Style 4 population-fit workspace: 1-line hairline header, optional stale/error strip,
+/// resizable left results pane, and right plot pane (`Goodness of fit` / `Individual fits`).
+pub fn workspace(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    page: &mut PopPage,
+    cx: Context,
+    log_axis: &mut bool,
+    actions: &mut Vec<Action>,
+) {
+    let c = &tokens.colors;
+    let title = cx
+        .entry
+        .map_or_else(|| "New population fit".to_owned(), |e| e.label.clone());
+    let header = tokens.hairline_bar_frame(c.panel).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(title)
+                    .size(tokens.font.heading)
+                    .strong()
+                    .color(c.text.color()),
+            );
+            validation_tag(ui, tokens);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = if page.run.is_some() {
+                    "Run again"
+                } else {
+                    "Run the population fit"
+                };
+                if ui.add(tokens.primary_button(text)).clicked() {
+                    actions.push(Action::RunPopFit);
                 }
             });
-            ui.end_row();
+        });
+    });
+    let hr = header.response.rect;
+    ui.painter().hline(
+        hr.x_range(),
+        hr.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
 
-            row_label(ui, "Starting values");
-            line(ui, |ui| {
-                for name in page.parameters() {
-                    ui.label(modelinfo::parameter_label(name, extravascular));
-                    let text = page.initial.entry(name.to_owned()).or_default();
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .hint_text("auto")
-                            .desired_width(tokens.size.short_field_width),
-                    );
-                    let unit = modelpick::unit_of(name, cx.info);
-                    if !unit.is_empty() {
-                        ui.label(RichText::new(unit).color(muted));
+    let status = cx.entry.map(|e| e.status.clone()).unwrap_or_default();
+    if status.is_stale() || page.error.is_some() {
+        let strip = tokens.strip_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            stale_banner(ui, tokens, &status, page.analysis, actions);
+            if let Some(error) = &page.error {
+                error_box(ui, tokens, error);
+            }
+        });
+        let sr = strip.response.rect;
+        ui.painter().hline(
+            sr.x_range(),
+            sr.bottom(),
+            egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+        );
+    }
+
+    // Map jumps to plot tabs immediately so links and snapshots switch to the requested view.
+    match page.jump {
+        Some(Section::Goodness) => {
+            page.plot_tab = PopPlotTab::Goodness;
+            page.jump = None;
+        }
+        Some(Section::Individual) => {
+            page.plot_tab = PopPlotTab::Individual;
+            page.jump = None;
+        }
+        _ => {}
+    }
+
+    let avail = ui.available_width();
+    let wide = avail >= tokens.size.plot_panel_min_width + tokens.size.results_panel_min_width;
+    if wide {
+        let min_w = tokens.size.results_panel_min_width;
+        let max_w = tokens
+            .size
+            .sheet_data_max_width
+            .min((avail - tokens.size.plot_panel_min_width).max(min_w));
+        let default_w = tokens.size.pop_results_width.clamp(min_w, max_w);
+        let left = egui::Panel::left("pop-results-pane")
+            .default_size(default_w)
+            .size_range(min_w..=max_w)
+            .resizable(true)
+            .frame(tokens.flat_panel_frame(c.panel))
+            .show(ui, |ui| {
+                results_pane(ui, tokens, page, cx.info);
+            });
+        let lr = left.response.rect;
+        ui.painter().vline(
+            lr.right(),
+            lr.y_range(),
+            egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+        );
+        egui::CentralPanel::default()
+            .frame(tokens.flat_panel_frame(c.panel))
+            .show(ui, |ui| {
+                plots_pane(ui, tokens, page, cx.info, log_axis);
+            });
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("pop-narrow-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                results_pane(ui, tokens, page, cx.info);
+                ui.add_space(tokens.spacing.medium);
+                plots_pane(ui, tokens, page, cx.info, log_axis);
+            });
+    }
+}
+
+/// The small tag beside the title.
+fn validation_tag(ui: &mut Ui, tokens: &Tokens) {
+    let c = &tokens.colors;
+    tokens
+        .tag_frame()
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("in validation")
+                    .small()
+                    .color(c.text_muted.color()),
+            );
+        })
+        .response
+        .on_hover_text(
+            "The population fit is new in this version: its validation against the reference tools is in progress.",
+        );
+}
+
+fn results_pane(ui: &mut Ui, tokens: &Tokens, page: &mut PopPage, info: Option<&WorksheetInfo>) {
+    let c = &tokens.colors;
+    pane_header(ui, tokens, "Results", |_| {});
+    tokens.panel_frame(c.panel).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("pop-results-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let PopPage {
+                    run,
+                    jump,
+                    plot_tab,
+                    ..
+                } = page;
+                match run {
+                    Some(run) => results(ui, tokens, run, jump, plot_tab, info),
+                    None => {
+                        if let Some(model) = modelinfo::by_id(&page.model) {
+                            let choice = modelpick::Choice {
+                                compartments: model.compartments,
+                                input: model.input,
+                                lag: model.lag,
+                                set: ParameterSet::Clearance,
+                            };
+                            modelpick::diagram_and_equation(ui, tokens, &choice);
+                            ui.add_space(tokens.spacing.medium);
+                        }
+                        ui.label(
+                            RichText::new("The estimates, the goodness of fit and the individual fits appear here once the model has been fitted.")
+                                .color(c.text_muted.color()),
+                        );
                     }
                 }
-                ui.label(RichText::new("optional; empty: the engine's two-stage start").color(muted));
             });
-            ui.end_row();
-        });
-    // Unused fields stay empty in the state, not in the request.
-    page.initial.retain(|_, t| !t.is_empty());
-    let missing = page.missing_values();
-    if !missing.is_empty() {
-        let names: Vec<String> = missing
-            .iter()
-            .map(|n| modelinfo::parameter_label(n, extravascular))
-            .collect();
-        ui.label(
-            RichText::new(format!(
-                "Give a starting value for {}: without a random effect, the two-stage start does not compute it.",
-                names.join(" and ")
-            ))
-            .color(c.warning.color()),
+    });
+}
+
+fn plots_pane(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    page: &mut PopPage,
+    info: Option<&WorksheetInfo>,
+    log_axis: &mut bool,
+) {
+    let c = &tokens.colors;
+    let title = match page.plot_tab {
+        PopPlotTab::Goodness => "Goodness of fit",
+        PopPlotTab::Individual => "Individual fits",
+    };
+    pane_header(ui, tokens, title, |ui| {
+        ui.selectable_value(
+            &mut page.plot_tab,
+            PopPlotTab::Individual,
+            "Individual fits",
         );
-    }
-    if let (true, Err(message)) = (page.duration_missing(), page.duration_value()) {
-        // After a run, the error of the page says it already.
-        if page.error.as_ref() != Some(&message) {
-            ui.label(RichText::new(message).color(c.warning.color()));
+        ui.selectable_value(&mut page.plot_tab, PopPlotTab::Goodness, "Goodness of fit");
+        if page.plot_tab == PopPlotTab::Individual {
+            ui.separator();
+            ui.selectable_value(log_axis, true, "Semi-log");
+            ui.selectable_value(log_axis, false, "Linear");
         }
-    }
-    if let Some(kept) = page.kept_summary() {
-        ui.label(
-            RichText::new(format!(
-                "Also sent as stored, set outside this page: {kept}."
-            ))
-            .color(muted),
-        );
-    }
-    ui.add_space(tokens.spacing.medium);
-    ui.horizontal(|ui| {
-        let text = if page.run.is_some() {
-            "Run again"
-        } else {
-            "Run the population fit"
-        };
-        if ui.add(tokens.primary_button(text)).clicked() {
-            actions.push(Action::RunPopFit);
-        }
-        let subjects = cx
-            .worksheets
-            .iter()
-            .find(|w| w.id == page.worksheet)
-            .map_or(0, |w| w.subjects.len());
-        ui.label(
-            RichText::new(format!(
-                "Fits the {subjects} subjects together, in one call to pop.fit."
-            ))
-            .color(muted),
-        );
+    });
+    tokens.plot_body_frame().show(ui, |ui| {
+        let inner_w = ui.available_width();
+        let content_w = (inner_w - tokens.spacing.medium).max(tokens.size.subject_plot_min_width);
+        egui::ScrollArea::vertical()
+            .id_salt("pop-plot-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(content_w);
+                ui.set_width(content_w);
+                let Some(run) = &page.run else {
+                    ui.add_space(tokens.spacing.large);
+                    ui.label(
+                        RichText::new("Diagnostic plots appear once the model has been fitted.")
+                            .color(c.text_muted.color()),
+                    );
+                    return;
+                };
+                let subjects = pop::subjects(&run.answer);
+                match page.plot_tab {
+                    PopPlotTab::Goodness => popplots::goodness(ui, tokens, &subjects, info),
+                    PopPlotTab::Individual => {
+                        popplots::individual(ui, tokens, &subjects, info, *log_axis)
+                    }
+                }
+            });
     });
 }
 
@@ -353,7 +565,7 @@ fn setup(
 
 /// A section heading the links can scroll to.
 fn heading(ui: &mut Ui, tokens: &Tokens, title: &str, me: Section, jump: &mut Option<Section>) {
-    ui.add_space(tokens.spacing.large);
+    ui.add_space(tokens.spacing.medium);
     let response = ui.label(
         RichText::new(title)
             .size(tokens.font.heading)
@@ -397,18 +609,17 @@ fn results(
     tokens: &Tokens,
     run: &PopRun,
     jump: &mut Option<Section>,
+    plot_tab: &mut PopPlotTab,
     info: Option<&WorksheetInfo>,
-    log_axis: &mut bool,
 ) {
     let c = &tokens.colors;
     let model = modelinfo::by_id(run.model());
     let order = model.map(pop::structural).unwrap_or_default();
     let extravascular = model.is_some_and(|m| m.input.extravascular());
     let s = pop::summary(&run.answer, &order);
-    ui.add_space(tokens.spacing.large);
     status_line(ui, tokens, run, &s);
-    // Links to the parts below.
-    ui.horizontal(|ui| {
+    // Links to the parts below (and plot tabs on the right).
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = tokens.spacing.large;
         let mut parts = vec![(Section::Estimates, "Estimates")];
         if run.second_look.is_some() {
@@ -421,7 +632,11 @@ fn results(
                 .link(RichText::new(text).small().color(c.accent.color()))
                 .clicked()
             {
-                *jump = Some(section);
+                match section {
+                    Section::Goodness => *plot_tab = PopPlotTab::Goodness,
+                    Section::Individual => *plot_tab = PopPlotTab::Individual,
+                    _ => *jump = Some(section),
+                }
             }
         }
     });
@@ -451,17 +666,6 @@ fn results(
         heading(ui, tokens, "Second look in R", Section::SecondLook, jump);
         second_look(ui, tokens, &s, look, extravascular);
     }
-
-    heading(ui, tokens, "Goodness of fit", Section::Goodness, jump);
-    let subjects = pop::subjects(&run.answer);
-    popplots::goodness(ui, tokens, &subjects, info);
-
-    ui.add_space(tokens.spacing.large);
-    let anchor = ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
-    scroll_if(ui, &anchor, Section::Individual, jump);
-    scale_switch(ui, tokens, "Individual fits", log_axis);
-    ui.separator();
-    popplots::individual(ui, tokens, &subjects, info, *log_axis);
 }
 
 fn status_line(ui: &mut Ui, tokens: &Tokens, run: &PopRun, s: &Summary) {
@@ -504,33 +708,6 @@ fn status_line(ui: &mut Ui, tokens: &Tokens, run: &PopRun, s: &Summary) {
     });
 }
 
-/// A grid with a caption, its header row, and its rows.
-fn table(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    id: &str,
-    caption: &str,
-    header: &[&str],
-    body: impl FnOnce(&mut Ui),
-) {
-    ui.label(RichText::new(caption).strong());
-    egui::Grid::new(id)
-        .num_columns(header.len())
-        .spacing([tokens.spacing.large, tokens.spacing.small])
-        .striped(true)
-        .show(ui, |ui| {
-            for h in header {
-                ui.label(
-                    RichText::new(*h)
-                        .small()
-                        .color(tokens.colors.text_muted.color()),
-                );
-            }
-            ui.end_row();
-            body(ui);
-        });
-}
-
 /// The label of a parameter with its unit.
 fn parameter(name: &str, info: Option<&WorksheetInfo>, extravascular: bool) -> String {
     let label = modelinfo::parameter_label(name, extravascular);
@@ -563,113 +740,136 @@ fn estimates(
 ) {
     let c = &tokens.colors;
     let body = c.text.color();
-    let typical = |ui: &mut Ui| {
-        table(
-            ui,
-            tokens,
-            "pop-typical",
-            "Typical values",
-            &["Parameter", "Estimate", "SE"],
-            |ui| {
-                for e in &s.typical {
-                    ui.label(parameter(&e.name, info, extravascular));
-                    ui.label(RichText::new(show(e.value)).strong().color(body));
-                    ui.label(show(e.se));
-                    ui.end_row();
-                }
-            },
-        );
-    };
-    let variability = |ui: &mut Ui| {
-        table(
-            ui,
-            tokens,
-            "pop-variability",
-            "Between-subject variability",
-            &["Random effect", "ω²", "SE", "ω (SD)", "SE", "η-shrinkage"],
-            |ui| {
-                for v in &s.variability {
-                    ui.label(modelinfo::parameter_label(&v.name, extravascular));
-                    ui.label(RichText::new(show(v.variance)).strong().color(body));
-                    ui.label(show(v.variance_se));
-                    ui.label(RichText::new(show(v.sd)).color(body));
-                    ui.label(show(v.sd_se));
-                    ui.label(show(v.shrinkage));
-                    ui.end_row();
-                }
-            },
-        );
-    };
-    let residual = |ui: &mut Ui| {
-        table(
-            ui,
-            tokens,
-            "pop-residual",
-            "Residual error",
-            &["Parameter", "Estimate", "SE", "ε-shrinkage"],
-            |ui| {
-                for (i, e) in s.residual.iter().enumerate() {
-                    ui.label(residual_label(e, info));
-                    ui.label(RichText::new(show(e.value)).strong().color(body));
-                    ui.label(show(e.se));
-                    ui.label(if i == 0 {
-                        show(s.eps_shrinkage)
-                    } else {
-                        String::new()
-                    });
-                    ui.end_row();
-                }
-            },
-        );
-    };
-    let objective = |ui: &mut Ui| {
-        let convention = if s.ofv_convention == "no_2pi" {
-            "−2 log-likelihood without the constant N·ln(2π)"
-        } else {
-            "−2 log-likelihood, the constant N·ln(2π) included"
-        };
-        table(
-            ui,
-            tokens,
-            "pop-objective",
-            "Objective",
-            &["", "Value"],
-            |ui| {
-                ui.label("OFV").on_hover_text(convention);
-                ui.label(RichText::new(show(s.ofv)).strong().color(body));
+
+    ui.label(RichText::new("Typical values").strong());
+    egui::Grid::new("pop-typical")
+        .num_columns(3)
+        .spacing([tokens.spacing.large, tokens.spacing.small])
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Parameter")
+                    .small()
+                    .color(c.text_muted.color()),
+            );
+            num_cell(ui, "Estimate", c.text_muted.color(), true);
+            num_cell(ui, "SE", c.text_muted.color(), true);
+            ui.end_row();
+            for e in &s.typical {
+                ui.label(parameter(&e.name, info, extravascular));
+                num_cell(ui, show(e.value), body, true);
+                num_cell(ui, show(e.se), body, false);
                 ui.end_row();
-                ui.label("AIC");
-                ui.label(RichText::new(show(s.aic)).color(body));
-                ui.end_row();
-                ui.label("BIC");
-                ui.label(RichText::new(show(s.bic)).color(body));
-                ui.end_row();
-            },
-        );
-    };
-    // Side by side when the page is wide enough, else one under the other.
-    let wide = ui.available_width() >= tokens.size.plot_panel_min_width * 2.0;
-    if wide {
-        ui.horizontal_top(|ui| {
-            ui.vertical(typical);
-            ui.add_space(tokens.spacing.xlarge);
-            ui.vertical(variability);
+            }
         });
-        ui.add_space(tokens.spacing.medium);
-        ui.horizontal_top(|ui| {
-            ui.vertical(residual);
-            ui.add_space(tokens.spacing.xlarge);
-            ui.vertical(objective);
+
+    ui.add_space(tokens.spacing.medium);
+    ui.label(RichText::new("Between-subject variability").strong());
+    egui::ScrollArea::horizontal()
+        .id_salt("pop-variability-scroll")
+        .show(ui, |ui| {
+            egui::Grid::new("pop-variability")
+                .num_columns(6)
+                .spacing([tokens.spacing.medium, tokens.spacing.small])
+                .striped(true)
+                .show(ui, |ui| {
+                    for h in ["Random effect", "ω²", "SE", "ω (SD)", "SE", "η-shrinkage"] {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(h)
+                                    .size(tokens.font.small)
+                                    .strong()
+                                    .color(c.text_muted.color()),
+                            )
+                            .extend(),
+                        );
+                    }
+                    ui.end_row();
+                    for v in &s.variability {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(modelinfo::parameter_label(&v.name, extravascular))
+                                    .size(tokens.font.small),
+                            )
+                            .extend(),
+                        );
+                        mono_cell(ui, tokens, show(v.variance), body, true);
+                        mono_cell(ui, tokens, show(v.variance_se), body, false);
+                        mono_cell(ui, tokens, show(v.sd), body, false);
+                        mono_cell(ui, tokens, show(v.sd_se), body, false);
+                        mono_cell(ui, tokens, show(v.shrinkage), body, false);
+                        ui.end_row();
+                    }
+                });
         });
+
+    ui.add_space(tokens.spacing.medium);
+    ui.label(RichText::new("Residual error").strong());
+    egui::ScrollArea::horizontal()
+        .id_salt("pop-residual-scroll")
+        .show(ui, |ui| {
+            egui::Grid::new("pop-residual")
+                .num_columns(4)
+                .spacing([tokens.spacing.medium, tokens.spacing.small])
+                .striped(true)
+                .show(ui, |ui| {
+                    for h in ["Parameter", "Estimate", "SE", "ε-shrinkage"] {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(h)
+                                    .size(tokens.font.small)
+                                    .strong()
+                                    .color(c.text_muted.color()),
+                            )
+                            .extend(),
+                        );
+                    }
+                    ui.end_row();
+                    for (i, e) in s.residual.iter().enumerate() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(residual_label(e, info)).size(tokens.font.small),
+                            )
+                            .extend(),
+                        );
+                        mono_cell(ui, tokens, show(e.value), body, true);
+                        mono_cell(ui, tokens, show(e.se), body, false);
+                        let eps = if i == 0 {
+                            show(s.eps_shrinkage)
+                        } else {
+                            String::new()
+                        };
+                        mono_cell(ui, tokens, eps, body, false);
+                        ui.end_row();
+                    }
+                });
+        });
+
+    ui.add_space(tokens.spacing.medium);
+    let convention = if s.ofv_convention == "no_2pi" {
+        "−2 log-likelihood without the constant N·ln(2π)"
     } else {
-        typical(ui);
-        ui.add_space(tokens.spacing.medium);
-        variability(ui);
-        ui.add_space(tokens.spacing.medium);
-        residual(ui);
-        ui.add_space(tokens.spacing.medium);
-        objective(ui);
-    }
+        "−2 log-likelihood, the constant N·ln(2π) included"
+    };
+    ui.label(RichText::new("Objective").strong());
+    egui::Grid::new("pop-objective")
+        .num_columns(2)
+        .spacing([tokens.spacing.large, tokens.spacing.small])
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label("");
+            num_cell(ui, "Value", c.text_muted.color(), true);
+            ui.end_row();
+            ui.label("OFV").on_hover_text(convention);
+            num_cell(ui, show(s.ofv), body, true);
+            ui.end_row();
+            ui.label("AIC");
+            num_cell(ui, show(s.aic), body, false);
+            ui.end_row();
+            ui.label("BIC");
+            num_cell(ui, show(s.bic), body, false);
+            ui.end_row();
+        });
 }
 
 fn second_look(ui: &mut Ui, tokens: &Tokens, s: &Summary, look: &SecondLook, extravascular: bool) {
@@ -680,44 +880,97 @@ fn second_look(ui: &mut Ui, tokens: &Tokens, s: &Summary, look: &SecondLook, ext
         crate::VERSION,
         pop::method_label(&s.method)
     );
-    egui::Grid::new("pop-second-look")
-        .num_columns(4)
-        .spacing([tokens.spacing.xlarge, tokens.spacing.small])
-        .striped(true)
+    egui::ScrollArea::horizontal()
+        .id_salt("pop-second-look-scroll")
         .show(ui, |ui| {
-            for h in [
-                "",
-                ours.as_str(),
-                look.nlme.heading.as_str(),
-                look.saemix.heading.as_str(),
-            ] {
-                ui.label(RichText::new(h).small().color(c.text_muted.color()));
-            }
-            ui.end_row();
-            for e in &s.typical {
-                ui.label(modelinfo::parameter_label(&e.name, extravascular));
-                ui.label(RichText::new(show(e.value)).strong().color(body));
-                ui.label(show(look.nlme.theta.get(&e.name).copied()));
-                ui.label(show(look.saemix.theta.get(&e.name).copied()));
-                ui.end_row();
-            }
-            for v in &s.variability {
-                ui.label(format!(
-                    "ω² {}",
-                    modelinfo::parameter_label(&v.name, extravascular)
-                ));
-                ui.label(RichText::new(show(v.variance)).strong().color(body));
-                ui.label(show(look.nlme.omega.get(&v.name).copied()));
-                ui.label(show(look.saemix.omega.get(&v.name).copied()));
-                ui.end_row();
-            }
-            if let Some(e) = s.residual.first() {
-                ui.label(residual_label(e, None));
-                ui.label(RichText::new(show(e.value)).strong().color(body));
-                ui.label(show(look.nlme.residual));
-                ui.label(show(look.saemix.residual));
-                ui.end_row();
-            }
+            egui::Grid::new("pop-second-look")
+                .num_columns(4)
+                .spacing([tokens.spacing.small, tokens.spacing.small])
+                .striped(true)
+                .show(ui, |ui| {
+                    for h in [
+                        "",
+                        ours.as_str(),
+                        look.nlme.heading.as_str(),
+                        look.saemix.heading.as_str(),
+                    ] {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(h)
+                                    .size(tokens.font.small)
+                                    .strong()
+                                    .color(c.text_muted.color()),
+                            )
+                            .extend(),
+                        );
+                    }
+                    ui.end_row();
+                    for e in &s.typical {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(modelinfo::parameter_label(&e.name, extravascular))
+                                    .size(tokens.font.small),
+                            )
+                            .extend(),
+                        );
+                        mono_cell(ui, tokens, show(e.value), body, true);
+                        mono_cell(
+                            ui,
+                            tokens,
+                            show(look.nlme.theta.get(&e.name).copied()),
+                            body,
+                            false,
+                        );
+                        mono_cell(
+                            ui,
+                            tokens,
+                            show(look.saemix.theta.get(&e.name).copied()),
+                            body,
+                            false,
+                        );
+                        ui.end_row();
+                    }
+                    for v in &s.variability {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "ω² {}",
+                                    modelinfo::parameter_label(&v.name, extravascular)
+                                ))
+                                .size(tokens.font.small),
+                            )
+                            .extend(),
+                        );
+                        mono_cell(ui, tokens, show(v.variance), body, true);
+                        mono_cell(
+                            ui,
+                            tokens,
+                            show(look.nlme.omega.get(&v.name).copied()),
+                            body,
+                            false,
+                        );
+                        mono_cell(
+                            ui,
+                            tokens,
+                            show(look.saemix.omega.get(&v.name).copied()),
+                            body,
+                            false,
+                        );
+                        ui.end_row();
+                    }
+                    if let Some(e) = s.residual.first() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(residual_label(e, None)).size(tokens.font.small),
+                            )
+                            .extend(),
+                        );
+                        mono_cell(ui, tokens, show(e.value), body, true);
+                        mono_cell(ui, tokens, show(look.nlme.residual), body, false);
+                        mono_cell(ui, tokens, show(look.saemix.residual), body, false);
+                        ui.end_row();
+                    }
+                });
         });
     ui.label(
         RichText::new(

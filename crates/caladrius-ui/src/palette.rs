@@ -346,6 +346,40 @@ impl UiApp {
                     "export.plot saves the plot in view as SVG: open a plot first.".to_owned(),
                 ),
             },
+            "export.table" => match self.shown() {
+                crate::app::Shown::Nca if analysis.is_some() => Action::ExportTable {
+                    table: "nca.parameters".to_owned(),
+                    analysis,
+                    worksheet: None,
+                },
+                crate::app::Shown::Fit if analysis.is_some() => Action::ExportTable {
+                    table: "fit.parameters".to_owned(),
+                    analysis,
+                    worksheet: None,
+                },
+                crate::app::Shown::Sim if analysis.is_some() => Action::ExportTable {
+                    table: "simulation".to_owned(),
+                    analysis,
+                    worksheet: None,
+                },
+                crate::app::Shown::Plot if analysis.is_some() => Action::ExportTable {
+                    table: "plot.points".to_owned(),
+                    analysis,
+                    worksheet: None,
+                },
+                _ => match worksheet {
+                    Some(w) if matches!(self.state.selection, Selection::Worksheet(_)) => {
+                        Action::ExportTable {
+                            table: "worksheet".to_owned(),
+                            analysis: None,
+                            worksheet: Some(w),
+                        }
+                    }
+                    _ => Action::Notice(
+                        "export.table exports the table in view as CSV: open a worksheet or analysis first.".to_owned(),
+                    ),
+                },
+            },
             "project.save" => Action::SaveProject,
             "project.load" => Action::OpenProject,
             "project.new" => Action::NewProject,

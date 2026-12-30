@@ -23,17 +23,6 @@ pub fn axis_labels(info: &WorksheetInfo) -> (String, String) {
     )
 }
 
-/// The scale switch shared by the population fit page.
-pub fn scale_switch(ui: &mut Ui, tokens: &Tokens, title: &str, log_axis: &mut bool) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(tokens.font.heading));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.selectable_value(log_axis, true, "Semi-log");
-            ui.selectable_value(log_axis, false, "Linear");
-        });
-    });
-}
-
 /// The Style 4 fit plot pane: hairline header bar (`Curve` / `Diagnostics`, `Linear` / `Semi-log`)
 /// and either the live curve + 2-column residual strip or the 2×2 diagnostics grid.
 pub fn plot_pane(
@@ -55,19 +44,28 @@ pub fn plot_pane(
     });
 
     tokens.plot_body_frame().show(ui, |ui| {
-        if page.status().is_stale() {
-            ui.label(
-                RichText::new("Out of date: the fitted curve is the previous result. Fit again.")
-                    .size(tokens.font.small)
-                    .color(c.stale.color()),
-            );
-        }
-        match page.plot_tab {
-            FitPlotTab::Curve => {
-                curve_view(ui, tokens, page, info, observed, log_axis, forced_height)
-            }
-            FitPlotTab::Diagnostics => diagnostics_grid(ui, tokens, page, info, forced_height),
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("fit-plot-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if page.status().is_stale() {
+                    ui.label(
+                        RichText::new(
+                            "Out of date: the fitted curve is the previous result. Fit again.",
+                        )
+                        .size(tokens.font.small)
+                        .color(c.stale.color()),
+                    );
+                }
+                match page.plot_tab {
+                    FitPlotTab::Curve => {
+                        curve_view(ui, tokens, page, info, observed, log_axis, forced_height)
+                    }
+                    FitPlotTab::Diagnostics => {
+                        diagnostics_grid(ui, tokens, page, info, forced_height)
+                    }
+                }
+            });
     });
 }
 
@@ -126,15 +124,17 @@ fn curve_view(
         line_sets.push(LineSet::new("Fit", curve, Tone::Fit, Weight::Thick));
     }
 
-    let fit_height = if let Some(h) = forced_height {
-        h
-    } else if page.ok().is_some() {
-        let avail = ui.available_height();
-        let residual_block = tokens.size.residual_plot_height + tokens.size.header_bar_height;
-        (avail - residual_block - tokens.spacing.medium).max(tokens.size.plot_min_height)
-    } else {
-        (ui.available_height() - tokens.spacing.medium).max(tokens.size.plot_min_height)
-    };
+    let main_id = egui::Id::unique("fit-main-plot-h");
+    let default_h = crate::widgets::balanced_plot_height(ui, tokens, tokens.size.plot_min_height);
+    let fit_height = forced_height.unwrap_or_else(|| {
+        crate::widgets::resizable_plot_height(
+            ui,
+            main_id,
+            tokens,
+            tokens.size.plot_min_height,
+            default_h,
+        )
+    });
 
     let _ = plot::profile(
         ui,
@@ -147,6 +147,15 @@ fn curve_view(
         &[],
         fit_height,
     );
+    if forced_height.is_none() {
+        crate::widgets::plot_resize_handle(
+            ui,
+            tokens,
+            main_id,
+            fit_height,
+            tokens.size.plot_min_height,
+        );
+    }
 
     if let Some(ok) = page.ok() {
         ui.add_space(tokens.spacing.small);
@@ -180,7 +189,14 @@ fn curve_view(
             .iter()
             .map(|o| [o.predicted, o.weighted_residual])
             .collect();
-        let height = tokens.size.residual_plot_height;
+        let res_id = egui::Id::unique("fit-res-plot-h");
+        let height = crate::widgets::resizable_plot_height(
+            ui,
+            res_id,
+            tokens,
+            tokens.size.residual_plot_height,
+            tokens.size.small_plot_height,
+        );
         if ui.available_width() >= tokens.size.plot_panel_min_width {
             ui.columns(2, |cols| {
                 if let [left, right] = cols {
@@ -240,6 +256,13 @@ fn curve_view(
                 height,
             );
         }
+        crate::widgets::plot_resize_handle(
+            ui,
+            tokens,
+            res_id,
+            height,
+            tokens.size.residual_plot_height,
+        );
     }
 }
 
@@ -305,11 +328,15 @@ fn diagnostics_grid(
         .map(|o| [o.predicted, o.weighted_residual])
         .collect();
 
+    let diag_id = egui::Id::unique("fit-diag-plot-h");
     let cell_height = forced_height.unwrap_or_else(|| {
-        let half =
-            (ui.available_height() - tokens.size.header_bar_height - tokens.size.header_bar_height)
-                * 0.5;
-        half.max(tokens.size.small_plot_height)
+        crate::widgets::resizable_plot_height(
+            ui,
+            diag_id,
+            tokens,
+            tokens.size.residual_plot_height,
+            tokens.size.plot_min_height,
+        )
     });
 
     if ui.available_width() >= tokens.size.plot_panel_min_width {
@@ -426,6 +453,15 @@ fn diagnostics_grid(
             (&pred_label, wres_axis),
             &wres_pred,
             cell_height,
+        );
+    }
+    if forced_height.is_none() {
+        crate::widgets::plot_resize_handle(
+            ui,
+            tokens,
+            diag_id,
+            cell_height,
+            tokens.size.residual_plot_height,
         );
     }
 }

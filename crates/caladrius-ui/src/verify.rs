@@ -253,19 +253,16 @@ pub(crate) fn screen(
     });
     ui.add_space(tokens.spacing.medium);
 
-    let color = verdict_color(tokens, report.verdict).color();
-    tokens
-        .card_frame()
-        .stroke(egui::Stroke::new(tokens.stroke.medium, color))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(headline(report.verdict))
-                    .size(tokens.font.heading)
-                    .strong()
-                    .color(color),
-            );
-            ui.label(fmt::plain(&report.summary));
-        });
+    let color = verdict_color(tokens, report.verdict);
+    tokens.banner_frame(c.panel_alt, color).show(ui, |ui| {
+        ui.label(
+            RichText::new(headline(report.verdict))
+                .size(tokens.font.heading)
+                .strong()
+                .color(color.color()),
+        );
+        ui.label(fmt::plain(&report.summary));
+    });
     ui.add_space(tokens.spacing.medium);
 
     let sealed: Vec<String> = report.sealed_by.iter().map(engine_text).collect();

@@ -11,7 +11,7 @@ use crate::model::{FitOk, FitOutcome, WorksheetInfo};
 use crate::modelinfo;
 use crate::modelpick;
 use crate::theme::Tokens;
-use crate::widgets::{error_box, num_cell};
+use crate::widgets::{error_box, mono_cell, num_cell};
 
 /// The derived parameters, in the order shown.
 const DERIVED: [&str; 3] = ["cl", "half_life", "auc_inf"];
@@ -382,25 +382,6 @@ pub fn predicted_tab(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
         .id_salt("partials")
         .default_open(false)
         .show(ui, |ui| partials(ui, tokens, ok));
-}
-
-/// Non-wrapping monospace cell for horizontally scrollable grids where `Layout::right_to_left`
-/// would collide when the table is wider than the viewport.
-fn mono_cell(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    text: impl Into<String>,
-    color: egui::Color32,
-    strong: bool,
-) {
-    let mut rich = RichText::new(text.into())
-        .size(tokens.font.small)
-        .monospace()
-        .color(color);
-    if strong {
-        rich = rich.strong();
-    }
-    ui.add(egui::Label::new(rich).extend());
 }
 
 fn header(ui: &mut Ui, tokens: &Tokens, names: &[String]) {

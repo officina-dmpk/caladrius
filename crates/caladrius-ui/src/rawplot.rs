@@ -216,9 +216,22 @@ fn hidden_id(info: &WorksheetInfo) -> Id {
     Id::unique(("raw-plot-hidden", info.id))
 }
 
-/// The raw-data card of the worksheet screen: the quick look; "Keep as a plot" makes it a plot
-/// object of the project (T-110) with its own options.
-pub fn card(
+/// Scale display mode for the worksheet raw-data plot pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RawScale {
+    #[default]
+    Both,
+    Linear,
+    SemiLog,
+}
+
+fn scale_id(info: &WorksheetInfo) -> Id {
+    Id::unique(("raw-scale", info.id))
+}
+
+/// The raw-data plot pane for the Style 4 worksheet workspace: hairline header with scale switcher
+/// (`Both`, `Linear`, `Semi-log`) and `Keep as a plot`, scrollable body, and draggable resize bar.
+pub fn pane(
     ui: &mut Ui,
     tokens: &Tokens,
     info: &WorksheetInfo,
@@ -227,6 +240,8 @@ pub fn card(
 ) {
     let c = &tokens.colors;
     let data = raw_data(info, table);
+    let sid = scale_id(info);
+    let mut scale: RawScale = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
     crate::widgets::pane_header(ui, tokens, "Raw data", |ui| {
         if ui
             .small_button("Keep as a plot")
@@ -237,102 +252,163 @@ pub fn card(
         {
             actions.push(crate::Action::NewPlot);
         }
+        ui.separator();
+        ui.selectable_value(&mut scale, RawScale::SemiLog, "Semi-log");
+        ui.selectable_value(&mut scale, RawScale::Linear, "Linear");
+        ui.selectable_value(&mut scale, RawScale::Both, "Both");
     });
-    let body = tokens.plot_body_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new(
-                "The concentrations as entered, before any analysis: look at the shape of the curves first. Nothing is computed here.",
-            )
-            .small()
-            .color(c.text_muted.color()),
-        );
-        if let Some(role) = data.missing_role {
-            ui.add_space(tokens.spacing.small);
-            ui.label(
-                RichText::new(format!(
-                    "Choose the {role} column in Columns below to see the plot."
-                ))
-                .color(c.warning.color()),
-            );
-            return;
-        }
-        if data.n_points() == 0 {
-            ui.add_space(tokens.spacing.small);
-            ui.label(
-                RichText::new("No row has both a time and a concentration yet.")
-                    .color(c.warning.color()),
-            );
-            return;
-        }
-        let mut hidden: BTreeSet<String> = ui
-            .data(|d| d.get_temp(hidden_id(info)))
-            .unwrap_or_default();
-        legend(ui, tokens, &data, &mut hidden);
-        ui.data_mut(|d| d.insert_temp(hidden_id(info), hidden.clone()));
-        let shown: Vec<(usize, &RawSeries)> = data
-            .series
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !hidden.contains(&s.label()))
-            .collect();
-        if shown.is_empty() {
-            ui.label(
-                RichText::new("Every subject is hidden: click a name above to show it.")
-                    .color(c.text_muted.color()),
-            );
-            return;
-        }
-        let count = data.series.len();
-        let height = tokens.size.plot_min_height;
-        let side_by_side = ui.available_width() >= 2.0 * tokens.size.plot_panel_min_width;
-        if side_by_side {
-            ui.columns(2, |cols| {
-                if let [left, right] = cols {
-                    one_plot(left, tokens, info, &data, &shown, count, false, height);
-                    one_plot(right, tokens, info, &data, &shown, count, true, height);
+    ui.data_mut(|d| d.insert_temp(sid, scale));
+
+    tokens.plot_body_frame().show(ui, |ui| {
+        let inner_w = ui.available_width();
+        let content_w = (inner_w - tokens.spacing.medium).max(tokens.size.subject_plot_min_width);
+        egui::ScrollArea::vertical()
+            .id_salt(("raw-plot-scroll", info.id))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(content_w);
+                ui.set_width(content_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "The concentrations as entered, before any analysis: look at the shape of the curves first. Nothing is computed here.",
+                        )
+                        .small()
+                        .color(c.text_muted.color()),
+                    )
+                    .wrap(),
+                );
+                if let Some(role) = data.missing_role {
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new(format!(
+                            "Choose the {role} column in Columns to see the plot."
+                        ))
+                        .color(c.warning.color()),
+                    );
+                    return;
+                }
+                if data.n_points() == 0 {
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new("No row has both a time and a concentration yet.")
+                            .color(c.warning.color()),
+                    );
+                    return;
+                }
+                let mut hidden: BTreeSet<String> = ui
+                    .data(|d| d.get_temp(hidden_id(info)))
+                    .unwrap_or_default();
+                legend(ui, tokens, &data, &mut hidden);
+                ui.data_mut(|d| d.insert_temp(hidden_id(info), hidden.clone()));
+                let shown: Vec<(usize, &RawSeries)> = data
+                    .series
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !hidden.contains(&s.label()))
+                    .collect();
+                if shown.is_empty() {
+                    ui.label(
+                        RichText::new("Every subject is hidden: click a name above to show it.")
+                            .color(c.text_muted.color()),
+                    );
+                    return;
+                }
+                let count = data.series.len();
+                let raw_id = Id::unique(("raw-plot-h", info.id));
+                let default_h = if scale == RawScale::Both {
+                    tokens.size.plot_min_height
+                } else {
+                    crate::widgets::balanced_plot_height(ui, tokens, tokens.size.plot_min_height)
+                };
+                let height = crate::widgets::resizable_plot_height(
+                    ui,
+                    raw_id,
+                    tokens,
+                    tokens.size.residual_plot_height,
+                    default_h,
+                );
+                match scale {
+                    RawScale::Both => {
+                        let side_by_side =
+                            ui.available_width() >= 2.0 * tokens.size.plot_panel_min_width;
+                        if side_by_side {
+                            ui.columns(2, |cols| {
+                                if let [left, right] = cols {
+                                    one_plot(
+                                        left, tokens, info, &data, &shown, count, false, height,
+                                    );
+                                    one_plot(
+                                        right, tokens, info, &data, &shown, count, true, height,
+                                    );
+                                }
+                            });
+                        } else {
+                            one_plot(ui, tokens, info, &data, &shown, count, false, height);
+                            ui.add_space(tokens.spacing.small);
+                            one_plot(ui, tokens, info, &data, &shown, count, true, height);
+                        }
+                    }
+                    RawScale::Linear => {
+                        one_plot(ui, tokens, info, &data, &shown, count, false, height);
+                    }
+                    RawScale::SemiLog => {
+                        one_plot(ui, tokens, info, &data, &shown, count, true, height);
+                    }
+                }
+                crate::widgets::plot_resize_handle(
+                    ui,
+                    tokens,
+                    raw_id,
+                    height,
+                    tokens.size.residual_plot_height,
+                );
+                let mut notes: Vec<String> = Vec::new();
+                if data.n_blq() > 0 {
+                    notes.push(format!(
+                        "{} point(s) below the limit of quantification, drawn as hollow triangles: at 0 on the linear plot, under the lowest decade on the semi-log plot.",
+                        data.n_blq()
+                    ));
+                }
+                let measured: Vec<Pt> = shown
+                    .iter()
+                    .flat_map(|(_, s)| s.measured())
+                    .map(|p| Pt {
+                        time: p.time,
+                        conc: p.conc,
+                        replaced: false,
+                    })
+                    .collect();
+                let hidden_on_log = plotdata::log_view(&measured).hidden.len();
+                if let Some(note) = plotdata::hidden_note(hidden_on_log, measured.len()) {
+                    notes.push(format!("Semi-log plot: {note}."));
+                }
+                if data.skipped > 0 {
+                    notes.push(format!(
+                        "{} row(s) without a time or a concentration are not drawn.",
+                        data.skipped
+                    ));
+                }
+                for note in notes {
+                    ui.add(
+                        egui::Label::new(RichText::new(note).small().color(c.text_muted.color()))
+                            .wrap(),
+                    );
                 }
             });
-        } else {
-            one_plot(ui, tokens, info, &data, &shown, count, false, height);
-            one_plot(ui, tokens, info, &data, &shown, count, true, height);
-        }
-        let mut notes: Vec<String> = Vec::new();
-        if data.n_blq() > 0 {
-            notes.push(format!(
-                "{} point(s) below the limit of quantification, drawn as hollow triangles: at 0 on the linear plot, under the lowest decade on the semi-log plot.",
-                data.n_blq()
-            ));
-        }
-        let measured: Vec<Pt> = shown
-            .iter()
-            .flat_map(|(_, s)| s.measured())
-            .map(|p| Pt {
-                time: p.time,
-                conc: p.conc,
-                replaced: false,
-            })
-            .collect();
-        let hidden_on_log = plotdata::log_view(&measured).hidden.len();
-        if let Some(note) = plotdata::hidden_note(hidden_on_log, measured.len()) {
-            notes.push(format!("Semi-log plot: {note}."));
-        }
-        if data.skipped > 0 {
-            notes.push(format!(
-                "{} row(s) without a time or a concentration are not drawn.",
-                data.skipped
-            ));
-        }
-        for note in notes {
-            ui.label(RichText::new(note).small().color(c.text_muted.color()));
-        }
     });
-    let r = body.response.rect;
-    ui.painter().hline(
-        r.x_range(),
-        r.bottom(),
-        Stroke::new(tokens.stroke.thin, c.border.color()),
-    );
+}
+
+/// object of the project (T-110) with its own options.
+#[allow(dead_code)]
+pub fn card(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    info: &WorksheetInfo,
+    table: &Table,
+    actions: &mut Vec<crate::Action>,
+) {
+    pane(ui, tokens, info, table, actions);
 }
 
 /// The legend: one entry per subject (a click hides or shows it), and the BLQ marker.
@@ -379,22 +455,24 @@ fn legend(ui: &mut Ui, tokens: &Tokens, data: &RawData, hidden: &mut BTreeSet<St
                 }
             }
         }
-        if data.n_blq() > 0 {
-            ui.add_space(tokens.spacing.medium);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-                swatch(ui, tokens, c.text_muted.color(), MarkerShape::Down, false);
-                ui.label(
-                    RichText::new("below the limit of quantification")
-                        .small()
-                        .color(c.text_muted.color()),
-                );
-            });
-        }
         if !hidden.is_empty() && ui.small_button("Show all").clicked() {
             hidden.clear();
         }
     });
+    if data.n_blq() > 0 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens.spacing.small;
+            swatch(ui, tokens, c.text_muted.color(), MarkerShape::Down, false);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("below the limit of quantification")
+                        .small()
+                        .color(c.text_muted.color()),
+                )
+                .wrap(),
+            );
+        });
+    }
 }
 
 /// A legend swatch: a short line and the marker, filled or hollow.
@@ -460,9 +538,13 @@ fn one_plot(
 ) {
     let c = &tokens.colors;
     ui.label(
-        RichText::new(if log { "Semi-log" } else { "Linear" })
-            .small()
-            .color(c.text_muted.color()),
+        RichText::new(if log {
+            "Semi-log scale"
+        } else {
+            "Linear scale"
+        })
+        .small()
+        .color(c.text_muted.color()),
     );
     let all: Vec<Pt> = shown
         .iter()
@@ -509,6 +591,7 @@ fn one_plot(
     let id = format!("raw-{}-{}", if log { "log" } else { "lin" }, info.id);
     let plot = axes
         .plot(&id, height, labels.0, labels.1)
+        .width(ui.available_width())
         .label_formatter(move |pos| {
             let (name, v) = match pos {
                 egui_plot::HoverPosition::NearDataPoint {
@@ -779,8 +862,8 @@ mod tests {
         h.get_by_label("Linear");
         h.get_by_label("Semi-log");
         h.get_by_label("below the limit of quantification");
-        // The legend comes before the grid, whose cells also read P and Q.
-        h.get_all_by_label("Q").next().unwrap().click();
+        // The Data pane sits left of Raw data, so the legend chip is the last node labelled Q.
+        h.get_all_by_label("Q").last().unwrap().click();
         h.run_steps(2);
         let id = Id::unique(("raw-plot-hidden", 1_u64));
         let hidden: Option<BTreeSet<String>> = h.ctx.data(|d| d.get_temp(id));
