@@ -489,7 +489,13 @@ pub fn drawing(ui: &mut Ui, tokens: &Tokens, run: &PlotRun, id: u64) {
     ui.label(RichText::new(&run.title).size(tokens.font.heading).strong());
     legend(ui, tokens, run);
     let cols = columns(run, ui.available_width(), tokens.size.plot_panel_min_width);
-    let height = tokens.size.plot_min_height;
+    let single_row = run.panels.len() <= cols;
+    let height = if single_row {
+        (ui.available_height() - tokens.size.header_bar_height - tokens.spacing.xlarge)
+            .max(tokens.size.plot_min_height)
+    } else {
+        tokens.size.plot_min_height
+    };
     for (row, chunk) in run.panels.chunks(cols).enumerate() {
         ui.columns(cols, |uis| {
             for (k, (p, col)) in chunk.iter().zip(uis.iter_mut()).enumerate() {
@@ -502,8 +508,8 @@ pub fn drawing(ui: &mut Ui, tokens: &Tokens, run: &PlotRun, id: u64) {
     }
 }
 
-/// The plot page: options on top, the drawing below.
-pub fn central(
+/// The collapsible right options inspector for a plot object.
+pub fn inspector(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut PlotPage,
@@ -512,120 +518,154 @@ pub fn central(
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
+    let bar = tokens.hairline_bar_frame(c.panel_alt).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Options")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide settings")
+                    .clicked()
+                {
+                    actions.push(Action::ToggleInspector);
+                }
+            });
+        });
+    });
+    let r = bar.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
     let mut changed = false;
-    ui.label(
-        RichText::new(if page.label.is_empty() {
-            "Plot"
-        } else {
-            &page.label
-        })
-        .size(tokens.font.display)
-        .strong(),
-    );
-    ui.label(
-        RichText::new("A plot is an object of the project: it is saved with it and marked out of date when its data change. The points are drawn as they are; nothing is computed.")
-            .small()
-            .color(c.text_muted.color()),
-    );
-    widgets::section(ui, tokens, "Options", |ui| {
-        egui::Grid::new("plot-options")
-            .num_columns(2)
-            .spacing([tokens.spacing.large, tokens.spacing.small])
-            .show(ui, |ui| {
-                match page.source.clone() {
-                    Source::Worksheet { worksheet } => {
-                        ui.label("Data");
-                        let choices: Vec<(String, String)> = worksheets
-                            .iter()
-                            .map(|(id, name, _)| (id.to_string(), name.clone()))
-                            .collect();
-                        let refs: Vec<(&str, &str)> = choices
-                            .iter()
-                            .map(|(a, b)| (a.as_str(), b.as_str()))
-                            .collect();
-                        if let Some(id) = combo(ui, "plot-worksheet", &worksheet.to_string(), &refs)
-                            .and_then(|v| v.parse::<u64>().ok())
+    egui::ScrollArea::vertical()
+        .id_salt("plot-inspector-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            widgets::inspector_section(ui, tokens, "Source", |ui| match page.source.clone() {
+                Source::Worksheet { worksheet } => {
+                    ui.label(
+                        RichText::new("Data")
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
+                    let choices: Vec<(String, String)> = worksheets
+                        .iter()
+                        .map(|(id, name, _)| (id.to_string(), name.clone()))
+                        .collect();
+                    let refs: Vec<(&str, &str)> = choices
+                        .iter()
+                        .map(|(a, b)| (a.as_str(), b.as_str()))
+                        .collect();
+                    if let Some(id) = combo(ui, "plot-worksheet", &worksheet.to_string(), &refs)
+                        .and_then(|v| v.parse::<u64>().ok())
+                    {
+                        page.source = Source::Worksheet { worksheet: id };
+                        page.all_subjects = true;
+                        page.subjects.clear();
+                        changed = true;
+                    }
+                    let subjects = worksheets
+                        .iter()
+                        .find(|(id, _, _)| *id == worksheet)
+                        .map(|(_, _, s)| s.clone())
+                        .unwrap_or_default();
+                    if subjects.len() > 1 {
+                        ui.add_space(tokens.spacing.small);
+                        ui.label(
+                            RichText::new("Subjects")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                        if ui
+                            .checkbox(&mut page.all_subjects, "All subjects")
+                            .changed()
                         {
-                            page.source = Source::Worksheet { worksheet: id };
-                            page.all_subjects = true;
-                            page.subjects.clear();
+                            if !page.all_subjects && page.subjects.is_empty() {
+                                page.subjects = subjects.clone();
+                            }
                             changed = true;
                         }
-                        ui.end_row();
-                        let subjects = worksheets
-                            .iter()
-                            .find(|(id, _, _)| *id == worksheet)
-                            .map(|(_, _, s)| s.clone())
-                            .unwrap_or_default();
-                        if subjects.len() > 1 {
-                            ui.label("Subjects");
-                            ui.vertical(|ui| {
-                                if ui
-                                    .checkbox(&mut page.all_subjects, "All subjects")
-                                    .changed()
-                                {
-                                    if !page.all_subjects && page.subjects.is_empty() {
-                                        page.subjects = subjects.clone();
+                        if !page.all_subjects {
+                            ui.horizontal_wrapped(|ui| {
+                                for s in &subjects {
+                                    let mut on = page.subjects.contains(s);
+                                    if ui.checkbox(&mut on, s).changed() {
+                                        page.subjects = subjects
+                                            .iter()
+                                            .filter(|x| {
+                                                if *x == s {
+                                                    on
+                                                } else {
+                                                    page.subjects.contains(x)
+                                                }
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        changed = true;
                                     }
-                                    changed = true;
-                                }
-                                if !page.all_subjects {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for s in &subjects {
-                                            let mut on = page.subjects.contains(s);
-                                            if ui.checkbox(&mut on, s).changed() {
-                                                page.subjects = subjects
-                                                    .iter()
-                                                    .filter(|x| {
-                                                        if *x == s {
-                                                            on
-                                                        } else {
-                                                            page.subjects.contains(x)
-                                                        }
-                                                    })
-                                                    .cloned()
-                                                    .collect();
-                                                changed = true;
-                                            }
-                                        }
-                                    });
                                 }
                             });
-                            ui.end_row();
-                            ui.label("Layout");
-                            if let Some(v) = combo(ui, "plot-layout", &page.layout, &LAYOUTS) {
-                                page.layout = v;
-                                changed = true;
-                            }
-                            ui.end_row();
                         }
-                    }
-                    Source::Fit { fit, view } => {
-                        ui.label("Fit");
-                        let name = analyses
-                            .iter()
-                            .find(|(id, _)| *id == fit)
-                            .map_or_else(|| format!("analysis {fit}"), |(_, l)| l.clone());
-                        ui.label(RichText::new(name).color(c.text_muted.color()));
-                        ui.end_row();
-                        ui.label("Plot");
-                        let views: Vec<(&str, &str)> =
-                            FitView::ALL.iter().map(|v| (v.id(), v.title())).collect();
-                        if let Some(v) = combo(ui, "plot-view", &view, &views) {
-                            let allows_log = FitView::ALL
-                                .iter()
-                                .find(|x| x.id() == v)
-                                .is_some_and(|x| x.allows_log());
-                            if !allows_log {
-                                page.scale = "linear".to_owned();
-                            }
-                            page.source = Source::Fit { fit, view: v };
+                        ui.add_space(tokens.spacing.small);
+                        ui.label(
+                            RichText::new("Layout")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                        if let Some(v) = combo(ui, "plot-layout", &page.layout, &LAYOUTS) {
+                            page.layout = v;
                             changed = true;
                         }
-                        ui.end_row();
                     }
                 }
-                ui.label("Scale");
+                Source::Fit { fit, view } => {
+                    ui.label(
+                        RichText::new("Fit")
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
+                    let name = analyses
+                        .iter()
+                        .find(|(id, _)| *id == fit)
+                        .map_or_else(|| format!("analysis {fit}"), |(_, l)| l.clone());
+                    ui.label(RichText::new(name).strong().color(c.text.color()));
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new("Plot")
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
+                    let views: Vec<(&str, &str)> =
+                        FitView::ALL.iter().map(|v| (v.id(), v.title())).collect();
+                    if let Some(v) = combo(ui, "plot-view", &view, &views) {
+                        let allows_log = FitView::ALL
+                            .iter()
+                            .find(|x| x.id() == v)
+                            .is_some_and(|x| x.allows_log());
+                        if !allows_log {
+                            page.scale = "linear".to_owned();
+                        }
+                        page.source = Source::Fit { fit, view: v };
+                        changed = true;
+                    }
+                }
+            });
+
+            widgets::inspector_section(ui, tokens, "Scale & title", |ui| {
+                ui.label(
+                    RichText::new("Scale")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
                 let log_ok = page.fit_view().is_none_or(FitView::allows_log);
                 // Observed against predicted puts both axes on the log scale.
                 let scales = if page.fit_view() == Some(FitView::ObservedPredicted) {
@@ -633,69 +673,130 @@ pub fn central(
                 } else {
                     SCALES
                 };
-                ui.horizontal(|ui| {
-                    for (value, label) in scales {
-                        let enabled = log_ok || value == "linear";
-                        let response = ui
-                            .add_enabled(
-                                enabled,
-                                egui::RadioButton::new(page.scale == value, label),
-                            )
-                            .on_disabled_hover_text(
-                                "Residuals can be negative: they have no logarithmic axis",
-                            );
-                        if response.clicked() && page.scale != value {
-                            page.scale = value.to_owned();
-                            changed = true;
-                        }
+                for (value, label) in scales {
+                    let enabled = log_ok || value == "linear";
+                    let response = ui
+                        .add_enabled(
+                            enabled,
+                            egui::RadioButton::new(page.scale == value, label),
+                        )
+                        .on_disabled_hover_text(
+                            "Residuals can be negative: they have no logarithmic axis",
+                        );
+                    if response.clicked() && page.scale != value {
+                        page.scale = value.to_owned();
+                        changed = true;
                     }
-                });
-                ui.end_row();
-                ui.label("Title");
+                }
+                ui.add_space(tokens.spacing.small);
+                ui.label(
+                    RichText::new("Title")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut page.title)
                         .hint_text("the name of the plot")
-                        .desired_width(tokens.size.plot_panel_min_width),
+                        .desired_width(ui.available_width() - tokens.spacing.small),
                 );
                 if response.lost_focus() && page.title.trim() != page.drawn_title.trim() {
                     changed = true;
                 }
-                ui.end_row();
             });
-        ui.add_space(tokens.spacing.small);
-        ui.horizontal(|ui| {
-            let can_export = page.analysis.is_some() && page.result.is_some();
-            if ui
-                .add_enabled(can_export, egui::Button::new("Export SVG…"))
-                .on_hover_text("Save the drawing as an SVG file (light colours, for documents)")
-                .clicked()
-                && let Some(id) = page.analysis
-            {
-                actions.push(Action::ExportPlot(id));
-            }
+
+            tokens.section_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("A plot is an object of the project: it is saved with it and marked out of date when its data change. The points are drawn as they are; nothing is computed.")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
+            });
         });
-    });
-    if let Some(e) = &page.error {
-        widgets::error_box(ui, tokens, e);
-    }
-    widgets::stale_banner(ui, tokens, &page.status, page.analysis, actions);
-    ui.add_space(tokens.spacing.medium);
-    match (&page.result, page.analysis) {
-        (Some(run), Some(id)) => {
-            tokens
-                .card_frame()
-                .show(ui, |ui| drawing(ui, tokens, run, id));
-        }
-        _ => {
-            ui.label(
-                RichText::new("The plot appears here once it has been drawn.")
-                    .color(c.text_muted.color()),
-            );
-        }
-    }
+
     if changed {
         actions.push(Action::PlotChanged);
     }
+}
+
+/// The main plot workspace: compact 1-line object header with `Export SVG…`, conditional error /
+/// stale strip, and a flat full-height canvas drawing the panels from `plot.xy`.
+pub fn workspace(ui: &mut Ui, tokens: &Tokens, page: &PlotPage, actions: &mut Vec<Action>) {
+    let c = &tokens.colors;
+    let source_tag = match &page.source {
+        Source::Worksheet { .. } => "Worksheet plot",
+        Source::Fit { .. } => "Fit diagnostic plot",
+    };
+    let header = tokens.hairline_bar_frame(c.panel).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(if page.label.is_empty() {
+                    "Plot"
+                } else {
+                    &page.label
+                })
+                .size(tokens.font.heading)
+                .strong()
+                .color(c.text.color()),
+            );
+            ui.label(
+                RichText::new(source_tag)
+                    .size(tokens.font.small)
+                    .color(c.text_muted.color()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_export = page.analysis.is_some() && page.result.is_some();
+                if ui
+                    .add_enabled(can_export, egui::Button::new("Export SVG…"))
+                    .on_hover_text("Save the drawing as an SVG file (light colours, for documents)")
+                    .clicked()
+                    && let Some(id) = page.analysis
+                {
+                    actions.push(Action::ExportPlot(id));
+                }
+            });
+        });
+    });
+    let r = header.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
+    if page.error.is_some() || page.status.is_stale() {
+        let strip = tokens.strip_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(e) = &page.error {
+                widgets::error_box(ui, tokens, e);
+            }
+            widgets::stale_banner(ui, tokens, &page.status, page.analysis, actions);
+        });
+        let r = strip.response.rect;
+        ui.painter().hline(
+            r.x_range(),
+            r.bottom(),
+            egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+        );
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("plot-canvas-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            tokens.plot_body_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match (&page.result, page.analysis) {
+                    (Some(run), Some(id)) => drawing(ui, tokens, run, id),
+                    _ => {
+                        ui.label(
+                            RichText::new("The plot appears here once it has been drawn.")
+                                .color(c.text_muted.color()),
+                        );
+                    }
+                }
+            });
+        });
 }
 
 // ---- the application side ------------------------------------------------------------------

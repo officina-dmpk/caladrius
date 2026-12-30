@@ -139,6 +139,7 @@ pub fn kind_badge(ui: &mut Ui, tokens: &Tokens, kind: &str, active: bool) -> egu
         "nca" => "NCA",
         "fit" => "PK",
         "pop_fit" => "POP",
+        "pop_nca" => "PNCA",
         "simulation" => "SIM",
         _ => "OBJ",
     };

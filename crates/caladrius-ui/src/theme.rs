@@ -120,6 +120,7 @@ pub struct Sizes {
     pub results_panel_width: f32,
     pub results_panel_min_width: f32,
     pub results_panel_max_width: f32,
+    pub fit_results_width: f32,
     pub badge_min_width: f32,
     pub header_bar_height: f32,
     pub plot_panel_width: f32,
@@ -422,6 +423,16 @@ impl Tokens {
             .stroke(Stroke::new(1.0_f32, self.colors.border.color()))
             .corner_radius(CornerRadius::same(self.radius.medium.round() as u8))
             .inner_margin(Margin::same(self.spacing.medium.round() as i8))
+    }
+
+    /// Flat hairline inset box (`panel_alt` fill, `1px` border, small radius) for model diagrams
+    /// and equations without floating card styling.
+    pub fn inset_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel_alt.color())
+            .stroke(Stroke::new(self.stroke.thin, self.colors.border.color()))
+            .corner_radius(CornerRadius::same(self.radius.small.round() as u8))
+            .inner_margin(Margin::same(self.spacing.panel_margin.round() as i8))
     }
 
     /// A small tag beside a title (`in validation`): a thin border, no fill.

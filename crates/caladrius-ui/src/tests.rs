@@ -1467,3 +1467,160 @@ fn lineage_tree_plus_menu_creates_analysis_for_target_worksheet() {
     assert_eq!(h.state().overview.analyses.len(), 1);
     assert_eq!(h.state().overview.analyses[0].worksheet, Some(first_id));
 }
+
+#[test]
+fn fit_tabs_and_plot_tabs_switch_and_round_trip_with_backwards_compat() {
+    use crate::fit::{FitPage, FitPlotTab, FitTab};
+    use crate::sim::{SimPage, SimTab};
+
+    let mut app = with_fit();
+    app.perform(vec![Action::RunFit]);
+    assert_eq!(app.fit_page().unwrap().tab, FitTab::Summary);
+    assert_eq!(app.fit_page().unwrap().plot_tab, FitPlotTab::Curve);
+
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Matrices").click();
+    h.run_steps(2);
+    assert_eq!(h.state().fit_page().unwrap().tab, FitTab::Matrices);
+    h.get_by_label("Diagnostics").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().fit_page().unwrap().plot_tab,
+        FitPlotTab::Diagnostics
+    );
+
+    let encoded = serde_json::to_string(h.state().fit_page().unwrap()).unwrap();
+    let decoded: FitPage = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.tab, FitTab::Matrices);
+    assert_eq!(decoded.plot_tab, FitPlotTab::Diagnostics);
+
+    // Old saved FitPage JSON without `tab` or `plot_tab` defaults cleanly.
+    let mut old_val = serde_json::to_value(FitPage::new(1, "1".to_owned())).unwrap();
+    old_val.as_object_mut().unwrap().remove("tab");
+    old_val.as_object_mut().unwrap().remove("plot_tab");
+    let old_fit: FitPage = serde_json::from_value(old_val).unwrap();
+    assert_eq!(old_fit.tab, FitTab::Summary);
+    assert_eq!(old_fit.plot_tab, FitPlotTab::Curve);
+
+    // Old saved SimPage JSON without `tab` defaults cleanly.
+    let mut old_sim = serde_json::to_value(SimPage::new()).unwrap();
+    old_sim.as_object_mut().unwrap().remove("tab");
+    let decoded_sim: SimPage = serde_json::from_value(old_sim).unwrap();
+    assert_eq!(decoded_sim.tab, SimTab::Summary);
+}
+
+#[test]
+fn fit_diagnostics_tab_draws_wres_vs_predicted_and_obs_vs_pred() {
+    use crate::fit::FitPlotTab;
+
+    for dark in [false, true] {
+        for ml in [false, true] {
+            let mut app = if ml {
+                let csv: String = ORAL
+                    .lines()
+                    .filter(|line| !line.starts_with("0,"))
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                let mut a = UiApp::new();
+                a.load_csv("oral.csv", csv.as_bytes());
+                a.perform(vec![Action::ImportConfirm, Action::NewFit]);
+                a
+            } else {
+                with_fit()
+            };
+            if ml && let Some(p) = app.state.fit.as_mut() {
+                p.set_maximum_likelihood(true);
+                p.set_option(&["error_model"], json!("proportional"));
+            }
+            app.perform(vec![Action::RunFit]);
+            assert!(
+                app.fit_page().unwrap().ok().is_some(),
+                "fit failed (ml={ml}): {:?}",
+                app.fit_page().and_then(|p| p.error.clone())
+            );
+            if let Some(p) = app.state.fit.as_mut() {
+                p.plot_tab = FitPlotTab::Diagnostics;
+            }
+            app.state.mode = if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            let mut h = harness(app);
+            h.run_steps(3);
+            h.get_by_label("Observed against predicted");
+            h.get_by_label("Residual against time");
+            if ml {
+                h.get_by_label("IWRES against time");
+                h.get_by_label("IWRES against predicted");
+            } else {
+                h.get_by_label("Weighted residual against time");
+                h.get_by_label("Weighted residual against predicted");
+            }
+        }
+    }
+}
+
+#[test]
+fn style4_inspector_toggle_works_on_fit_sim_and_plot() {
+    // Fit
+    let app = with_fit();
+    assert!(app.state.inspector_open);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Hide settings").click();
+    h.run_steps(2);
+    assert!(!h.state().state.inspector_open);
+    h.get_by_label("Show settings").click();
+    h.run_steps(2);
+    assert!(h.state().state.inspector_open);
+
+    // Sim
+    let mut app = UiApp::new();
+    app.perform(vec![Action::NewSimulation]);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Hide settings").click();
+    h.run_steps(2);
+    assert!(!h.state().state.inspector_open);
+
+    // Plot
+    let mut app = with_oral();
+    app.perform(vec![Action::NewPlot]);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Options");
+    h.get_by_label("Hide settings").click();
+    h.run_steps(2);
+    assert!(!h.state().state.inspector_open);
+}
+
+#[test]
+fn worksheet_and_plot_draw_in_both_themes() {
+    for dark in [false, true] {
+        let mut app = with_oral();
+        app.state.mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let mut h = harness(app);
+        h.run_steps(3);
+        h.get_by_label("Raw data");
+        h.get_by_label("Columns");
+        h.get_by_label("Data");
+
+        let mut app = with_oral();
+        app.perform(vec![Action::NewPlot]);
+        app.state.mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let mut h = harness(app);
+        h.run_steps(3);
+        h.get_by_label("Options");
+        h.get_by_label("Export SVG…");
+    }
+}

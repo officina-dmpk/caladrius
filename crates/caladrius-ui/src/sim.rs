@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use crate::app::Action;
 use crate::fit::defaults::PREVIEW_POINTS;
-use crate::fitplots;
 use crate::fmt;
 use crate::model::{Simulation, WorksheetInfo, read};
 use crate::modelinfo::{self, Compartments, Input, ModelInfo, ParameterSet};
@@ -21,7 +20,7 @@ use crate::modelpick;
 use crate::plot::{self, Dot, LineSet, PointSet, Tone, Weight};
 use crate::plotdata::Pt;
 use crate::theme::Tokens;
-use crate::widgets::{error_box, section, unit_field};
+use crate::widgets::{error_box, inspector_section, num_cell, pane_header, tab_bar, unit_field};
 
 /// The values a new simulation starts from (the engine's own example).
 pub mod example {
@@ -108,6 +107,15 @@ const STEADY_STATE: [&str; 7] = [
     "accum_auc",
 ];
 
+/// The active tab in the simulation results pane (left).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimTab {
+    #[default]
+    Summary,
+    Model,
+}
+
 /// The state of the simulation page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimPage {
@@ -139,6 +147,9 @@ pub struct SimPage {
     pub params: BTreeMap<String, f64>,
     /// The curve runs from 0 to this time.
     pub end: f64,
+    /// Active tab in the left results pane.
+    #[serde(default)]
+    pub tab: SimTab,
     #[serde(skip)]
     pub result: Option<Simulation>,
     #[serde(skip)]
@@ -191,6 +202,7 @@ impl SimPage {
             n_doses: example::N_DOSES,
             params,
             end: example::END,
+            tab: SimTab::default(),
             result: None,
             error: None,
         }
@@ -406,8 +418,8 @@ impl Units {
     }
 }
 
-/// The page body. `info` is the worksheet the page takes its units from, when there is one.
-pub fn central(
+/// The collapsible right settings inspector for model simulation.
+pub fn inspector(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &mut SimPage,
@@ -416,184 +428,425 @@ pub fn central(
 ) {
     let c = &tokens.colors;
     let units = Units::of(info);
-    ui.label(
-        RichText::new("Model simulation")
-            .size(tokens.font.title)
-            .strong(),
+    let bar = tokens.hairline_bar_frame(c.panel_alt).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("SETTINGS")
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide settings")
+                    .clicked()
+                {
+                    actions.push(Action::ToggleInspector);
+                }
+            });
+        });
+    });
+    let r = bar.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
     );
-    ui.label(
-        RichText::new(
-            "No data needed: choose a model, give a dose and parameters, and see the curve.",
-        )
-        .color(c.text_muted.color()),
-    );
-    ui.label(RichText::new(Units::source(info)).color(if info.is_some() {
-        c.text_muted.color()
-    } else {
-        c.warning.color()
-    }));
+
     let mut changed = false;
-
-    section(ui, tokens, "Model", |ui| {
-        let mut choice = page.choice();
-        changed |= modelpick::picker(ui, tokens, &mut choice, "Parameters");
-        page.set_choice(choice);
-        if page.input.has_duration() {
-            ui.horizontal(|ui| {
-                ui.label("Duration of the input");
-                changed |= unit_field(ui, &mut page.duration, 1.0e-4..=1.0e6, &units.time);
-            });
-        }
-    });
-
-    section(ui, tokens, "Dose and parameters", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Dose");
-            changed |= unit_field(ui, &mut page.dose, 0.0..=1.0e12, &units.dose);
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Dosing");
-            for dosing in Dosing::ALL {
-                let selected = page.dosing == dosing;
-                let response = ui.selectable_label(selected, dosing.label());
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, dosing.label())
-                });
-                if response.clicked() && !selected {
-                    page.set_dosing(dosing);
-                    changed = true;
-                }
-            }
-        });
-        if page.dosing != Dosing::Single {
-            ui.horizontal(|ui| {
-                ui.label("Every");
-                if unit_field(ui, &mut page.tau, 1.0e-4..=1.0e6, &units.time) {
-                    page.fit_end_to_doses();
-                    changed = true;
-                }
-                if page.dosing == Dosing::Repeated {
-                    ui.label("Number of doses");
-                    // A stored simulation with more doses than the field offers keeps its number
-                    // until the person changes it: drawing the field never rewrites it.
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut page.n_doses)
-                                .range(1..=MAX_DOSES)
-                                .clamp_existing_to_range(false),
-                        )
-                        .changed()
-                    {
-                        page.fit_end_to_doses();
-                        changed = true;
-                    }
-                    if page.n_doses > MAX_DOSES {
-                        ui.label(
-                            RichText::new(format!(
-                                "as stored: more than the {MAX_DOSES} this field offers"
-                            ))
+    egui::ScrollArea::vertical()
+        .id_salt("sim-inspector-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            inspector_section(ui, tokens, "Model", |ui| {
+                let mut choice = page.choice();
+                changed |= modelpick::controls(ui, tokens, &mut choice, "Parameters");
+                page.set_choice(choice);
+                if page.input.has_duration() {
+                    ui.add_space(tokens.spacing.small);
+                    ui.label(
+                        RichText::new("Duration of the input")
+                            .size(tokens.font.small)
                             .color(c.text_muted.color()),
-                        );
-                    }
+                    );
+                    changed |= unit_field(ui, &mut page.duration, 1.0e-4..=1.0e6, &units.time);
                 }
             });
-            let note = match page.dosing {
-                Dosing::Repeated => {
-                    "The first dose at time 0, the others every interval; times since the first dose."
-                }
-                _ => {
-                    "After doses every interval for long enough: one interval, times since the last dose."
-                }
-            };
-            ui.label(RichText::new(note).small().color(c.text_muted.color()));
-        }
-        let rows = modelpick::Rows::of("simulation", &page.choice(), info);
-        changed |= modelpick::parameter_rows(
-            ui,
-            tokens,
-            &rows,
-            &mut page.params,
-            None::<&mut BTreeSet<String>>,
-        );
-    });
 
-    section(ui, tokens, "Time", |ui| {
-        ui.horizontal(|ui| {
-            if page.dosing == Dosing::SteadyState {
-                ui.label("One interval, from 0 to");
+            inspector_section(ui, tokens, "Dosing & time", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Dose")
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        changed |= unit_field(ui, &mut page.dose, 0.0..=1.0e12, &units.dose);
+                    });
+                });
+                ui.add_space(tokens.spacing.small);
                 ui.label(
-                    RichText::new(format!("{} {}", fmt::number(page.tau), units.time)).strong(),
+                    RichText::new("Dosing")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
                 );
-            } else {
-                ui.label("From 0 to");
-                changed |= unit_field(ui, &mut page.end, 1.0e-6..=1.0e9, &units.time);
-            }
-        });
-    });
-
-    section(ui, tokens, "Results", |ui| {
-        if let Some(error) = &page.error {
-            error_box(ui, tokens, error);
-            return;
-        }
-        let Some(result) = &page.result else {
-            ui.label(RichText::new("The curve appears here.").color(c.text_muted.color()));
-            return;
-        };
-        let extravascular = page.input.extravascular();
-        let worksheet_units = info.is_some();
-        egui::Grid::new("simulation-secondary")
-            .num_columns(2)
-            .spacing([tokens.spacing.large, tokens.spacing.small])
-            .striped(true)
-            .show(ui, |ui| {
-                for name in STEADY_STATE.into_iter().chain(SECONDARY) {
-                    if let Some(x) = result.secondary.get(name) {
-                        let mut label = if name == "auc_inf" && page.dosing == Dosing::Repeated {
-                            "AUC to infinity, all doses".to_owned()
-                        } else {
-                            modelinfo::parameter_label(name, extravascular)
-                        };
-                        let unit = modelpick::unit_of(name, info);
-                        if worksheet_units && !unit.is_empty() {
-                            label = format!("{label} ({unit})");
+                ui.horizontal_wrapped(|ui| {
+                    for dosing in Dosing::ALL {
+                        let selected = page.dosing == dosing;
+                        let response = ui.selectable_label(selected, dosing.label());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                true,
+                                selected,
+                                dosing.label(),
+                            )
+                        });
+                        if response.clicked() && !selected {
+                            page.set_dosing(dosing);
+                            changed = true;
                         }
-                        ui.label(label);
-                        ui.label(RichText::new(fmt::number(*x)).strong());
-                        ui.end_row();
                     }
+                });
+                if page.dosing != Dosing::Single {
+                    ui.add_space(tokens.spacing.small);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Every")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if unit_field(ui, &mut page.tau, 1.0e-4..=1.0e6, &units.time) {
+                                page.fit_end_to_doses();
+                                changed = true;
+                            }
+                        });
+                    });
+                    if page.dosing == Dosing::Repeated {
+                        ui.add_space(tokens.spacing.small);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Number of doses")
+                                    .size(tokens.font.small)
+                                    .color(c.text_muted.color()),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    // A stored simulation with more doses than the field offers
+                                    // keeps its number until the person changes it: drawing the
+                                    // field never rewrites it.
+                                    if ui
+                                        .add_sized(
+                                            [
+                                                tokens.size.short_field_width,
+                                                tokens.size.row_height,
+                                            ],
+                                            egui::DragValue::new(&mut page.n_doses)
+                                                .range(1..=MAX_DOSES)
+                                                .clamp_existing_to_range(false),
+                                        )
+                                        .changed()
+                                    {
+                                        page.fit_end_to_doses();
+                                        changed = true;
+                                    }
+                                },
+                            );
+                        });
+                        if page.n_doses > MAX_DOSES {
+                            ui.label(
+                                RichText::new(format!(
+                                    "as stored: more than the {MAX_DOSES} this field offers"
+                                ))
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                            );
+                        }
+                    }
+                    let note = match page.dosing {
+                        Dosing::Repeated => {
+                            "The first dose at time 0, the others every interval; times since the first dose."
+                        }
+                        _ => {
+                            "After doses every interval for long enough: one interval, times since the last dose."
+                        }
+                    };
+                    ui.label(
+                        RichText::new(note)
+                            .size(tokens.font.small)
+                            .color(c.text_muted.color()),
+                    );
                 }
+                ui.add_space(tokens.spacing.small);
+                ui.horizontal(|ui| {
+                    if page.dosing == Dosing::SteadyState {
+                        ui.label(
+                            RichText::new("One interval, from 0 to")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{} {}", fmt::number(page.tau), units.time))
+                                    .monospace()
+                                    .strong(),
+                            );
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new("From 0 to")
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            changed |= unit_field(ui, &mut page.end, 1.0e-6..=1.0e9, &units.time);
+                        });
+                    }
+                });
             });
-        ui.add_space(tokens.spacing.medium);
-        ui.horizontal(|ui| {
-            let text = if page.analysis.is_some() {
-                "Update the saved analysis"
-            } else {
-                "Save as analysis"
-            };
-            if ui.add(tokens.primary_button(text)).clicked() {
-                actions.push(Action::SimSave);
-            }
-            if let Some(id) = page.analysis {
-                ui.label(
-                    RichText::new(format!("saved as analysis {id}")).color(c.text_muted.color()),
+
+            inspector_section(ui, tokens, "Parameters", |ui| {
+                let rows = modelpick::Rows::of("simulation", &page.choice(), info);
+                changed |= modelpick::parameter_rows(
+                    ui,
+                    tokens,
+                    &rows,
+                    &mut page.params,
+                    None::<&mut BTreeSet<String>>,
                 );
-            }
+            });
         });
-    });
 
     if changed {
         actions.push(Action::SimChanged);
     }
 }
 
-/// The plot beside the page: the curve from the engine.
-pub fn plot_panel(
+/// The main simulation workspace: compact 1-line object header, units strip, and hairline split
+/// between secondary parameters / model diagram (left) and the full-height simulated curve (right).
+pub fn workspace(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    page: &mut SimPage,
+    info: Option<&WorksheetInfo>,
+    log_axis: &mut bool,
+    actions: &mut Vec<Action>,
+) {
+    let c = &tokens.colors;
+    let header = tokens.hairline_bar_frame(c.panel).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Model simulation")
+                    .size(tokens.font.heading)
+                    .strong()
+                    .color(c.text.color()),
+            );
+            ui.label(
+                RichText::new(format!("{} · {}", page.model().id, page.dosing.label()))
+                    .size(tokens.font.small)
+                    .color(c.text_muted.color()),
+            );
+            if let Some(id) = page.analysis {
+                ui.label(
+                    RichText::new(format!("saved as analysis {id}"))
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = if page.analysis.is_some() {
+                    "Update the saved analysis"
+                } else {
+                    "Save as analysis"
+                };
+                if ui.add(tokens.primary_button(text)).clicked() {
+                    actions.push(Action::SimSave);
+                }
+            });
+        });
+    });
+    let r = header.response.rect;
+    ui.painter().hline(
+        r.x_range(),
+        r.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
+    let strip = tokens.strip_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new(Units::source(info))
+                .size(tokens.font.small)
+                .color(if info.is_some() {
+                    c.text_muted.color()
+                } else {
+                    c.warning.color()
+                }),
+        );
+    });
+    let sr = strip.response.rect;
+    ui.painter().hline(
+        sr.x_range(),
+        sr.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
+    let avail = ui.available_width();
+    if avail >= tokens.size.palette_width {
+        let min_w = tokens.size.results_panel_min_width;
+        let max_w = tokens
+            .size
+            .results_panel_max_width
+            .min((avail - tokens.size.plot_panel_min_width).max(min_w));
+        let default_w = tokens
+            .size
+            .results_panel_width
+            .min(avail * 0.44)
+            .clamp(min_w, max_w);
+        let left = egui::Panel::left("sim-results-pane")
+            .default_size(default_w)
+            .size_range(min_w..=max_w)
+            .resizable(true)
+            .frame(tokens.flat_panel_frame(c.panel))
+            .show(ui, |ui| {
+                results_pane(ui, tokens, page, info);
+            });
+        let lr = left.response.rect;
+        ui.painter().vline(
+            lr.right(),
+            lr.y_range(),
+            egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+        );
+        egui::CentralPanel::default()
+            .frame(tokens.flat_panel_frame(c.panel))
+            .show(ui, |ui| {
+                plot_pane(ui, tokens, page, info, log_axis, None);
+            });
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("sim-narrow-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                plot_pane(
+                    ui,
+                    tokens,
+                    page,
+                    info,
+                    log_axis,
+                    Some(tokens.size.plot_min_height),
+                );
+                ui.separator();
+                results_pane_body(ui, tokens, page, info);
+            });
+    }
+}
+
+fn results_pane(ui: &mut Ui, tokens: &Tokens, page: &mut SimPage, info: Option<&WorksheetInfo>) {
+    let tabs = [(SimTab::Summary, "Summary"), (SimTab::Model, "Model")];
+    tab_bar(ui, tokens, &mut page.tab, &tabs);
+    egui::ScrollArea::vertical()
+        .id_salt("sim-results-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            results_pane_body(ui, tokens, page, info);
+        });
+}
+
+fn results_pane_body(ui: &mut Ui, tokens: &Tokens, page: &SimPage, info: Option<&WorksheetInfo>) {
+    let c = &tokens.colors;
+    tokens.panel_frame(c.panel).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        match page.tab {
+            SimTab::Summary => {
+                if let Some(error) = &page.error {
+                    error_box(ui, tokens, error);
+                    return;
+                }
+                let Some(result) = &page.result else {
+                    ui.label(
+                        RichText::new("No data needed: choose a model, give a dose and parameters, and see the curve.")
+                            .color(c.text_muted.color()),
+                    );
+                    return;
+                };
+                let extravascular = page.input.extravascular();
+                let worksheet_units = info.is_some();
+                egui::Grid::new("simulation-secondary")
+                    .num_columns(2)
+                    .spacing([tokens.spacing.large, tokens.spacing.small])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Parameter")
+                                .size(tokens.font.small)
+                                .strong()
+                                .color(c.text_muted.color()),
+                        );
+                        num_cell(ui, "Value", c.text_muted.color(), true);
+                        ui.end_row();
+                        for name in STEADY_STATE.into_iter().chain(SECONDARY) {
+                            if let Some(x) = result.secondary.get(name) {
+                                let mut label = if name == "auc_inf" && page.dosing == Dosing::Repeated {
+                                    "AUC to infinity, all doses".to_owned()
+                                } else {
+                                    modelinfo::parameter_label(name, extravascular)
+                                };
+                                let unit = modelpick::unit_of(name, info);
+                                if worksheet_units && !unit.is_empty() {
+                                    label = format!("{label} ({unit})");
+                                }
+                                ui.label(label);
+                                num_cell(ui, fmt::number(*x), c.text.color(), true);
+                                ui.end_row();
+                            }
+                        }
+                    });
+            }
+            SimTab::Model => {
+                let choice = page.choice();
+                modelpick::diagram_and_equation(ui, tokens, &choice);
+                ui.add_space(tokens.spacing.medium);
+                ui.label(RichText::new("Parameters").strong());
+                ui.add_space(tokens.spacing.small);
+                egui::Grid::new("sim-model-params")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([tokens.spacing.large, tokens.spacing.small])
+                    .show(ui, |ui| {
+                        for name in page.model().parameters_in(page.set) {
+                            ui.label(
+                                RichText::new(modelinfo::parameter_label(
+                                    name,
+                                    page.input.extravascular(),
+                                ))
+                                .strong(),
+                            );
+                            ui.label(
+                                RichText::new(modelinfo::parameter_meaning(name))
+                                    .size(tokens.font.small)
+                                    .color(c.text_muted.color()),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+    });
+}
+
+/// The simulated curve pane on the right.
+fn plot_pane(
     ui: &mut Ui,
     tokens: &Tokens,
     page: &SimPage,
     info: Option<&WorksheetInfo>,
     log_axis: &mut bool,
+    forced_height: Option<f32>,
 ) {
     let c = &tokens.colors;
     let units = Units::of(info);
@@ -604,49 +857,55 @@ pub fn plot_panel(
             format!("{name} ({unit})")
         }
     };
-    fitplots::scale_switch(ui, tokens, "Concentration over time", log_axis);
-    let time_name = match page.dosing {
-        Dosing::Single => "Time",
-        Dosing::Repeated => "Time since the first dose",
-        Dosing::SteadyState => "Time since the last dose",
-    };
-    let Some(result) = &page.result else {
-        ui.label(RichText::new("The curve appears here.").color(c.text_muted.color()));
-        return;
-    };
-    let curve = result.curve();
-    let data: Vec<Pt> = curve
-        .iter()
-        .map(|p| Pt {
-            time: p[0],
-            conc: p[1],
-            replaced: false,
-        })
-        .collect();
-    if *log_axis && !plot::log_note(ui, tokens, "simulation", &data, log_axis) {
-        return;
-    }
-    let height =
-        (ui.available_height() - tokens.size.plot_reserved_height).max(tokens.size.plot_min_height);
-    let _ = plot::profile(
-        ui,
-        tokens,
-        "simulation-plot",
-        (
-            axis(time_name, &units.time),
-            axis("Concentration", &units.conc),
-        ),
-        &[PointSet::new("Peak", peak(&curve), Tone::Fit, Dot::Large)],
-        &[LineSet::new(
-            "Simulated",
-            curve,
-            Tone::Selected,
-            Weight::Thick,
-        )],
-        *log_axis,
-        &[],
-        height,
-    );
+    pane_header(ui, tokens, "Concentration over time", |ui| {
+        ui.selectable_value(log_axis, true, "Semi-log");
+        ui.selectable_value(log_axis, false, "Linear");
+    });
+    tokens.plot_body_frame().show(ui, |ui| {
+        let time_name = match page.dosing {
+            Dosing::Single => "Time",
+            Dosing::Repeated => "Time since the first dose",
+            Dosing::SteadyState => "Time since the last dose",
+        };
+        let Some(result) = &page.result else {
+            ui.label(RichText::new("The curve appears here.").color(c.text_muted.color()));
+            return;
+        };
+        let curve = result.curve();
+        let data: Vec<Pt> = curve
+            .iter()
+            .map(|p| Pt {
+                time: p[0],
+                conc: p[1],
+                replaced: false,
+            })
+            .collect();
+        if *log_axis && !plot::log_note(ui, tokens, "simulation", &data, log_axis) {
+            return;
+        }
+        let height = forced_height.unwrap_or_else(|| {
+            (ui.available_height() - tokens.spacing.medium).max(tokens.size.plot_min_height)
+        });
+        let _ = plot::profile(
+            ui,
+            tokens,
+            "simulation-plot",
+            (
+                axis(time_name, &units.time),
+                axis("Concentration", &units.conc),
+            ),
+            &[PointSet::new("Peak", peak(&curve), Tone::Fit, Dot::Large)],
+            &[LineSet::new(
+                "Simulated",
+                curve,
+                Tone::Selected,
+                Weight::Thick,
+            )],
+            *log_axis,
+            &[],
+            height,
+        );
+    });
 }
 
 /// The highest point of the curve the engine gave, to mark it (a pick, not a calculation).

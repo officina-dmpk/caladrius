@@ -1,7 +1,7 @@
-//! The results of a fit, summary first: convergence, the estimates with their precision and both
-//! confidence intervals, the goodness of fit, and the flags in words. The matrices, eigenvalues,
-//! trace, partial derivatives and predicted values are one click away. Every number is the
-//! engine's; this file only lays them out.
+//! The results of a fit, split into tab-ready views with right-aligned monospace numbers:
+//! convergence, estimates with precision and confidence intervals, goodness of fit, flags in
+//! words, matrices, eigenvalues, minimization trace, partial derivatives and predicted values.
+//! Every number is the engine's; this file only lays them out.
 
 use egui::{RichText, Ui};
 
@@ -11,7 +11,7 @@ use crate::model::{FitOk, FitOutcome, WorksheetInfo};
 use crate::modelinfo;
 use crate::modelpick;
 use crate::theme::Tokens;
-use crate::widgets::error_box;
+use crate::widgets::{error_box, num_cell};
 
 /// The derived parameters, in the order shown.
 const DERIVED: [&str; 3] = ["cl", "half_life", "auc_inf"];
@@ -65,8 +65,8 @@ fn interval(lo: Option<f64>, hi: Option<f64>) -> String {
     }
 }
 
-/// The results block of the page.
-pub fn results(ui: &mut Ui, tokens: &Tokens, page: &FitPage, info: &WorksheetInfo) {
+/// Summary tab content: convergence headline, warnings, parameter estimates, and goodness of fit.
+pub fn summary(ui: &mut Ui, tokens: &Tokens, page: &FitPage, info: &WorksheetInfo) {
     let c = &tokens.colors;
     let Some(view) = &page.view else {
         ui.label(
@@ -127,13 +127,13 @@ pub fn results(ui: &mut Ui, tokens: &Tokens, page: &FitPage, info: &WorksheetInf
                     ),
                 }
             ))
+            .size(tokens.font.small)
             .color(c.text_muted.color()),
         );
     });
     ui.add_space(tokens.spacing.small);
 
     if !view.flag_messages.is_empty() {
-        ui.add_space(tokens.spacing.medium);
         tokens.banner_frame(c.panel_alt, c.warning).show(ui, |ui| {
             ui.label(
                 RichText::new("Check these")
@@ -141,16 +141,18 @@ pub fn results(ui: &mut Ui, tokens: &Tokens, page: &FitPage, info: &WorksheetInf
                     .color(c.warning.color()),
             );
             for m in &view.flag_messages {
-                ui.label(RichText::new(format!("• {m}")).color(c.text.color()));
+                ui.label(
+                    RichText::new(format!("• {m}"))
+                        .size(tokens.font.small)
+                        .color(c.text.color()),
+                );
             }
         });
+        ui.add_space(tokens.spacing.small);
     }
 
     estimates(ui, tokens, page, info, ok, body);
     goodness(ui, tokens, ok, body);
-
-    ui.add_space(tokens.spacing.medium);
-    details(ui, tokens, ok);
 }
 
 fn estimates(
@@ -171,65 +173,131 @@ fn estimates(
         .parameters
         .iter()
         .any(|n| ok.value(&format!("ci_lo.{n}")).is_some());
-    let mut heads = vec![
-        "Parameter".to_owned(),
-        "Estimate".to_owned(),
-        "SE".to_owned(),
-        "CV%".to_owned(),
-    ];
-    if intervals {
-        heads.push(format!("{percent}% interval"));
-        heads.push(format!("{percent}% planar"));
-    }
+    let heads = ["Parameter", "Estimate", "SE", "CV%"];
+    let names: Vec<&str> = ok
+        .parameters
+        .iter()
+        .map(String::as_str)
+        .chain(DERIVED.into_iter().filter(|n| {
+            ok.value(&format!("estimate.{n}")).is_some() && !ok.parameters.iter().any(|p| p == n)
+        }))
+        .collect();
+    let label_of = |name: &str| {
+        let unit = modelpick::unit_of(name, Some(info));
+        let label = modelinfo::parameter_label(name, extravascular);
+        if unit.is_empty() {
+            label
+        } else {
+            format!("{label} ({unit})")
+        }
+    };
+
     egui::Grid::new("estimates-grid")
         .num_columns(heads.len())
         .spacing([tokens.spacing.large, tokens.spacing.small])
         .striped(true)
         .show(ui, |ui| {
-            for h in &heads {
-                ui.label(RichText::new(h).small().strong());
+            for (idx, h) in heads.iter().enumerate() {
+                if idx == 0 {
+                    ui.label(
+                        RichText::new(*h)
+                            .size(tokens.font.small)
+                            .strong()
+                            .color(c.text_muted.color()),
+                    );
+                } else {
+                    num_cell(ui, *h, c.text_muted.color(), true);
+                }
             }
             ui.end_row();
-            let names = ok
-                .parameters
-                .iter()
-                .map(String::as_str)
-                .chain(DERIVED.into_iter().filter(|n| {
-                    ok.value(&format!("estimate.{n}")).is_some()
-                        && !ok.parameters.iter().any(|p| p == n)
-                }));
-            for (i, name) in names.enumerate() {
+            for (i, name) in names.iter().enumerate() {
                 if i == ok.parameters.len() {
                     // A thin break between what was fitted and what follows from it.
-                    ui.label(RichText::new("Derived").small().color(c.text_muted.color()));
+                    ui.label(
+                        RichText::new("Derived")
+                            .size(tokens.font.small)
+                            .strong()
+                            .color(c.text_muted.color()),
+                    );
                     for _ in 1..heads.len() {
                         ui.label("");
                     }
                     ui.end_row();
                 }
-                let unit = modelpick::unit_of(name, Some(info));
-                let label = modelinfo::parameter_label(name, extravascular);
-                let first = if unit.is_empty() {
-                    label
-                } else {
-                    format!("{label} ({unit})")
-                };
-                let bad = flagged.contains(&name);
+                let bad = flagged.contains(name);
                 let value = |kind: &str| ok.value(&format!("{kind}.{name}"));
-                ui.label(RichText::new(first).color(body));
-                ui.label(RichText::new(show(value("estimate"))).strong().color(body));
-                ui.label(RichText::new(show(value("se"))).color(body));
+                ui.label(RichText::new(label_of(name)).color(body));
+                num_cell(ui, show(value("estimate")), body, true);
+                num_cell(ui, show(value("se")), body, false);
                 let cv_color = if bad { c.warning.color() } else { body };
-                ui.label(RichText::new(show(value("cv_percent"))).color(cv_color));
-                if intervals {
-                    ui.label(RichText::new(interval(value("ci_lo"), value("ci_hi"))).color(body));
-                    ui.label(
-                        RichText::new(interval(value("planar_lo"), value("planar_hi"))).color(body),
-                    );
-                }
+                num_cell(ui, show(value("cv_percent")), cv_color, bad);
                 ui.end_row();
             }
         });
+
+    if intervals {
+        ui.add_space(tokens.spacing.medium);
+        ui.label(RichText::new(format!("Confidence intervals ({percent}%)")).strong());
+        egui::ScrollArea::horizontal()
+            .id_salt("fit-intervals-scroll")
+            .show(ui, |ui| {
+                egui::Grid::new("intervals-grid")
+                    .num_columns(3)
+                    .spacing([tokens.spacing.medium, tokens.spacing.small])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in ["Parameter", "Univariate", "Planar"] {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(h)
+                                        .size(tokens.font.small)
+                                        .strong()
+                                        .color(c.text_muted.color()),
+                                )
+                                .extend(),
+                            );
+                        }
+                        ui.end_row();
+                        for (i, name) in names.iter().enumerate() {
+                            if i == ok.parameters.len() {
+                                ui.label(
+                                    RichText::new("Derived")
+                                        .size(tokens.font.small)
+                                        .strong()
+                                        .color(c.text_muted.color()),
+                                );
+                                ui.label("");
+                                ui.label("");
+                                ui.end_row();
+                            }
+                            let value = |kind: &str| ok.value(&format!("{kind}.{name}"));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label_of(name))
+                                        .size(tokens.font.small)
+                                        .color(body),
+                                )
+                                .extend(),
+                            );
+                            mono_cell(
+                                ui,
+                                tokens,
+                                interval(value("ci_lo"), value("ci_hi")),
+                                body,
+                                false,
+                            );
+                            mono_cell(
+                                ui,
+                                tokens,
+                                interval(value("planar_lo"), value("planar_hi")),
+                                body,
+                                false,
+                            );
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
 }
 
 fn goodness(ui: &mut Ui, tokens: &Tokens, ok: &FitOk, body: egui::Color32) {
@@ -248,20 +316,21 @@ fn goodness(ui: &mut Ui, tokens: &Tokens, ok: &FitOk, body: egui::Color32) {
                 name.to_lowercase(),
                 crate::pop::error_formula(model).replace("IPRED", "ŷ")
             ))
-            .small()
+            .size(tokens.font.small)
             .color(c.text_muted.color()),
         );
     }
     egui::Grid::new("goodness-grid")
-        .num_columns(4)
+        .num_columns(2)
         .spacing([tokens.spacing.large, tokens.spacing.small])
+        .striped(true)
         .show(ui, |ui| {
             let rows: &[(&str, &str)] = if ok.maximum_likelihood() {
                 &GOODNESS_ML
             } else {
                 &GOODNESS
             };
-            for (i, (label, key)) in rows.iter().enumerate() {
+            for (label, key) in rows {
                 if let Some(x) = ok.value(key) {
                     ui.label(RichText::new(*label).color(c.text_muted.color()));
                     let shown = if *key == "corr_obs_pred" {
@@ -272,121 +341,181 @@ fn goodness(ui: &mut Ui, tokens: &Tokens, ok: &FitOk, body: egui::Color32) {
                     } else {
                         fmt::number(x)
                     };
-                    ui.label(RichText::new(shown).strong().color(body));
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
-                } else if i % 2 == 1 {
+                    num_cell(ui, shown, body, true);
                     ui.end_row();
                 }
             }
         });
 }
 
-// ---- details on demand --------------------------------------------------------------------
+/// Matrices tab: variance-covariance matrix, correlation matrix, and eigenvalues.
+pub fn matrices(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
+    let c = &tokens.colors;
+    ui.label(RichText::new("Variance-covariance matrix").strong());
+    ui.add_space(tokens.spacing.small);
+    matrix(ui, tokens, "covariance", ok);
+    ui.add_space(tokens.spacing.medium);
+    ui.label(RichText::new("Correlation matrix").strong());
+    ui.add_space(tokens.spacing.small);
+    matrix(ui, tokens, "correlation", ok);
+    ui.add_space(tokens.spacing.medium);
+    ui.label(RichText::new("Eigenvalues and condition number").strong());
+    ui.add_space(tokens.spacing.small);
+    eigenvalues(ui, tokens, ok);
+    let _ = c;
+}
 
-fn details(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
-    for (title, prefix) in [
-        ("Variance-covariance matrix", "covariance"),
-        ("Correlation matrix", "correlation"),
-    ] {
-        egui::CollapsingHeader::new(title)
-            .id_salt(prefix)
-            .default_open(false)
-            .show(ui, |ui| matrix(ui, tokens, prefix, ok));
-    }
-    egui::CollapsingHeader::new("Eigenvalues and condition number")
-        .id_salt("eigenvalues")
-        .default_open(false)
-        .show(ui, |ui| eigenvalues(ui, tokens, ok));
-    egui::CollapsingHeader::new(format!("Minimization trace ({} rows)", ok.trace.len()))
-        .id_salt("trace")
-        .default_open(false)
-        .show(ui, |ui| trace(ui, tokens, ok));
+/// Trace tab: iteration-by-iteration minimization trace.
+pub fn trace_tab(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
+    ui.label(RichText::new(format!("Minimization trace ({} rows)", ok.trace.len())).strong());
+    ui.add_space(tokens.spacing.small);
+    trace(ui, tokens, ok);
+}
+
+/// Predicted tab: observed/predicted/residual table plus collapsible partial derivatives.
+pub fn predicted_tab(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
+    ui.label(RichText::new(format!("Predicted values ({})", ok.observations.len())).strong());
+    ui.add_space(tokens.spacing.small);
+    predicted(ui, tokens, ok);
+    ui.add_space(tokens.spacing.medium);
     egui::CollapsingHeader::new("Partial derivatives")
         .id_salt("partials")
         .default_open(false)
         .show(ui, |ui| partials(ui, tokens, ok));
-    egui::CollapsingHeader::new(format!("Predicted values ({})", ok.observations.len()))
-        .id_salt("predicted")
-        .default_open(false)
-        .show(ui, |ui| predicted(ui, tokens, ok));
 }
 
-fn header(ui: &mut Ui, names: &[String]) {
+/// Non-wrapping monospace cell for horizontally scrollable grids where `Layout::right_to_left`
+/// would collide when the table is wider than the viewport.
+fn mono_cell(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: impl Into<String>,
+    color: egui::Color32,
+    strong: bool,
+) {
+    let mut rich = RichText::new(text.into())
+        .size(tokens.font.small)
+        .monospace()
+        .color(color);
+    if strong {
+        rich = rich.strong();
+    }
+    ui.add(egui::Label::new(rich).extend());
+}
+
+fn header(ui: &mut Ui, tokens: &Tokens, names: &[String]) {
+    let c = &tokens.colors;
     for h in names {
-        ui.label(RichText::new(h).small().strong());
+        ui.add(
+            egui::Label::new(
+                RichText::new(h)
+                    .size(tokens.font.small)
+                    .strong()
+                    .color(c.text_muted.color()),
+            )
+            .extend(),
+        );
     }
     ui.end_row();
 }
 
 fn matrix(ui: &mut Ui, tokens: &Tokens, prefix: &str, ok: &FitOk) {
+    let c = &tokens.colors;
     if ok.parameters.is_empty() {
         ui.label("Not calculated.");
         return;
     }
-    egui::Grid::new(("matrix", prefix))
-        .striped(true)
-        .spacing([tokens.spacing.large, tokens.spacing.small])
+    egui::ScrollArea::horizontal()
+        .id_salt(("matrix-scroll", prefix))
         .show(ui, |ui| {
-            let mut head = vec![String::new()];
-            head.extend(ok.parameters.iter().cloned());
-            header(ui, &head);
-            for a in &ok.parameters {
-                ui.label(RichText::new(a).small().strong());
-                for b in &ok.parameters {
-                    ui.label(show(ok.value(&format!("{prefix}.{a}.{b}"))));
-                }
-                ui.end_row();
-            }
+            egui::Grid::new(("matrix", prefix))
+                .striped(true)
+                .spacing([tokens.spacing.medium, tokens.spacing.small])
+                .show(ui, |ui| {
+                    let mut head = vec![String::new()];
+                    head.extend(ok.parameters.iter().cloned());
+                    header(ui, tokens, &head);
+                    for a in &ok.parameters {
+                        ui.label(RichText::new(a).size(tokens.font.small).strong());
+                        for b in &ok.parameters {
+                            mono_cell(
+                                ui,
+                                tokens,
+                                show(ok.value(&format!("{prefix}.{a}.{b}"))),
+                                c.text.color(),
+                                false,
+                            );
+                        }
+                        ui.end_row();
+                    }
+                });
         });
 }
 
 fn eigenvalues(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
+    let c = &tokens.colors;
     egui::Grid::new("eigen-grid")
+        .num_columns(2)
+        .striped(true)
         .spacing([tokens.spacing.large, tokens.spacing.small])
         .show(ui, |ui| {
             for i in 1..=ok.parameters.len() {
                 ui.label(format!("Eigenvalue {i}"));
-                ui.label(show(ok.value(&format!("eigenvalue.{i}"))));
+                num_cell(
+                    ui,
+                    show(ok.value(&format!("eigenvalue.{i}"))),
+                    c.text.color(),
+                    false,
+                );
                 ui.end_row();
             }
             ui.label("Condition number (correlation matrix)");
-            ui.label(show(ok.value("condition_number")));
+            num_cell(
+                ui,
+                show(ok.value("condition_number")),
+                c.text.color(),
+                false,
+            );
             ui.end_row();
             ui.label("Condition number (Jacobian)");
-            ui.label(show(ok.value("kappa_jacobian")));
+            num_cell(ui, show(ok.value("kappa_jacobian")), c.text.color(), false);
             ui.end_row();
         });
 }
 
 fn trace(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
-    egui::ScrollArea::vertical()
-        .id_salt("trace-scroll")
-        .max_height(tokens.size.list_max_height)
+    let c = &tokens.colors;
+    egui::ScrollArea::horizontal()
+        .id_salt("trace-scroll-x")
         .show(ui, |ui| {
             egui::Grid::new("trace-grid")
                 .striped(true)
-                .spacing([tokens.spacing.large, tokens.spacing.small])
+                .spacing([tokens.spacing.medium, tokens.spacing.small])
                 .show(ui, |ui| {
                     let ml = ok.maximum_likelihood();
                     let objective = if ml { "-2LL" } else { "WRSS" };
-                    let mut head = vec!["iteration".to_owned(), objective.to_owned()];
+                    let mut head = vec!["iter".to_owned(), objective.to_owned()];
                     head.extend(ok.parameters.iter().cloned());
                     head.extend(["damping".to_owned(), "step".to_owned()]);
-                    header(ui, &head);
+                    header(ui, tokens, &head);
                     for row in &ok.trace {
-                        ui.label(row.iteration.to_string());
+                        mono_cell(ui, tokens, row.iteration.to_string(), c.text.color(), false);
                         if ml {
-                            ui.label(show(row.m2ll));
+                            mono_cell(ui, tokens, show(row.m2ll), c.text.color(), false);
                         } else {
-                            ui.label(fmt::number(row.wrss));
+                            mono_cell(ui, tokens, fmt::number(row.wrss), c.text.color(), false);
                         }
                         for j in 0..ok.parameters.len() {
-                            ui.label(show(row.estimates.get(j).copied()));
+                            mono_cell(
+                                ui,
+                                tokens,
+                                show(row.estimates.get(j).copied()),
+                                c.text.color(),
+                                false,
+                            );
                         }
-                        ui.label(fmt::number(row.lambda));
-                        ui.label(show(row.step));
+                        mono_cell(ui, tokens, fmt::number(row.lambda), c.text.color(), false);
+                        mono_cell(ui, tokens, show(row.step), c.text.color(), false);
                         ui.end_row();
                     }
                 });
@@ -394,13 +523,13 @@ fn trace(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
 }
 
 fn partials(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
-    egui::ScrollArea::vertical()
-        .id_salt("partials-scroll")
-        .max_height(tokens.size.list_max_height)
+    let c = &tokens.colors;
+    egui::ScrollArea::horizontal()
+        .id_salt("partials-scroll-x")
         .show(ui, |ui| {
             egui::Grid::new("partials-grid")
                 .striped(true)
-                .spacing([tokens.spacing.large, tokens.spacing.small])
+                .spacing([tokens.spacing.medium, tokens.spacing.small])
                 .show(ui, |ui| {
                     let mut head = vec!["time".to_owned()];
                     // One column per model parameter: the error parameters have none.
@@ -410,11 +539,17 @@ fn partials(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
                             .take(ok.partials.len())
                             .map(|p| format!("d/d {p}")),
                     );
-                    header(ui, &head);
+                    header(ui, tokens, &head);
                     for (i, o) in ok.observations.iter().enumerate() {
-                        ui.label(fmt::number(o.time));
+                        mono_cell(ui, tokens, fmt::number(o.time), c.text.color(), false);
                         for column in &ok.partials {
-                            ui.label(show(column.get(i).copied()));
+                            mono_cell(
+                                ui,
+                                tokens,
+                                show(column.get(i).copied()),
+                                c.text.color(),
+                                false,
+                            );
                         }
                         ui.end_row();
                     }
@@ -423,22 +558,23 @@ fn partials(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
 }
 
 fn predicted(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
-    egui::ScrollArea::vertical()
-        .id_salt("predicted-scroll")
-        .max_height(tokens.size.list_max_height)
+    let c = &tokens.colors;
+    egui::ScrollArea::horizontal()
+        .id_salt("predicted-scroll-x")
         .show(ui, |ui| {
             egui::Grid::new("predicted-grid")
                 .striped(true)
-                .spacing([tokens.spacing.large, tokens.spacing.small])
+                .spacing([tokens.spacing.medium, tokens.spacing.small])
                 .show(ui, |ui| {
                     let ml = ok.maximum_likelihood();
                     let (fifth, sixth) = if ml {
                         ("σ", "IWRES")
                     } else {
-                        ("weighted residual", "weight")
+                        ("w. res.", "weight")
                     };
                     header(
                         ui,
+                        tokens,
                         &[
                             "time".to_owned(),
                             "observed".to_owned(),
@@ -450,14 +586,20 @@ fn predicted(ui: &mut Ui, tokens: &Tokens, ok: &FitOk) {
                     );
                     for o in &ok.observations {
                         for x in [o.time, o.observed, o.predicted, o.residual] {
-                            ui.label(fmt::number(x));
+                            mono_cell(ui, tokens, fmt::number(x), c.text.color(), false);
                         }
                         if ml {
-                            ui.label(show(o.sigma));
-                            ui.label(show(o.iwres));
+                            mono_cell(ui, tokens, show(o.sigma), c.text.color(), false);
+                            mono_cell(ui, tokens, show(o.iwres), c.text.color(), false);
                         } else {
-                            ui.label(fmt::number(o.weighted_residual));
-                            ui.label(fmt::number(o.weight));
+                            mono_cell(
+                                ui,
+                                tokens,
+                                fmt::number(o.weighted_residual),
+                                c.text.color(),
+                                false,
+                            );
+                            mono_cell(ui, tokens, fmt::number(o.weight), c.text.color(), false);
                         }
                         ui.end_row();
                     }

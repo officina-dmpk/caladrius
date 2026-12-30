@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::entry::{self, DataEntry};
 use crate::fit::FitPage;
 use crate::fitform;
-use crate::fitplots;
 use crate::fmt;
 use crate::import::{self, PendingImport};
 use crate::model::{Overview, Table, WorksheetInfo, read};
@@ -964,7 +963,7 @@ impl UiApp {
         let left = egui::Panel::left("project-tree")
             .default_size(tokens.size.tree_width)
             .size_range(tokens.size.tree_min_width..=tokens.size.tree_max_width)
-            .frame(tokens.panel_frame(tokens.colors.panel_alt))
+            .frame(tokens.flat_panel_frame(tokens.colors.panel_alt))
             .show(ui, |ui| self.tree(ui, &mut actions));
         let lr = left.response.rect;
         ui.painter().vline(
@@ -973,19 +972,56 @@ impl UiApp {
             egui::Stroke::new(tokens.stroke.thin, tokens.colors.border.color()),
         );
         let shown = self.shown();
-        if shown == Shown::Nca {
+        let is_style4 = matches!(shown, Shown::Nca | Shown::Fit | Shown::Sim | Shown::Plot);
+        if is_style4 {
             if self.state.inspector_open {
                 let insp = egui::Panel::right("inspector-panel")
                     .default_size(tokens.size.inspector_width)
                     .size_range(tokens.size.inspector_min_width..=tokens.size.inspector_max_width)
                     .resizable(true)
                     .frame(tokens.flat_panel_frame(tokens.colors.panel_alt))
-                    .show(ui, |ui| {
-                        if let (Some(page), Some(sheet)) =
-                            (self.state.nca.as_mut(), self.sheet.as_ref())
-                        {
-                            nca::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                    .show(ui, |ui| match shown {
+                        Shown::Nca => {
+                            if let (Some(page), Some(sheet)) =
+                                (self.state.nca.as_mut(), self.sheet.as_ref())
+                            {
+                                nca::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                            }
                         }
+                        Shown::Fit => {
+                            if let (Some(page), Some(sheet)) =
+                                (self.state.fit.as_mut(), self.sheet.as_ref())
+                            {
+                                fitform::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                            }
+                        }
+                        Shown::Sim => {
+                            let info = self.sheet.as_ref().map(|s| &s.info);
+                            if let Some(page) = self.state.sim.as_mut() {
+                                let info = info.filter(|i| Some(i.id) == page.worksheet);
+                                sim::inspector(ui, &tokens, page, info, &mut actions);
+                            }
+                        }
+                        Shown::Plot => {
+                            let worksheets = self.plot_worksheets();
+                            let analyses: Vec<(u64, String)> = self
+                                .overview
+                                .analyses
+                                .iter()
+                                .map(|a| (a.id, a.label.clone()))
+                                .collect();
+                            if let Some(page) = self.state.plot.as_mut() {
+                                plotpage::inspector(
+                                    ui,
+                                    &tokens,
+                                    page,
+                                    &worksheets,
+                                    &analyses,
+                                    &mut actions,
+                                );
+                            }
+                        }
+                        Shown::Pop | Shown::Nothing => {}
                     });
                 let ir = insp.response.rect;
                 ui.painter().vline(
@@ -996,30 +1032,76 @@ impl UiApp {
             }
             egui::CentralPanel::default()
                 .frame(tokens.flat_panel_frame(tokens.colors.panel))
+                .show(ui, |ui| match shown {
+                    Shown::Nca => {
+                        if let (Some(page), Some(sheet)) =
+                            (self.state.nca.as_mut(), self.sheet.as_ref())
+                        {
+                            nca::workspace(
+                                ui,
+                                &tokens,
+                                page,
+                                &sheet.info,
+                                &sheet.table,
+                                &mut self.state.log_axis,
+                                &mut actions,
+                            );
+                        }
+                    }
+                    Shown::Fit => {
+                        if let (Some(page), Some(sheet)) =
+                            (self.state.fit.as_mut(), self.sheet.as_ref())
+                        {
+                            fitform::workspace(
+                                ui,
+                                &tokens,
+                                page,
+                                &sheet.info,
+                                &sheet.table,
+                                &mut self.state.log_axis,
+                                &mut actions,
+                            );
+                        }
+                    }
+                    Shown::Sim => {
+                        let info = self.sheet.as_ref().map(|s| &s.info);
+                        if let Some(page) = self.state.sim.as_mut() {
+                            let info = info.filter(|i| Some(i.id) == page.worksheet);
+                            sim::workspace(
+                                ui,
+                                &tokens,
+                                page,
+                                info,
+                                &mut self.state.log_axis,
+                                &mut actions,
+                            );
+                        }
+                    }
+                    Shown::Plot => {
+                        if let Some(page) = self.state.plot.as_ref() {
+                            plotpage::workspace(ui, &tokens, page, &mut actions);
+                        }
+                    }
+                    Shown::Pop | Shown::Nothing => {}
+                });
+        } else if matches!(self.state.selection, Selection::Worksheet(_)) && self.sheet.is_some() {
+            self.fetch_units();
+            egui::CentralPanel::default()
+                .frame(tokens.flat_panel_frame(tokens.colors.panel))
                 .show(ui, |ui| {
-                    if let (Some(page), Some(sheet)) =
-                        (self.state.nca.as_mut(), self.sheet.as_ref())
-                    {
-                        nca::workspace(
+                    if let Some(s) = &self.sheet {
+                        sheet::screen(
                             ui,
                             &tokens,
-                            page,
-                            &sheet.info,
-                            &sheet.table,
-                            &mut self.state.log_axis,
+                            &s.info,
+                            &s.table,
+                            self.rejected.as_ref(),
+                            &self.units,
                             &mut actions,
                         );
                     }
                 });
         } else {
-            if !matches!(shown, Shown::Nothing | Shown::Plot | Shown::Pop) {
-                egui::Panel::right("plot-panel")
-                    .default_size(tokens.size.plot_panel_width)
-                    .min_size(tokens.size.plot_panel_min_width)
-                    .resizable(true)
-                    .frame(tokens.panel_frame(tokens.colors.panel))
-                    .show(ui, |ui| self.plot_panel(ui, &tokens, shown, &mut actions));
-            }
             egui::CentralPanel::default()
                 .frame(tokens.panel_frame(tokens.colors.background))
                 .show(ui, |ui| {
@@ -1091,44 +1173,12 @@ impl UiApp {
         }
     }
 
-    fn plot_panel(
-        &mut self,
-        ui: &mut Ui,
-        tokens: &Tokens,
-        shown: Shown,
-        _actions: &mut Vec<Action>,
-    ) {
-        match shown {
-            Shown::Fit => {
-                if let (Some(page), Some(sheet)) = (self.state.fit.as_ref(), self.sheet.as_ref()) {
-                    let observed = crate::fit::observed(&sheet.info, &sheet.table, &page.subject);
-                    fitplots::plot_panel(
-                        ui,
-                        tokens,
-                        page,
-                        &sheet.info,
-                        &observed,
-                        &mut self.state.log_axis,
-                    );
-                }
-            }
-            Shown::Sim => {
-                if let Some(page) = self.state.sim.as_ref() {
-                    let info = self
-                        .sheet
-                        .as_ref()
-                        .map(|s| &s.info)
-                        .filter(|i| Some(i.id) == page.worksheet);
-                    sim::plot_panel(ui, tokens, page, info, &mut self.state.log_axis);
-                }
-            }
-            Shown::Nca | Shown::Plot | Shown::Pop | Shown::Nothing => {}
-        }
-    }
-
     fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let c = self.tokens.colors.clone();
-        let show_insp_toggle = self.shown() == Shown::Nca;
+        let show_insp_toggle = matches!(
+            self.shown(),
+            Shown::Nca | Shown::Fit | Shown::Sim | Shown::Plot
+        );
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo {
                 let side = self.tokens.size.logo_small;
@@ -1316,24 +1366,7 @@ impl UiApp {
             | Selection::NewFit
             | Selection::NewSimulation
             | Selection::NewPopFit => match (self.shown(), self.sheet.as_ref()) {
-                (Shown::Nca, _) => {}
-                (Shown::Fit, Some(s)) => {
-                    if let Some(page) = self.state.fit.as_mut() {
-                        fitform::central(ui, tokens, page, &s.info, &s.table, actions);
-                    }
-                }
-                (Shown::Plot, _) => {
-                    let worksheets = self.plot_worksheets();
-                    let analyses: Vec<(u64, String)> = self
-                        .overview
-                        .analyses
-                        .iter()
-                        .map(|a| (a.id, a.label.clone()))
-                        .collect();
-                    if let Some(page) = self.state.plot.as_mut() {
-                        plotpage::central(ui, tokens, page, &worksheets, &analyses, actions);
-                    }
-                }
+                (Shown::Nca | Shown::Fit | Shown::Plot | Shown::Sim, _) => {}
                 (Shown::Pop, sheet) => {
                     let entry = self.state.pop.as_ref().and_then(|p| {
                         self.overview
@@ -1357,14 +1390,6 @@ impl UiApp {
                             &mut self.state.log_axis,
                             actions,
                         );
-                    }
-                }
-                (Shown::Sim, sheet) => {
-                    if let Some(page) = self.state.sim.as_mut() {
-                        let info = sheet
-                            .map(|s| &s.info)
-                            .filter(|i| Some(i.id) == page.worksheet);
-                        sim::central(ui, tokens, page, info, actions);
                     }
                 }
                 _ => {

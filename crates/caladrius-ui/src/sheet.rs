@@ -236,125 +236,190 @@ pub fn screen(
     actions: &mut Vec<Action>,
 ) {
     let c = &tokens.colors;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(&info.name).size(tokens.font.title).strong());
-        ui.label(
-            RichText::new(format!(
-                "{} rows, {} subject{}",
-                info.rows,
-                info.subjects.len(),
-                if info.subjects.len() == 1 { "" } else { "s" }
-            ))
-            .color(c.text_muted.color()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(tokens.primary_button("New NCA analysis from this worksheet"))
-                .clicked()
-            {
-                actions.push(Action::NewAnalysis);
-            }
-            if ui.button("New model fit").clicked() {
-                actions.push(Action::NewFit);
-            }
-            if ui
-                .button("New plot")
-                .on_hover_text("An XY plot of this worksheet, kept in the project with its options")
-                .clicked()
-            {
-                actions.push(Action::NewPlot);
-            }
+    let header = tokens.hairline_bar_frame(c.panel).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&info.name)
+                    .size(tokens.font.heading)
+                    .strong()
+                    .color(c.text.color()),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} rows · {} subject{}",
+                    info.rows,
+                    info.subjects.len(),
+                    if info.subjects.len() == 1 { "" } else { "s" }
+                ))
+                .size(tokens.font.small)
+                .color(c.text_muted.color()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(tokens.primary_button("New NCA analysis from this worksheet"))
+                    .clicked()
+                {
+                    actions.push(Action::NewAnalysis);
+                }
+                if ui.button("New model fit").clicked() {
+                    actions.push(Action::NewFit);
+                }
+                if ui
+                    .button("New plot")
+                    .on_hover_text(
+                        "An XY plot of this worksheet, kept in the project with its options",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::NewPlot);
+                }
+            });
         });
     });
-    ui.add_space(tokens.spacing.medium);
-    // Look at the data before any analysis (T-109).
-    crate::rawplot::card(ui, tokens, info, table, actions);
-    ui.add_space(tokens.spacing.medium);
-    tokens.card_frame().show(ui, |ui| {
-        ui.label(RichText::new("Columns").strong());
-        ui.label(
-            RichText::new("Say which column is the time, the concentration, the subject and the dose, and give the units.")
-                .small()
-                .color(c.text_muted.color()),
-        );
-        egui::Grid::new(("columns", info.id)).num_columns(5).striped(true).show(ui, |ui| {
-            for h in ["name", "role", "unit", "type", "missing"] {
-                ui.label(RichText::new(h).small().strong());
-            }
-            ui.end_row();
-            for col in &info.columns {
-                ui.label(&col.name);
-                let mut role = col.role.clone();
-                let shown = ROLES
-                    .iter()
-                    .find(|(v, _)| *v == role)
-                    .map_or(role.as_str(), |(_, l)| *l)
-                    .to_owned();
-                egui::ComboBox::from_id_salt(("role", info.id, &col.name))
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        for (value, label) in ROLES {
-                            ui.selectable_value(&mut role, value.to_owned(), label);
-                        }
-                    });
-                if role != col.role {
-                    actions.push(Action::SetColumn {
-                        worksheet: info.id,
-                        column: col.name.clone(),
-                        role: Some(role),
-                        unit: None,
-                    });
-                }
-                let id = Id::unique(("unit", info.id, &col.name));
-                let mut text: String = ui
-                    .data(|d| d.get_temp::<String>(id))
-                    .unwrap_or_else(|| col.unit.clone().unwrap_or_default());
-                let (response, picked) = unitpick::field(
-                    ui,
-                    tokens,
-                    id.with("edit"),
-                    &mut text,
-                    &col.role,
-                    accepted,
-                    tokens.size.text_box_width,
-                );
-                if response.changed() {
-                    ui.data_mut(|d| d.insert_temp(id, text.clone()));
-                }
-                if response.lost_focus() || picked.is_some() {
-                    ui.data_mut(|d| d.remove::<String>(id));
-                    if text.trim() != col.unit.clone().unwrap_or_default() {
-                        actions.push(Action::SetColumn {
-                            worksheet: info.id,
-                            column: col.name.clone(),
-                            role: None,
-                            unit: Some(text.trim().to_owned()),
-                        });
-                    }
-                }
-                ui.label(RichText::new(&col.kind).color(c.text_muted.color()));
-                ui.label(col.missing.to_string());
-                ui.end_row();
-            }
-        });
-        for line in crate::nca::unit_notes(info) {
-            ui.label(RichText::new(line).color(c.warning.color()));
-        }
-        if !info.derived_units.is_empty() {
-            let derived: Vec<String> = ["auc", "cl", "v"]
-                .iter()
-                .filter_map(|k| info.derived_units.get(*k).map(|u| format!("{} in {u}", k.to_uppercase())))
-                .collect();
-            if !derived.is_empty() {
+    let hr = header.response.rect;
+    ui.painter().hline(
+        hr.x_range(),
+        hr.bottom(),
+        egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+    );
+
+    egui::ScrollArea::vertical()
+        .id_salt(("worksheet-body", info.id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Look at the data before any analysis (T-109).
+            crate::rawplot::card(ui, tokens, info, table, actions);
+
+            crate::widgets::pane_header(ui, tokens, "Columns", |_| {});
+            let cols_body = tokens.panel_frame(c.panel).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new(format!("Derived units: {}", derived.join(", ")))
+                    RichText::new("Say which column is the time, the concentration, the subject and the dose, and give the units.")
+                        .size(tokens.font.small)
                         .color(c.text_muted.color()),
                 );
-            }
-        }
-    });
-    ui.add_space(tokens.spacing.medium);
-    grid_with(ui, tokens, info, table, None, 30, rejected, actions);
+                ui.add_space(tokens.spacing.small);
+                egui::ScrollArea::horizontal()
+                    .id_salt(("columns-scroll", info.id))
+                    .show(ui, |ui| {
+                        egui::Grid::new(("columns", info.id))
+                            .num_columns(5)
+                            .striped(true)
+                            .spacing([tokens.spacing.large, tokens.spacing.small])
+                            .show(ui, |ui| {
+                                for h in ["Name", "Role", "Unit", "Type", "Missing"] {
+                                    ui.label(
+                                        RichText::new(h)
+                                            .size(tokens.font.small)
+                                            .strong()
+                                            .color(c.text_muted.color()),
+                                    );
+                                }
+                                ui.end_row();
+                                for col in &info.columns {
+                                    ui.label(&col.name);
+                                    let mut role = col.role.clone();
+                                    let shown = ROLES
+                                        .iter()
+                                        .find(|(v, _)| *v == role)
+                                        .map_or(role.as_str(), |(_, l)| *l)
+                                        .to_owned();
+                                    egui::ComboBox::from_id_salt(("role", info.id, &col.name))
+                                        .selected_text(shown)
+                                        .show_ui(ui, |ui| {
+                                            for (value, label) in ROLES {
+                                                ui.selectable_value(
+                                                    &mut role,
+                                                    value.to_owned(),
+                                                    label,
+                                                );
+                                            }
+                                        });
+                                    if role != col.role {
+                                        actions.push(Action::SetColumn {
+                                            worksheet: info.id,
+                                            column: col.name.clone(),
+                                            role: Some(role),
+                                            unit: None,
+                                        });
+                                    }
+                                    let id = Id::unique(("unit", info.id, &col.name));
+                                    let mut text: String = ui
+                                        .data(|d| d.get_temp::<String>(id))
+                                        .unwrap_or_else(|| col.unit.clone().unwrap_or_default());
+                                    let (response, picked) = unitpick::field(
+                                        ui,
+                                        tokens,
+                                        id.with("edit"),
+                                        &mut text,
+                                        &col.role,
+                                        accepted,
+                                        tokens.size.text_box_width,
+                                    );
+                                    if response.changed() {
+                                        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                                    }
+                                    if response.lost_focus() || picked.is_some() {
+                                        ui.data_mut(|d| d.remove::<String>(id));
+                                        if text.trim() != col.unit.clone().unwrap_or_default() {
+                                            actions.push(Action::SetColumn {
+                                                worksheet: info.id,
+                                                column: col.name.clone(),
+                                                role: None,
+                                                unit: Some(text.trim().to_owned()),
+                                            });
+                                        }
+                                    }
+                                    ui.label(RichText::new(&col.kind).color(c.text_muted.color()));
+                                    ui.label(
+                                        RichText::new(col.missing.to_string())
+                                            .monospace()
+                                            .color(c.text.color()),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                for line in crate::nca::unit_notes(info) {
+                    ui.label(RichText::new(line).color(c.warning.color()));
+                }
+                if !info.derived_units.is_empty() {
+                    let derived: Vec<String> = ["auc", "cl", "v"]
+                        .iter()
+                        .filter_map(|k| {
+                            info.derived_units
+                                .get(*k)
+                                .map(|u| format!("{} in {u}", k.to_uppercase()))
+                        })
+                        .collect();
+                    if !derived.is_empty() {
+                        ui.add_space(tokens.spacing.small);
+                        ui.label(
+                            RichText::new(format!("Derived units: {}", derived.join(", ")))
+                                .size(tokens.font.small)
+                                .color(c.text_muted.color()),
+                        );
+                    }
+                }
+            });
+            let cr = cols_body.response.rect;
+            ui.painter().hline(
+                cr.x_range(),
+                cr.bottom(),
+                egui::Stroke::new(tokens.stroke.thin, c.border.color()),
+            );
+
+            crate::widgets::pane_header(ui, tokens, "Data", |_| {});
+            tokens.panel_frame(c.panel).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::horizontal()
+                    .id_salt(("sheet-grid-scroll-x", info.id))
+                    .show(ui, |ui| {
+                        grid_with(ui, tokens, info, table, None, 30, rejected, actions);
+                    });
+            });
+        });
 }
 
 #[cfg(test)]
