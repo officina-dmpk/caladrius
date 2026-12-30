@@ -1121,3 +1121,164 @@ fn pop_influence_caps_refit_top_at_the_number_of_subjects() {
         assert!(!s["refit"].is_null(), "{}", s["id"]);
     }
 }
+
+fn theoph_saem_request(evaluate_only: bool) -> Value {
+    with(
+        theoph_request(),
+        json!({
+            "options": {
+                "method": "saem",
+                "seed": 42,
+                "evaluate_only": evaluate_only,
+                "saem": {
+                    "k1": 12,
+                    "k2": 8,
+                    "n_chains": 2,
+                    "burn_in": 2,
+                    "mcmc_steps": [1, 1, 1],
+                    "is_draws": 200,
+                    "trace_stride": 2,
+                },
+            },
+        }),
+    )
+}
+
+#[test]
+fn pop_fit_saem_matches_direct_call_validates_schema_and_replays() {
+    let csv = theoph_csv();
+    let mut engine = engine_with(&csv);
+    let params_schema = describe()
+        .into_iter()
+        .find(|c| c.id == "pop.fit")
+        .map(|c| c.params_schema)
+        .unwrap();
+    let req = theoph_saem_request(false);
+    let params = with(req.clone(), json!({ "worksheet": 1 }));
+    validate::check(&params_schema, &params_schema, &params).unwrap();
+
+    let answer = ok(&mut engine, "pop.fit", params);
+    assert_valid("pop.fit", &answer);
+    assert_eq!(answer["method"], "saem");
+    assert!(answer["bic_lme"].as_f64().is_some_and(f64::is_finite));
+    assert!(answer["saem"]["mcmc"].is_object());
+    assert!(
+        answer["saem"]["importance_sampling"]["ess_min"]
+            .as_f64()
+            .is_some()
+    );
+    assert!(
+        answer["saem"]["trace"]
+            .as_array()
+            .is_some_and(|t| !t.is_empty())
+    );
+    assert!(answer.get("trace").is_none());
+
+    let reference = direct(&csv, req);
+    same_bits(
+        &without(answer.clone(), &["analysis"]),
+        &reference,
+        "saem answer",
+    );
+
+    let view = ok(
+        &mut engine,
+        "analysis.get",
+        json!({ "analysis": answer["analysis"] }),
+    );
+    let view_schema = describe()
+        .into_iter()
+        .find(|c| c.id == "analysis.get")
+        .map(|c| c.result_schema)
+        .unwrap();
+    validate::check(&view_schema, &view_schema, &view).unwrap();
+    assert_eq!(view["result"]["kind"], "pop_fit");
+    assert_eq!(view["result"]["method"], "saem");
+
+    let saved = ok(&mut engine, "project.save", json!({}));
+    let report = replay_of(&saved["project"]);
+    assert_eq!(report.verdict, Verdict::Verified, "{report:?}");
+
+    // `evaluate_only = true`: omits mcmc, trace, estimate, se, covariance, but keeps IS & bic_lme.
+    let eval_req = theoph_saem_request(true);
+    let eval_params = with(eval_req.clone(), json!({ "worksheet": 1 }));
+    validate::check(&params_schema, &params_schema, &eval_params).unwrap();
+    let eval = ok(&mut engine, "pop.fit", eval_params);
+    assert_valid("pop.fit", &eval);
+    assert_eq!(eval["status"], "evaluated");
+    assert_eq!(eval["method"], "saem");
+    assert!(eval["bic_lme"].as_f64().is_some_and(f64::is_finite));
+    assert!(eval["saem"].get("mcmc").is_none());
+    assert!(eval["saem"].get("trace").is_none());
+    assert!(eval.get("estimate").is_none());
+    let eval_ref = direct(&csv, eval_req);
+    same_bits(
+        &without(eval, &["analysis"]),
+        &eval_ref,
+        "saem evaluate_only",
+    );
+}
+
+#[test]
+fn non_saem_methods_omit_saem_fields_and_refuse_saem_options_and_influence() {
+    let csv = theoph_csv();
+    let mut engine = engine_with(&csv);
+    for method in ["foce_i", "foce", "fo"] {
+        let eval = ok(
+            &mut engine,
+            "pop.fit",
+            with(
+                theoph_request(),
+                json!({
+                    "worksheet": 1,
+                    "options": { "method": method, "evaluate_only": true },
+                }),
+            ),
+        );
+        assert_valid("pop.fit", &eval);
+        assert!(
+            eval.get("bic_lme").is_none(),
+            "{method}: unexpected bic_lme"
+        );
+        assert!(eval.get("saem").is_none(), "{method}: unexpected saem");
+
+        let e_seed = err(
+            &mut engine,
+            "pop.fit",
+            with(
+                theoph_request(),
+                json!({
+                    "worksheet": 1,
+                    "options": { "method": method, "seed": 7, "evaluate_only": true },
+                }),
+            ),
+        );
+        assert_eq!(e_seed.code, "invalid_option", "{method}: {e_seed}");
+
+        let e_saem = err(
+            &mut engine,
+            "pop.fit",
+            with(
+                theoph_request(),
+                json!({
+                    "worksheet": 1,
+                    "options": { "method": method, "saem": { "k1": 10 }, "evaluate_only": true },
+                }),
+            ),
+        );
+        assert_eq!(e_saem.code, "invalid_option", "{method}: {e_saem}");
+    }
+
+    // `pop.influence` refuses SAEM both directly and for a stored analysis.
+    let saem_req = with(theoph_saem_request(false), json!({ "worksheet": 1 }));
+    let direct_err = err(&mut engine, "pop.influence", saem_req.clone());
+    assert_eq!(direct_err.code, "invalid_option", "{direct_err}");
+
+    let stored = ok(&mut engine, "pop.fit", saem_req);
+    let stored_err = err(
+        &mut engine,
+        "pop.influence",
+        json!({ "analysis": stored["analysis"] }),
+    );
+    assert_eq!(stored_err.code, "invalid_option", "{stored_err}");
+}

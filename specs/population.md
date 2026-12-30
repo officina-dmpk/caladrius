@@ -828,3 +828,93 @@ These are questions, never rules. Those still open are listed in `wiki/open.md`.
 13. **The names of Ω and ξ in `estimate` and `se`.** The header of `oracle_pop.rs` reads `estimate` and `se` by parameter id (`estimate["cl"]`), which covers the typical values and nothing else. For Ω and ξ the names already used by the sealed truth (`oracle/expected/pop/sealed/*.json`, key `truth`) are adopted, and `se` has the same keys: `omega_diagonal`, a map from random effect to variance (`omega_diagonal.cl`); `omega_full`, the matrix in the order of `random_effects` (in `se`, the standard error of each element, null for an element held at 0); `xi`, a map `a`, `b` in the user's units (`xi.a`, `xi.b`). In `se` an element is the standard error of the variance or covariance (POP-COV-04), of the printed kind. The second-look files use other names (`theta_hat`, `omega_hat`, `sigma_hat`, `respar`) for other tools' output and are not a model for the engine. Nothing in the oracle reads these keys yet (the sealed test asserts on the typical values only), so the choice is **`assumed`** and T-153 settles it with the first test that reads them.
 - Status: `assumed`
 - Sources: the header of `crates/caladrius-fit/tests/oracle_pop.rs` (read in full); `oracle/expected/pop/errors.json` (the refusal rows, read in full); design choice for the additions.
+
+## 13. Stochastic Approximation EM (`method = "saem"`)
+
+SAEM complements `foce_i` (which remains the default), `foce` and `fo` inside the same `PopRequest` / `PopAnswer` contract. It targets the exact marginal maximum likelihood estimate without linearising the observation model.
+
+### POP-SAEM-01 Options, defaults and validation
+- `options.method = "saem"` selects SAEM.
+- `options.seed: Option<u64>` (default `123_456`, below `2^53 - 1` for exact JSON/JS round-tripping) drives the entire MCMC and Importance Sampling stream.
+- `options.saem: Option<SaemOptions>` (`#[serde(deny_unknown_fields)]`) holds bounded `u32` / `f64` / `bool` hyperparameters (chosen as `u32` so validation and bounds are identical on 64-bit native targets and `wasm32-unknown-unknown`):
+  - `k1`: exploratory phase iterations (`gamma_k = 1`), default `300`, domain `[1, 10_000]`.
+  - `k2`: smoothing phase iterations, default `150`, domain `[1, 10_000]`.
+  - `alpha`: Robbins–Monro exponent in `(0.5, 1.0]`, default `1.0`.
+  - `n_chains`: parallel MCMC chains per subject, default `ceil(50 / m).clamp(1, 10)`, domain `[1, 32]`.
+  - `burn_in`: initial frozen MCMC sweeps at starting parameters, default `5`, domain `[0, 100]`.
+  - `mcmc_steps`: sweeps per kernel `[prior, mv_rw, 1d_rw]`, default `[2, 2, 2]`, each `<= 20`, sum `>= 1`.
+  - `is_draws`: Importance Sampling draws per subject, default `5_000`, domain `[100, 100_000]`.
+  - `is_proposal`: `"student_t"` (default) or `"gaussian"`.
+  - `is_df`: Student-t degrees of freedom, default `5` for `"student_t"`, domain `[3, 100]`; refused if `is_proposal == "gaussian"`.
+  - `simulated_annealing`: variance floor during `1 <= k <= k1 / 2`, default `true`.
+  - `trace_stride`: iteration recording stride for `saem.trace`, default `1`, domain `[1, 100]` (first and last iterations of both `K1` and `K2` are always retained).
+- Passing `options.seed` or `options.saem` with `foce_i`, `foce` or `fo` is refused with `invalid_option`.
+- Non-SAEM methods omit `bic_lme` and `saem` from serialized JSON (`skip_serializing_if = "Option::is_none"`), keeping existing seals and replays byte-identical.
+- Status: `confirmed by oracle`
+- Sources: S-96, S-97, S-100; design choice (D3, `u32`/`u64` wasm32 parity).
+
+### POP-SAEM-02 Deterministic PRNG and POP-DET-04 reproducibility
+- **POP-DET-04:** All random draws come from a standalone pure-Rust `SplitMix64` + spare-buffered Box–Muller generator (`rng_spec = "splitmix64-box-muller-v1"`), using `caladrius-math` exclusively (`sqrt`, `log`, `cos`, `sin`).
+- Exact `SplitMix64` increment `0x9E37_79B9_7F4A_7C15` and mixing multipliers `0xBF58_476D_1CE4_E5B9` (`>> 30`), `0x94D0_49BB_1331_11EB` (`>> 27`), `^ >> 31`. Uniform open-interval mapping: `((next_u64() >> 11) as f64 + 0.5) / 2^53`.
+- Student-t multivariate draws use an exact integer chi-squared sum of `df` squared standard normals.
+- Iteration loops run in strict canonical order `(k, chain, subject, kernel)` with no clock, threads or hash-map iteration, ensuring bit-exact repeatability for a given `seed` across Windows, Linux, macOS and `wasm32-unknown-unknown`.
+- Status: `confirmed by oracle`
+- Sources: `AGENTS.md` golden rule 10; `crates/caladrius-fit/src/pop/rng.rs` (`splitmix64-box-muller-v1`, matching `crates/caladrius-popnca/src/rng.rs`).
+
+### POP-SAEM-03 Multi-kernel adaptive MCMC simulation step
+- Particles are stored in centered parameterization `phi_i = mu + eta_i ~ N(mu, Omega)` (`theta_r = exp(mu_r)` for catalogue models; centered `theta1`/`theta2` when mapped to `IdentityLinear` columns `z_r = 0` / `z_r = 1`; zero-mean otherwise). `Omega = L L^T` is factored by Cholesky.
+- Each iteration applies three Metropolis–Hastings kernels in sequence:
+  1. **Kernel 1 (prior independence):** `phi* = mu + L z`, accepted with log ratio `ell_i^obs(phi*) - ell_i^obs(phi)`.
+  2. **Kernel 2 (adaptive multivariate random walk):** `phi* = phi + tau_mv L z`, acceptance target `0.25` (`q >= 2`) or `0.35` (`q = 1`).
+  3. **Kernel 3 (adaptive component-wise 1D random walk):** `phi* = phi + (tau_1d[r] sqrt(Omega_rr) z) e_r`, acceptance target `0.40`.
+- Proposal scales update via `tau <- clamp(tau * exp(0.3 * (acc_k - target)), 1e-3, 10.0)` **only during `K1` (`k <= k1`)** and are **strictly frozen during `K2` (`k > k1`)**.
+- Any proposal producing an undefined prediction, non-finite value or `sigma_ij <= 0` is rejected (`alpha = 0`).
+- Status: `confirmed by oracle`
+- Sources: S-97, S-100.
+
+### POP-SAEM-04 Stochastic approximation and exponential-family M-step
+- Step size: `gamma_k = 1.0` for `1 <= k <= k1`, and `gamma_k = (k - k1 + 1)^(-alpha)` for `k > k1`.
+- Exponential-family sufficient statistics `s_1`, `S_2`, `s_3` (plus orthogonal centered linear statistics for `IdentityLinear`) are updated by `s^(k) = (1 - gamma_k) s^(k-1) + gamma_k s_bar_k`.
+- Typical values `mu` with random effects: exact `mu^(k) = s_1^(k)` when unconstrained; exact primal active-set Cholesky quadratic program on `min_{mu in B} (mu - s_1)^T Omega^(-1) (mu - s_1)` when `fixed` or `bounds` are active.
+- Covariance `Omega`: `Omega_raw = S_2 - s_1 mu^T - mu s_1^T + mu mu^T` (symmetric PSD even when `mu` is fixed or bounded), restricted to diagonal for `omega_shape = "diagonal"`. Optional simulated annealing applies floor `0.95 * Omega_diag^(k-1)` (diagonal) or eigenvalue floor (block via Jacobi eigendecomposition) strictly for `1 <= k <= k1 / 2`, then disables annealing so variances may reach the zero boundary. A minimal Cholesky floor `1e-12 * max(Omega_rr^(0), 1.0)` is added only when `dense::cholesky` fails.
+- Residual error `additive` / `proportional`: closed-form `a = sqrt(s_3)` / `b = sqrt(s_3)`.
+- Status: `confirmed by oracle`
+- Sources: S-96, S-97.
+
+### POP-SAEM-05 Dedicated M-step for non-IIV parameters and combined error models
+- Structural parameters without random effects (`theta_no_IIV`, including `ka`, `tlag`, `dur`) do **not** use a decaying pseudo-IIV variance trick:
+  - In `K1` (`gamma_k = 1`): bounded projected BFGS steps on the simulated complete-data log-likelihood with coordinate-wise fraction-to-boundary handling for strictly positive parameters.
+  - In `K2` (`gamma_k -> 0`): SA accumulation of the Gauss–Newton expected Fisher matrix `H_SA`, followed by a preconditioned Robbins–Monro step solved via primal active-set box QP directly in the displacement `Delta`, avoiding permanent boundary-clipping bias on off-diagonally coupled coordinates.
+- Residual error models `combined` (`sigma^2 = a^2 + b^2 yhat^2`) and `combined_sd` (`sigma = a + b |yhat|`): exact analytic 2×2 gradients and expected Fisher matrices; damped active-set Fisher scoring with line search in `K1`, and preconditioned Robbins–Monro active-set box QP on `xi >= 0` in `K2`.
+- Status: `confirmed by oracle`
+- Sources: S-96, S-97; design derivation (`crates/caladrius-fit/src/pop/saem/mstep.rs`).
+
+### POP-SAEM-06 Post-SAEM conditional modes and diagnostics
+- After estimation (or at starting parameters when `evaluate_only = true`), individual modes `eta_hat_i` and proposal scale covariances `Gamma_i = (0.5 nabla^2 h_i(eta_hat_i))^(-1)` are computed with `inner::InnerProblem::solve`.
+- If an individual inner solve fails or produces a non-SPD Hessian, it falls back cleanly to the empirical `K2` posterior mean/covariance (or the prior mean/covariance under `evaluate_only = true`), incremented in `saem.ebe_fallbacks` and flagged per subject via `ebe_fallback = true`.
+- `PRED`, `IPRED`, `IWRES`, `CWRES` (`cwres_cholesky`, `cwres_diagonal`) and `eta_shrinkage` / `eps_shrinkage` are computed with the same definitions as `foce_i` (`POP-DIA-01`..`03`).
+- Status: `confirmed by oracle`
+- Sources: S-97; `POP-INN-01`, `POP-INN-02`, `POP-DIA-01`..`03`.
+
+### POP-SAEM-07 Importance Sampling log-likelihood and `evaluate_only`
+- For each subject with observations, `M_IS = is_draws` draws are generated from either multivariate Student-t (`df = is_df`, exact half-integer `ln Gamma((df + q) / 2) - ln Gamma(df / 2)` recurrence via `caladrius_math::log`) or multivariate Gaussian centered at `eta_hat_i` with scale `Gamma_i`.
+- Subject marginal log-likelihoods are evaluated by log-sum-exp, summed in dataset order, and converted to `OFV` in `ofv_convention` (`full` or `no_2pi`).
+- Diagnostics reported in `saem.importance_sampling`: `log_likelihood`, `ofv`, `mc_se_log_likelihood`, `mc_se_ofv`, `ess_min`, `ess_median`, `ess_ratio_min`, `rejected_draws`, `per_subject[{id, ess, mc_se_ofv, ebe_fallback}]`, and quality `flags`: `"low_is_ess"` when `ess_min < min(200, 0.05 * draws)` and `"high_is_mc_se"` when `mc_se_ofv > 1.0`.
+- When `options.evaluate_only = true`, MCMC and M-steps are skipped: `status = "evaluated"`, `estimate`, `se`, `se_by_kind`, `covariance`, `iterations`, `start`, `trace`, `saem.mcmc` and `saem.trace` are omitted, while `ofv`, `aic`, `bic`, `bic_lme`, `subjects`, `shrinkage` and `saem.importance_sampling` are returned.
+- Status: `confirmed by oracle`
+- Sources: S-97, S-100.
+
+### POP-SAEM-08 Modified BIC (`BIC_LME`)
+- For `method = "saem"`, `PopAnswer::bic_lme` reports:
+  `BIC_LME = OFV + d_R * ln(m) + d_F * ln(N)`
+  where `m` is the number of subjects with observations, `N` is the total number of observations used, `d_R` counts free typical values carrying a random effect plus free `Omega` parameters, and `d_F` counts free non-IIV typical values plus free residual error parameters (`d_R + d_F = k`). Returns `null` when `m == 0` or `N == 0` or `OFV` is non-finite.
+- Status: `confirmed by oracle`
+- Sources: S-98.
+
+### POP-SAEM-09 Stochastic Louis Fisher Information, covariance and `pop.influence` refusal
+- Using the self-normalized Importance Sampling weights `w_{i,r}`, complete-data scores and negative Hessians are accumulated with an overflow-safe two-pass centered variance term to form the marginal subject scores `s_i = E_w[nabla ell_i^c]`, `g_i = -2 s_i`, and observed Louis information `I_i^Louis = E_w[-nabla^2 ell_i^c] - Cov_w(nabla ell_i^c)` (`R = 2 sum_i I_i^Louis`, `S = sum_i g_i g_i^T`).
+- Adaptive partial whitening keeps well-identified random effects centered and whitens collapsed / high-shrinkage random effects (`rho_k^post > 0.5`) to remove `1 / L_kk^2` poles without approximation or hidden ridge regularization.
+- Covariance assembly reuses `covariance::assemble_covariance` for `sandwich` (`R^(-1) S R^(-1)`), `r` (`2 R^(-1)`) and `s` (`2 S^(-1)`), delta-method SE/RSE, near-boundary variance collapse conditioning (`covariance.collapsed`, `omega_collapse` / `omega_singular`), and strict `nc: ["singular"]` refusal when not SPD.
+- `pop.influence` refuses `method = "saem"` (both direct requests and stored SAEM analyses) with `invalid_option`, because one-step Mubble screening and refit tracking require the deterministic linearised objective Hessian.
+- Status: `confirmed by oracle`
+- Sources: S-99; `POP-COV-01`..`04`, `POP-INF-01`..`12`.

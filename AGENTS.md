@@ -8,7 +8,7 @@ This file is for any coding agent, whatever the tool. It holds lasting rules onl
 
 ## 1. Scope
 
-In scope: data worksheet (CSV import), NCA, XY plots, one-, two- and three-compartment models, individual fitting (weighted least squares, maximum likelihood), population fitting (FO, FOCE, FOCE with interaction) and its diagnostics, export, the CLI and the MCP server. Planned: population simulation, then user-written models (ODEs).
+In scope: data worksheet (CSV import), NCA, XY plots, one-, two- and three-compartment models, individual fitting (weighted least squares, maximum likelihood), population fitting (FO, FOCE, FOCE with interaction, SAEM) and its diagnostics, export, the CLI and the MCP server. Planned: population simulation, then user-written models (ODEs).
 
 Out of scope: bioequivalence, IVIVC, any other population estimator. Do not start an out-of-scope or planned item unless it is explicitly requested, not even "to prepare".
 
@@ -45,7 +45,7 @@ crates/
   caladrius-fit      L0  weighted least squares (1, 1/y, 1/y², 1/ŷ, 1/ŷ²): estimates with SE, CV% and intervals, secondary
                          parameters, diagnostics (sums of squares, S, DF, AIC, SBC), matrices, eigenvalues, condition numbers,
                          partial derivatives, predicted data, minimization trace; population fitting (FOCE with
-                         interaction), its diagnostics, population simulation
+                         interaction, SAEM), its diagnostics, population simulation
   caladrius-project  L1  project model: worksheets, workflow objects, results (pure data, serde)
   caladrius-engine   L2  command registry, history, seals, replay, export
   caladrius-ui       L3  egui interface
