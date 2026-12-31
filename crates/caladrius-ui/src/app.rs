@@ -131,6 +131,12 @@ pub enum Action {
     PlotChanged,
     /// Save the SVG of this plot (`export.plot`).
     ExportPlot(u64),
+    /// Save a worksheet or analysis table as CSV (`export.table`).
+    ExportTable {
+        table: String,
+        analysis: Option<u64>,
+        worksheet: Option<u64>,
+    },
     /// A new population fit of the worksheet in view (`pop.fit`).
     NewPopFit,
     /// The worksheet of the population-fit page changed.
@@ -822,6 +828,11 @@ impl UiApp {
                 Action::NewFitPlot { fit, view } => self.new_fit_plot(fit, &view),
                 Action::PlotChanged => self.plot_changed(),
                 Action::ExportPlot(id) => self.export_plot(id),
+                Action::ExportTable {
+                    table,
+                    analysis,
+                    worksheet,
+                } => self.export_table(&table, analysis, worksheet),
                 Action::NewPopFit => self.new_pop_fit(),
                 Action::PopChanged => self.pop_changed(),
                 Action::RunPopFit => self.run_pop_fit(),
@@ -972,56 +983,106 @@ impl UiApp {
             egui::Stroke::new(tokens.stroke.thin, tokens.colors.border.color()),
         );
         let shown = self.shown();
-        let is_style4 = matches!(shown, Shown::Nca | Shown::Fit | Shown::Sim | Shown::Plot);
+        let is_worksheet =
+            matches!(self.state.selection, Selection::Worksheet(_)) && self.sheet.is_some();
+        let is_style4 = matches!(
+            shown,
+            Shown::Nca | Shown::Fit | Shown::Sim | Shown::Plot | Shown::Pop
+        ) || is_worksheet;
         if is_style4 {
+            if is_worksheet {
+                self.fetch_units();
+            }
             if self.state.inspector_open {
                 let insp = egui::Panel::right("inspector-panel")
                     .default_size(tokens.size.inspector_width)
                     .size_range(tokens.size.inspector_min_width..=tokens.size.inspector_max_width)
                     .resizable(true)
                     .frame(tokens.flat_panel_frame(tokens.colors.panel_alt))
-                    .show(ui, |ui| match shown {
-                        Shown::Nca => {
-                            if let (Some(page), Some(sheet)) =
-                                (self.state.nca.as_mut(), self.sheet.as_ref())
-                            {
-                                nca::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                    .show(ui, |ui| {
+                        if is_worksheet {
+                            if let Some(s) = &self.sheet {
+                                sheet::inspector(ui, &tokens, &s.info, &self.units, &mut actions);
                             }
+                            return;
                         }
-                        Shown::Fit => {
-                            if let (Some(page), Some(sheet)) =
-                                (self.state.fit.as_mut(), self.sheet.as_ref())
-                            {
-                                fitform::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                        match shown {
+                            Shown::Nca => {
+                                if let (Some(page), Some(sheet)) =
+                                    (self.state.nca.as_mut(), self.sheet.as_ref())
+                                {
+                                    nca::inspector(ui, &tokens, page, &sheet.info, &mut actions);
+                                }
                             }
-                        }
-                        Shown::Sim => {
-                            let info = self.sheet.as_ref().map(|s| &s.info);
-                            if let Some(page) = self.state.sim.as_mut() {
-                                let info = info.filter(|i| Some(i.id) == page.worksheet);
-                                sim::inspector(ui, &tokens, page, info, &mut actions);
+                            Shown::Fit => {
+                                if let (Some(page), Some(sheet)) =
+                                    (self.state.fit.as_mut(), self.sheet.as_ref())
+                                {
+                                    fitform::inspector(
+                                        ui,
+                                        &tokens,
+                                        page,
+                                        &sheet.info,
+                                        &mut actions,
+                                    );
+                                }
                             }
-                        }
-                        Shown::Plot => {
-                            let worksheets = self.plot_worksheets();
-                            let analyses: Vec<(u64, String)> = self
-                                .overview
-                                .analyses
-                                .iter()
-                                .map(|a| (a.id, a.label.clone()))
-                                .collect();
-                            if let Some(page) = self.state.plot.as_mut() {
-                                plotpage::inspector(
-                                    ui,
-                                    &tokens,
-                                    page,
-                                    &worksheets,
-                                    &analyses,
-                                    &mut actions,
-                                );
+                            Shown::Sim => {
+                                let info = self.sheet.as_ref().map(|s| &s.info);
+                                if let Some(page) = self.state.sim.as_mut() {
+                                    let info = info.filter(|i| Some(i.id) == page.worksheet);
+                                    sim::inspector(ui, &tokens, page, info, &mut actions);
+                                }
                             }
+                            Shown::Plot => {
+                                let worksheets = self.plot_worksheets();
+                                let analyses: Vec<(u64, String)> = self
+                                    .overview
+                                    .analyses
+                                    .iter()
+                                    .map(|a| (a.id, a.label.clone()))
+                                    .collect();
+                                if let Some(page) = self.state.plot.as_mut() {
+                                    plotpage::inspector(
+                                        ui,
+                                        &tokens,
+                                        page,
+                                        &worksheets,
+                                        &analyses,
+                                        &mut actions,
+                                    );
+                                }
+                            }
+                            Shown::Pop => {
+                                let entry = self.state.pop.as_ref().and_then(|p| {
+                                    self.overview
+                                        .analyses
+                                        .iter()
+                                        .find(|a| Some(a.id) == p.analysis)
+                                        .cloned()
+                                });
+                                let worksheets = self.overview.worksheets.clone();
+                                if let Some(page) = self.state.pop.as_mut() {
+                                    let info = self
+                                        .sheet
+                                        .as_ref()
+                                        .map(|s| &s.info)
+                                        .filter(|i| i.id == page.worksheet);
+                                    poppage::inspector(
+                                        ui,
+                                        &tokens,
+                                        page,
+                                        poppage::Context {
+                                            entry: entry.as_ref(),
+                                            info,
+                                            worksheets: &worksheets,
+                                        },
+                                        &mut actions,
+                                    );
+                                }
+                            }
+                            Shown::Nothing => {}
                         }
-                        Shown::Pop | Shown::Nothing => {}
                     });
                 let ir = insp.response.rect;
                 ui.painter().vline(
@@ -1032,73 +1093,100 @@ impl UiApp {
             }
             egui::CentralPanel::default()
                 .frame(tokens.flat_panel_frame(tokens.colors.panel))
-                .show(ui, |ui| match shown {
-                    Shown::Nca => {
-                        if let (Some(page), Some(sheet)) =
-                            (self.state.nca.as_mut(), self.sheet.as_ref())
-                        {
-                            nca::workspace(
-                                ui,
-                                &tokens,
-                                page,
-                                &sheet.info,
-                                &sheet.table,
-                                &mut self.state.log_axis,
-                                &mut actions,
-                            );
-                        }
-                    }
-                    Shown::Fit => {
-                        if let (Some(page), Some(sheet)) =
-                            (self.state.fit.as_mut(), self.sheet.as_ref())
-                        {
-                            fitform::workspace(
-                                ui,
-                                &tokens,
-                                page,
-                                &sheet.info,
-                                &sheet.table,
-                                &mut self.state.log_axis,
-                                &mut actions,
-                            );
-                        }
-                    }
-                    Shown::Sim => {
-                        let info = self.sheet.as_ref().map(|s| &s.info);
-                        if let Some(page) = self.state.sim.as_mut() {
-                            let info = info.filter(|i| Some(i.id) == page.worksheet);
-                            sim::workspace(
-                                ui,
-                                &tokens,
-                                page,
-                                info,
-                                &mut self.state.log_axis,
-                                &mut actions,
-                            );
-                        }
-                    }
-                    Shown::Plot => {
-                        if let Some(page) = self.state.plot.as_ref() {
-                            plotpage::workspace(ui, &tokens, page, &mut actions);
-                        }
-                    }
-                    Shown::Pop | Shown::Nothing => {}
-                });
-        } else if matches!(self.state.selection, Selection::Worksheet(_)) && self.sheet.is_some() {
-            self.fetch_units();
-            egui::CentralPanel::default()
-                .frame(tokens.flat_panel_frame(tokens.colors.panel))
                 .show(ui, |ui| {
-                    if let Some(s) = &self.sheet {
-                        sheet::screen(
-                            ui,
-                            &tokens,
-                            &s.info,
-                            &s.table,
-                            self.rejected.as_ref(),
-                            &self.units,
-                            &mut actions,
-                        );
+                    if is_worksheet {
+                        if let Some(s) = &self.sheet {
+                            sheet::workspace(
+                                ui,
+                                &tokens,
+                                &s.info,
+                                &s.table,
+                                self.rejected.as_ref(),
+                                &mut actions,
+                            );
+                        }
+                        return;
+                    }
+                    match shown {
+                        Shown::Nca => {
+                            if let (Some(page), Some(sheet)) =
+                                (self.state.nca.as_mut(), self.sheet.as_ref())
+                            {
+                                nca::workspace(
+                                    ui,
+                                    &tokens,
+                                    page,
+                                    &sheet.info,
+                                    &sheet.table,
+                                    &mut self.state.log_axis,
+                                    &mut actions,
+                                );
+                            }
+                        }
+                        Shown::Fit => {
+                            if let (Some(page), Some(sheet)) =
+                                (self.state.fit.as_mut(), self.sheet.as_ref())
+                            {
+                                fitform::workspace(
+                                    ui,
+                                    &tokens,
+                                    page,
+                                    &sheet.info,
+                                    &sheet.table,
+                                    &mut self.state.log_axis,
+                                    &mut actions,
+                                );
+                            }
+                        }
+                        Shown::Sim => {
+                            let info = self.sheet.as_ref().map(|s| &s.info);
+                            if let Some(page) = self.state.sim.as_mut() {
+                                let info = info.filter(|i| Some(i.id) == page.worksheet);
+                                sim::workspace(
+                                    ui,
+                                    &tokens,
+                                    page,
+                                    info,
+                                    &mut self.state.log_axis,
+                                    &mut actions,
+                                );
+                            }
+                        }
+                        Shown::Plot => {
+                            if let Some(page) = self.state.plot.as_ref() {
+                                plotpage::workspace(ui, &tokens, page, &mut actions);
+                            }
+                        }
+                        Shown::Pop => {
+                            let entry = self.state.pop.as_ref().and_then(|p| {
+                                self.overview
+                                    .analyses
+                                    .iter()
+                                    .find(|a| Some(a.id) == p.analysis)
+                                    .cloned()
+                            });
+                            let worksheets = self.overview.worksheets.clone();
+                            if let Some(page) = self.state.pop.as_mut() {
+                                let info = self
+                                    .sheet
+                                    .as_ref()
+                                    .map(|s| &s.info)
+                                    .filter(|i| i.id == page.worksheet);
+                                poppage::workspace(
+                                    ui,
+                                    &tokens,
+                                    page,
+                                    poppage::Context {
+                                        entry: entry.as_ref(),
+                                        info,
+                                        worksheets: &worksheets,
+                                    },
+                                    &mut self.state.log_axis,
+                                    &mut actions,
+                                );
+                            }
+                        }
+                        Shown::Nothing => {}
                     }
                 });
         } else {
@@ -1127,6 +1215,41 @@ impl UiApp {
             projectmenu::guard_dialog(&ctx, &tokens, &name, &what, &mut actions);
         }
         self.perform(actions);
+    }
+
+    /// Exports a worksheet or analysis table as CSV (`export.table`) via `Request::SaveFile`.
+    pub(crate) fn export_table(
+        &mut self,
+        table: &str,
+        analysis: Option<u64>,
+        worksheet: Option<u64>,
+    ) {
+        let mut params = serde_json::Map::new();
+        params.insert("table".to_owned(), json!(table));
+        if let Some(id) = analysis {
+            params.insert("analysis".to_owned(), json!(id));
+        }
+        if let Some(id) = worksheet {
+            params.insert("worksheet".to_owned(), json!(id));
+        }
+        let Ok(answer) = self.call("export.table", Value::Object(params)) else {
+            return;
+        };
+        let suggested = answer
+            .get("file_name")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("{table}.csv"), str::to_owned);
+        let Some(csv) = answer.get("csv").and_then(Value::as_str) else {
+            self.notice = Some(Notice {
+                kind: NoticeKind::Error,
+                text: "The engine returned no CSV text to export.".to_owned(),
+            });
+            return;
+        };
+        self.requests.push(Request::SaveFile {
+            suggested,
+            bytes: csv.as_bytes().to_vec(),
+        });
     }
 
     /// Which page the main area shows.
@@ -1175,10 +1298,12 @@ impl UiApp {
 
     fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let c = self.tokens.colors.clone();
+        let is_worksheet =
+            matches!(self.state.selection, Selection::Worksheet(_)) && self.sheet.is_some();
         let show_insp_toggle = matches!(
             self.shown(),
-            Shown::Nca | Shown::Fit | Shown::Sim | Shown::Plot
-        );
+            Shown::Nca | Shown::Fit | Shown::Sim | Shown::Plot | Shown::Pop
+        ) || is_worksheet;
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo {
                 let side = self.tokens.size.logo_small;
@@ -1324,7 +1449,7 @@ impl UiApp {
 
     fn main(&mut self, ui: &mut Ui, tokens: &Tokens, actions: &mut Vec<Action>) {
         match self.state.selection.clone() {
-            Selection::Welcome => self.welcome(ui, tokens, actions),
+            Selection::Welcome | Selection::Worksheet(_) => self.welcome(ui, tokens, actions),
             Selection::Import => match self.pending.as_mut() {
                 Some(p) => import::screen(ui, tokens, p, actions),
                 None => self.welcome(ui, tokens, actions),
@@ -1333,21 +1458,6 @@ impl UiApp {
                 self.check_entry_units();
                 match self.state.entry.as_mut() {
                     Some(e) => entry::screen(ui, tokens, e, &self.units, actions),
-                    None => self.welcome(ui, tokens, actions),
-                }
-            }
-            Selection::Worksheet(_) => {
-                self.fetch_units();
-                match &self.sheet {
-                    Some(s) => sheet::screen(
-                        ui,
-                        tokens,
-                        &s.info,
-                        &s.table,
-                        self.rejected.as_ref(),
-                        &self.units,
-                        actions,
-                    ),
                     None => self.welcome(ui, tokens, actions),
                 }
             }
@@ -1365,34 +1475,9 @@ impl UiApp {
             Selection::Analysis(_)
             | Selection::NewFit
             | Selection::NewSimulation
-            | Selection::NewPopFit => match (self.shown(), self.sheet.as_ref()) {
-                (Shown::Nca | Shown::Fit | Shown::Plot | Shown::Sim, _) => {}
-                (Shown::Pop, sheet) => {
-                    let entry = self.state.pop.as_ref().and_then(|p| {
-                        self.overview
-                            .analyses
-                            .iter()
-                            .find(|a| Some(a.id) == p.analysis)
-                            .cloned()
-                    });
-                    let worksheets = self.overview.worksheets.clone();
-                    if let Some(page) = self.state.pop.as_mut() {
-                        let info = sheet.map(|s| &s.info).filter(|i| i.id == page.worksheet);
-                        poppage::central(
-                            ui,
-                            tokens,
-                            page,
-                            poppage::Context {
-                                entry: entry.as_ref(),
-                                info,
-                                worksheets: &worksheets,
-                            },
-                            &mut self.state.log_axis,
-                            actions,
-                        );
-                    }
-                }
-                _ => {
+            | Selection::NewPopFit => match self.shown() {
+                Shown::Nca | Shown::Fit | Shown::Plot | Shown::Sim | Shown::Pop => {}
+                Shown::Nothing => {
                     ui.label("This analysis cannot be shown here yet.");
                 }
             },

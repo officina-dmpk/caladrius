@@ -607,6 +607,18 @@ pub fn workspace(
                 if ui.add(tokens.primary_button("Fit PK model")).clicked() {
                     actions.push(Action::NewFitFromNca);
                 }
+                let can_export = page.analysis.is_some() && page.ok().is_some();
+                if ui
+                    .add_enabled(can_export, egui::Button::new("Export CSV…"))
+                    .on_hover_text("Export NCA parameters table as CSV")
+                    .clicked()
+                {
+                    actions.push(Action::ExportTable {
+                        table: "nca.parameters".to_owned(),
+                        analysis: page.analysis,
+                        worksheet: None,
+                    });
+                }
                 let subjects: Vec<(&str, &str)> = info
                     .subjects
                     .iter()
@@ -1331,120 +1343,145 @@ pub fn plot_pane(
     }
 
     tokens.plot_body_frame().show(ui, |ui| {
-        if page.status().is_stale() {
-            ui.label(
-                RichText::new(
-                    "Out of date: this plot shows the previous result. Run the analysis again.",
-                )
-                .size(tokens.font.small)
-                .color(c.stale.color()),
-            );
-        }
-        let Some((_, ok)) = page.ok().map(|(s, o)| (s.clone(), o.clone())) else {
-            ui.add_space(tokens.spacing.large);
-            let text = match page
-                .view
-                .as_ref()
-                .and_then(|v| v.subject.as_ref())
-                .map(|s| &s.outcome)
-            {
-                Some(Outcome::Error(message)) => {
-                    format!("The analysis could not run, so there is no profile to draw: {message}")
+        egui::ScrollArea::vertical()
+            .id_salt("nca-plot-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if page.status().is_stale() {
+                    ui.label(
+                        RichText::new(
+                            "Out of date: this plot shows the previous result. Run the analysis again.",
+                        )
+                        .size(tokens.font.small)
+                        .color(c.stale.color()),
+                    );
                 }
-                _ => "The profile appears here once the analysis has run.".to_owned(),
-            };
-            ui.label(RichText::new(text).color(c.text_muted.color()));
-            return;
-        };
-        let points = profile_points(&ok);
-        let used = page.used_times();
-        let labels = (
-            format!("Time ({})", info.unit_of("time").unwrap_or("time units")),
-            format!(
-                "Concentration ({})",
-                info.unit_of("concentration")
-                    .unwrap_or("concentration units")
-            ),
-        );
-        if *log_axis && !plot::log_note(ui, tokens, "profile", &points, log_axis) {
-            return;
-        }
-        let log = *log_axis;
-        let as_pairs = |keep: &dyn Fn(&Pt) -> bool| -> Vec<[f64; 2]> {
-            points
-                .iter()
-                .filter(|p| keep(p))
-                .map(|p| [p.time, p.conc])
-                .collect()
-        };
-        let point_sets = vec![
-            PointSet::new(
-                "Observed",
-                as_pairs(&|p| !p.replaced && !used.contains(&p.time)),
-                Tone::Observed,
-                Dot::Small,
-            ),
-            PointSet::new(
-                "Replaced value",
-                as_pairs(&|p| p.replaced),
-                Tone::Replaced,
-                Dot::Medium,
-            )
-            .shaped(egui_plot::MarkerShape::Diamond),
-            PointSet::new(
-                "Used for λz",
-                as_pairs(&|p| used.contains(&p.time)),
-                Tone::Selected,
-                Dot::Large,
-            ),
-        ];
-        let mut line_sets = vec![LineSet::new(
-            "Profile",
-            as_pairs(&|_| true),
-            Tone::Other,
-            Weight::Medium,
-        )];
-        // The terminal-phase line: the engine's intercept and λz, drawn from the first point of the
-        // phase to the last time (a rendering of two engine values).
-        if let Some(sel) = ok.selected() {
-            let tlast = points.iter().map(|p| p.time).fold(0.0_f64, f64::max);
-            let span = (tlast - sel.time_first).max(f64::MIN_POSITIVE);
-            let steps = 60;
-            let curve: Vec<[f64; 2]> = (0..=steps)
-                .map(|i| {
-                    let t = sel.time_first + span * f64::from(i) / f64::from(steps);
-                    [t, (sel.intercept - sel.lambda_z * t).exp()]
-                })
-                .collect();
-            line_sets.push(LineSet::new("λz fit", curve, Tone::Fit, Weight::Thick));
-        }
-        let height = forced_height.unwrap_or_else(|| {
-            (ui.available_height() - tokens.size.header_bar_height).max(tokens.size.plot_min_height)
-        });
-        let clicked = plot::profile(
-            ui,
-            tokens,
-            "profile-plot",
-            labels,
-            &point_sets,
-            &line_sets,
-            log,
-            &[0, 1, 2],
-            height,
-        );
-        let clicked_time = clicked.map(|c| c.point[0]);
-        ui.add_space(tokens.spacing.small);
-        ui.label(
-            RichText::new("Click a point to add it to the terminal phase or take it out.")
-                .size(tokens.font.small)
-                .color(c.text_muted.color()),
-        );
-        if let Some(t) = clicked_time {
-            match page.toggle_point(t) {
-                Ok(()) => actions.push(Action::RunNca),
-                Err(message) => actions.push(Action::Notice(message)),
-            }
-        }
+                let Some((_, ok)) = page.ok().map(|(s, o)| (s.clone(), o.clone())) else {
+                    ui.add_space(tokens.spacing.large);
+                    let text = match page
+                        .view
+                        .as_ref()
+                        .and_then(|v| v.subject.as_ref())
+                        .map(|s| &s.outcome)
+                    {
+                        Some(Outcome::Error(message)) => {
+                            format!(
+                                "The analysis could not run, so there is no profile to draw: {message}"
+                            )
+                        }
+                        _ => "The profile appears here once the analysis has run.".to_owned(),
+                    };
+                    ui.label(RichText::new(text).color(c.text_muted.color()));
+                    return;
+                };
+                let points = profile_points(&ok);
+                let used = page.used_times();
+                let labels = (
+                    format!("Time ({})", info.unit_of("time").unwrap_or("time units")),
+                    format!(
+                        "Concentration ({})",
+                        info.unit_of("concentration")
+                            .unwrap_or("concentration units")
+                    ),
+                );
+                if *log_axis && !plot::log_note(ui, tokens, "profile", &points, log_axis) {
+                    return;
+                }
+                let log = *log_axis;
+                let as_pairs = |keep: &dyn Fn(&Pt) -> bool| -> Vec<[f64; 2]> {
+                    points
+                        .iter()
+                        .filter(|p| keep(p))
+                        .map(|p| [p.time, p.conc])
+                        .collect()
+                };
+                let point_sets = vec![
+                    PointSet::new(
+                        "Observed",
+                        as_pairs(&|p| !p.replaced && !used.contains(&p.time)),
+                        Tone::Observed,
+                        Dot::Small,
+                    ),
+                    PointSet::new(
+                        "Replaced value",
+                        as_pairs(&|p| p.replaced),
+                        Tone::Replaced,
+                        Dot::Medium,
+                    )
+                    .shaped(egui_plot::MarkerShape::Diamond),
+                    PointSet::new(
+                        "Used for λz",
+                        as_pairs(&|p| used.contains(&p.time)),
+                        Tone::Selected,
+                        Dot::Large,
+                    ),
+                ];
+                let mut line_sets = vec![LineSet::new(
+                    "Profile",
+                    as_pairs(&|_| true),
+                    Tone::Other,
+                    Weight::Medium,
+                )];
+                // The terminal-phase line: the engine's intercept and λz, drawn from the first
+                // point of the phase to the last time (a rendering of two engine values).
+                if let Some(sel) = ok.selected() {
+                    let tlast = points.iter().map(|p| p.time).fold(0.0_f64, f64::max);
+                    let span = (tlast - sel.time_first).max(f64::MIN_POSITIVE);
+                    let steps = 60;
+                    let curve: Vec<[f64; 2]> = (0..=steps)
+                        .map(|i| {
+                            let t = sel.time_first + span * f64::from(i) / f64::from(steps);
+                            [t, (sel.intercept - sel.lambda_z * t).exp()]
+                        })
+                        .collect();
+                    line_sets.push(LineSet::new("λz fit", curve, Tone::Fit, Weight::Thick));
+                }
+                let nca_id = egui::Id::unique("nca-main-plot-h");
+                let default_h =
+                    crate::widgets::balanced_plot_height(ui, tokens, tokens.size.plot_min_height);
+                let height = forced_height.unwrap_or_else(|| {
+                    crate::widgets::resizable_plot_height(
+                        ui,
+                        nca_id,
+                        tokens,
+                        tokens.size.plot_min_height,
+                        default_h,
+                    )
+                });
+                let clicked = plot::profile(
+                    ui,
+                    tokens,
+                    "profile-plot",
+                    labels,
+                    &point_sets,
+                    &line_sets,
+                    log,
+                    &[0, 1, 2],
+                    height,
+                );
+                let clicked_time = clicked.map(|c| c.point[0]);
+                if forced_height.is_none() {
+                    crate::widgets::plot_resize_handle(
+                        ui,
+                        tokens,
+                        nca_id,
+                        height,
+                        tokens.size.plot_min_height,
+                    );
+                }
+                ui.add_space(tokens.spacing.small);
+                ui.label(
+                    RichText::new("Click a point to add it to the terminal phase or take it out.")
+                        .size(tokens.font.small)
+                        .color(c.text_muted.color()),
+                );
+                if let Some(t) = clicked_time {
+                    match page.toggle_point(t) {
+                        Ok(()) => actions.push(Action::RunNca),
+                        Err(message) => actions.push(Action::Notice(message)),
+                    }
+                }
+            });
     });
 }
 

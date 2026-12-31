@@ -30,10 +30,13 @@ fn finite(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 fn caption(ui: &mut Ui, tokens: &Tokens, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .small()
-            .color(tokens.colors.text_muted.color()),
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .small()
+                .color(tokens.colors.text_muted.color()),
+        )
+        .wrap(),
     );
 }
 
@@ -106,7 +109,14 @@ pub fn goodness(ui: &mut Ui, tokens: &Tokens, subjects: &[Subject], info: Option
         .iter()
         .filter_map(|o| Some([o.ipred?, o.iwres?]))
         .collect();
-    let height = tokens.size.plot_min_height;
+    let gof_id = egui::Id::unique("pop-gof-plot-h");
+    let height = crate::widgets::resizable_plot_height(
+        ui,
+        gof_id,
+        tokens,
+        tokens.size.residual_plot_height,
+        tokens.size.plot_min_height,
+    );
     let no_individual = |ui: &mut Ui| {
         ui.add_space(tokens.spacing.large);
         ui.label(
@@ -185,6 +195,13 @@ pub fn goodness(ui: &mut Ui, tokens: &Tokens, subjects: &[Subject], info: Option
             }
         }
     });
+    crate::widgets::plot_resize_handle(
+        ui,
+        tokens,
+        gof_id,
+        height,
+        tokens.size.residual_plot_height,
+    );
 }
 
 /// A short sample of a marker or a line, for the legend.
@@ -224,31 +241,55 @@ enum Swatch {
 /// The one legend of the individual plots.
 fn legend(ui: &mut Ui, tokens: &Tokens, individual: bool) {
     let c = &tokens.colors;
-    ui.horizontal_wrapped(|ui| {
-        let entry = |ui: &mut Ui, color: egui::Color32, kind: Swatch, text: &str| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-                swatch(ui, tokens, color, kind);
-                ui.label(RichText::new(text).color(c.text.color()));
-            });
+    let entry = |ui: &mut Ui, color: egui::Color32, kind: Swatch, text: &str| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens.spacing.small;
+            swatch(ui, tokens, color, kind);
+            ui.label(RichText::new(text).color(c.text.color()));
+        });
+    };
+    if ui.available_width() >= tokens.size.plot_panel_width {
+        ui.horizontal(|ui| {
+            entry(ui, c.series_observed.color(), Swatch::Point, "Observed");
             ui.add_space(tokens.spacing.medium);
-        };
-        entry(ui, c.series_observed.color(), Swatch::Point, "Observed");
-        if individual {
+            if individual {
+                entry(
+                    ui,
+                    c.series_fit.color(),
+                    Swatch::Line(Weight::Thick),
+                    "Individual prediction (IPRED)",
+                );
+                ui.add_space(tokens.spacing.medium);
+            }
             entry(
                 ui,
-                c.series_fit.color(),
-                Swatch::Line(Weight::Thick),
-                "Individual prediction (IPRED)",
+                c.series_other.color(),
+                Swatch::Dashed(Weight::Medium),
+                "Population prediction (PRED)",
             );
-        }
-        entry(
-            ui,
-            c.series_other.color(),
-            Swatch::Dashed(Weight::Medium),
-            "Population prediction (PRED)",
-        );
-    });
+        });
+    } else {
+        ui.horizontal(|ui| {
+            entry(ui, c.series_observed.color(), Swatch::Point, "Observed");
+            if individual {
+                ui.add_space(tokens.spacing.medium);
+                entry(
+                    ui,
+                    c.series_fit.color(),
+                    Swatch::Line(Weight::Thick),
+                    "Individual prediction (IPRED)",
+                );
+            }
+        });
+        ui.horizontal(|ui| {
+            entry(
+                ui,
+                c.series_other.color(),
+                Swatch::Dashed(Weight::Medium),
+                "Population prediction (PRED)",
+            );
+        });
+    }
 }
 
 /// One small plot per subject, on the same axes, with one legend above them.
@@ -309,17 +350,38 @@ pub fn individual(
         _ => lin,
     };
     let axes = Axes::new(x_range, y_range, log);
-    let width = tokens.size.subject_plot_min_width.max(1.0);
-    let columns = ((ui.available_width() / width).floor() as usize).max(1);
-    let height = tokens.size.small_plot_height;
+    let total_w = ui.available_width();
+    let min_w = tokens.size.subject_plot_min_width.max(1.0);
+    let columns = ((total_w / min_w).floor() as usize).max(1);
+    let gaps = ui.spacing().item_spacing.x * columns.saturating_sub(1) as f32;
+    let col_w = ((total_w - gaps) / columns as f32).max(1.0);
+    let ind_id = egui::Id::unique("pop-ind-plot-h");
+    let height = crate::widgets::resizable_plot_height(
+        ui,
+        ind_id,
+        tokens,
+        tokens.size.residual_plot_height,
+        tokens.size.small_plot_height,
+    );
     for chunk in subjects.chunks(columns) {
-        ui.columns(columns, |uis| {
-            for (subject, col) in chunk.iter().zip(uis.iter_mut()) {
-                subject_plot(col, tokens, &axes, subject, log, height);
+        ui.horizontal_top(|ui| {
+            for subject in chunk {
+                ui.vertical(|col| {
+                    col.set_width(col_w);
+                    col.set_max_width(col_w);
+                    subject_plot(col, tokens, &axes, subject, log, height, col_w);
+                });
             }
         });
         ui.add_space(tokens.spacing.small);
     }
+    crate::widgets::plot_resize_handle(
+        ui,
+        tokens,
+        ind_id,
+        height,
+        tokens.size.residual_plot_height,
+    );
 }
 
 fn subject_plot(
@@ -329,6 +391,7 @@ fn subject_plot(
     subject: &Subject,
     log: bool,
     height: f32,
+    width: f32,
 ) {
     let c = &tokens.colors;
     let keep = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite() && (!log || p[1] > 0.0);
@@ -361,6 +424,7 @@ fn subject_plot(
         String::new(),
         String::new(),
     )
+    .width(width)
     .custom_x_axes(vec![x_axis])
     .show(ui, |plot_ui| {
         axes.paint_grid(plot_ui, tokens);

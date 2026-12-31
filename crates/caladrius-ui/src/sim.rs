@@ -667,6 +667,18 @@ pub fn workspace(
                 if ui.add(tokens.primary_button(text)).clicked() {
                     actions.push(Action::SimSave);
                 }
+                let can_export = page.analysis.is_some() && page.result.is_some();
+                if ui
+                    .add_enabled(can_export, egui::Button::new("Export CSV…"))
+                    .on_hover_text("Export simulated concentration-time curve as CSV")
+                    .clicked()
+                {
+                    actions.push(Action::ExportTable {
+                        table: "simulation".to_owned(),
+                        analysis: page.analysis,
+                        worksheet: None,
+                    });
+                }
             });
         });
     });
@@ -862,49 +874,72 @@ fn plot_pane(
         ui.selectable_value(log_axis, false, "Linear");
     });
     tokens.plot_body_frame().show(ui, |ui| {
-        let time_name = match page.dosing {
-            Dosing::Single => "Time",
-            Dosing::Repeated => "Time since the first dose",
-            Dosing::SteadyState => "Time since the last dose",
-        };
-        let Some(result) = &page.result else {
-            ui.label(RichText::new("The curve appears here.").color(c.text_muted.color()));
-            return;
-        };
-        let curve = result.curve();
-        let data: Vec<Pt> = curve
-            .iter()
-            .map(|p| Pt {
-                time: p[0],
-                conc: p[1],
-                replaced: false,
-            })
-            .collect();
-        if *log_axis && !plot::log_note(ui, tokens, "simulation", &data, log_axis) {
-            return;
-        }
-        let height = forced_height.unwrap_or_else(|| {
-            (ui.available_height() - tokens.spacing.medium).max(tokens.size.plot_min_height)
-        });
-        let _ = plot::profile(
-            ui,
-            tokens,
-            "simulation-plot",
-            (
-                axis(time_name, &units.time),
-                axis("Concentration", &units.conc),
-            ),
-            &[PointSet::new("Peak", peak(&curve), Tone::Fit, Dot::Large)],
-            &[LineSet::new(
-                "Simulated",
-                curve,
-                Tone::Selected,
-                Weight::Thick,
-            )],
-            *log_axis,
-            &[],
-            height,
-        );
+        egui::ScrollArea::vertical()
+            .id_salt("sim-plot-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let time_name = match page.dosing {
+                    Dosing::Single => "Time",
+                    Dosing::Repeated => "Time since the first dose",
+                    Dosing::SteadyState => "Time since the last dose",
+                };
+                let Some(result) = &page.result else {
+                    ui.label(RichText::new("The curve appears here.").color(c.text_muted.color()));
+                    return;
+                };
+                let curve = result.curve();
+                let data: Vec<Pt> = curve
+                    .iter()
+                    .map(|p| Pt {
+                        time: p[0],
+                        conc: p[1],
+                        replaced: false,
+                    })
+                    .collect();
+                if *log_axis && !plot::log_note(ui, tokens, "simulation", &data, log_axis) {
+                    return;
+                }
+                let sim_id = egui::Id::unique("sim-main-plot-h");
+                let default_h =
+                    crate::widgets::balanced_plot_height(ui, tokens, tokens.size.plot_min_height);
+                let height = forced_height.unwrap_or_else(|| {
+                    crate::widgets::resizable_plot_height(
+                        ui,
+                        sim_id,
+                        tokens,
+                        tokens.size.plot_min_height,
+                        default_h,
+                    )
+                });
+                let _ = plot::profile(
+                    ui,
+                    tokens,
+                    "simulation-plot",
+                    (
+                        axis(time_name, &units.time),
+                        axis("Concentration", &units.conc),
+                    ),
+                    &[PointSet::new("Peak", peak(&curve), Tone::Fit, Dot::Large)],
+                    &[LineSet::new(
+                        "Simulated",
+                        curve,
+                        Tone::Selected,
+                        Weight::Thick,
+                    )],
+                    *log_axis,
+                    &[],
+                    height,
+                );
+                if forced_height.is_none() {
+                    crate::widgets::plot_resize_handle(
+                        ui,
+                        tokens,
+                        sim_id,
+                        height,
+                        tokens.size.plot_min_height,
+                    );
+                }
+            });
     });
 }
 

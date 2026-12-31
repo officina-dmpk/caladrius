@@ -1624,3 +1624,155 @@ fn worksheet_and_plot_draw_in_both_themes() {
         h.get_by_label("Export SVG…");
     }
 }
+
+#[test]
+fn resizable_plot_height_clamps_default_and_persists_override() {
+    let tokens = crate::theme::Tokens::embedded(ThemeMode::Light).unwrap();
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("test-resizable-plot-h");
+    let min_h = tokens.size.plot_min_height;
+    let default_cap = tokens.size.plot_max_default_height;
+    let ceiling = tokens.size.plot_max_height;
+
+    let mut h_default = 0.0;
+    let mut h_saved = 0.0;
+    let mut h_clamped_hi = 0.0;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        h_default = crate::widgets::resizable_plot_height(ui, id, &tokens, min_h, 999.0);
+        ui.data_mut(|d| d.insert_temp(id, 620.0_f32));
+        h_saved = crate::widgets::resizable_plot_height(ui, id, &tokens, min_h, 300.0);
+        ui.data_mut(|d| d.insert_temp(id, 5000.0_f32));
+        h_clamped_hi = crate::widgets::resizable_plot_height(ui, id, &tokens, min_h, 300.0);
+    });
+    out.textures_delta.clear();
+    assert_eq!(h_default, default_cap);
+    assert_eq!(h_saved, 620.0);
+    assert_eq!(h_clamped_hi, ceiling);
+}
+
+#[test]
+fn export_csv_buttons_emit_save_file_requests() {
+    // Worksheet
+    let app = with_oral();
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Export CSV…").click();
+    h.run_steps(2);
+    let reqs = h.state_mut().take_requests();
+    assert!(
+        matches!(reqs.as_slice(), [Request::SaveFile { suggested, bytes }] if suggested.ends_with(".csv") && !bytes.is_empty()),
+        "worksheet export: {reqs:?}"
+    );
+
+    // NCA
+    let mut app = with_oral();
+    app.perform(vec![Action::NewAnalysis]);
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Export CSV…").click();
+    h.run_steps(2);
+    let reqs = h.state_mut().take_requests();
+    assert!(
+        matches!(reqs.as_slice(), [Request::SaveFile { suggested, bytes }] if suggested.ends_with(".csv") && !bytes.is_empty()),
+        "nca export: {reqs:?}"
+    );
+
+    // Fit Parameters via menu
+    let mut app = with_fit();
+    app.perform(vec![Action::RunFit]);
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Export CSV…").click();
+    h.run_steps(2);
+    h.get_by_label("Parameters").click();
+    h.run_steps(2);
+    let reqs = h.state_mut().take_requests();
+    assert!(
+        matches!(reqs.as_slice(), [Request::SaveFile { suggested, bytes }] if suggested.ends_with(".csv") && !bytes.is_empty()),
+        "fit export: {reqs:?}"
+    );
+
+    // Simulation (saved)
+    let mut app = UiApp::new();
+    app.perform(vec![Action::NewSimulation, Action::SimSave]);
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Export CSV…").click();
+    h.run_steps(2);
+    let reqs = h.state_mut().take_requests();
+    assert!(
+        matches!(reqs.as_slice(), [Request::SaveFile { suggested, bytes }] if suggested.ends_with(".csv") && !bytes.is_empty()),
+        "sim export: {reqs:?}"
+    );
+
+    // Plot
+    let mut app = with_oral();
+    app.perform(vec![Action::NewPlot]);
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Export CSV…").click();
+    h.run_steps(2);
+    let reqs = h.state_mut().take_requests();
+    assert!(
+        matches!(reqs.as_slice(), [Request::SaveFile { suggested, bytes }] if suggested.ends_with(".csv") && !bytes.is_empty()),
+        "plot export: {reqs:?}"
+    );
+}
+
+#[test]
+fn worksheet_style4_split_inspector_and_raw_scale_work() {
+    let app = with_oral();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Data");
+    h.get_by_label("Raw data");
+    h.get_by_label("Columns");
+    h.get_by_label("Both");
+    h.get_by_label("Linear").click();
+    h.run_steps(2);
+    h.get_by_label("Semi-log").click();
+    h.run_steps(2);
+    h.get_by_label("Hide settings").click();
+    h.run_steps(2);
+    assert!(!h.state().state.inspector_open);
+    assert!(h.query_by_label("Columns").is_none());
+    h.get_by_label("Show settings").click();
+    h.run_steps(2);
+    h.get_by_label("Columns");
+}
+
+#[test]
+fn pop_style4_inspector_toggle_and_plot_tabs_round_trip() {
+    use crate::pop::{PopPage, PopPlotTab};
+
+    // Backwards compatibility when `plot_tab` is absent from saved JSON.
+    let legacy = r#"{"analysis":null,"worksheet":1,"model":"pk1.oral_1","random_effects":["cl","v","ka"],"error_model":"proportional","method":"foce_i"}"#;
+    let decoded: PopPage = serde_json::from_str(legacy).unwrap();
+    assert_eq!(decoded.plot_tab, PopPlotTab::Goodness);
+
+    let mut page = PopPage::new(1);
+    page.plot_tab = PopPlotTab::Individual;
+    let json = serde_json::to_string(&page).unwrap();
+    let back: PopPage = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.plot_tab, PopPlotTab::Individual);
+
+    // Inspector toggle and plot tabs on the live screen.
+    let mut app = with_oral();
+    app.perform(vec![Action::NewPopFit]);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SETTINGS");
+    h.get_by_label("Results");
+    h.get_by_label("Individual fits").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().state.pop.as_ref().unwrap().plot_tab,
+        PopPlotTab::Individual
+    );
+    h.get_by_label("Hide settings").click();
+    h.run_steps(2);
+    assert!(!h.state().state.inspector_open);
+    h.get_by_label("Show settings").click();
+    h.run_steps(2);
+    assert!(h.state().state.inspector_open);
+}

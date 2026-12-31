@@ -121,6 +121,9 @@ pub struct Sizes {
     pub results_panel_min_width: f32,
     pub results_panel_max_width: f32,
     pub fit_results_width: f32,
+    pub sheet_data_width: f32,
+    pub sheet_data_max_width: f32,
+    pub pop_results_width: f32,
     pub badge_min_width: f32,
     pub header_bar_height: f32,
     pub plot_panel_width: f32,
@@ -131,6 +134,16 @@ pub struct Sizes {
     pub text_box_width: f32,
     pub list_max_height: f32,
     pub plot_min_height: f32,
+    /// Cap for default plot heights so tall windows keep balanced proportions.
+    pub plot_max_default_height: f32,
+    /// Upper ceiling when a user drags a plot resize handle taller.
+    pub plot_max_height: f32,
+    /// Default height-to-width ratio for single primary plots.
+    pub plot_aspect_ratio: f32,
+    /// Hit strip height of the draggable bar below resizable plots.
+    pub resize_handle_height: f32,
+    /// Centered visual grip width on the plot resize handle.
+    pub resize_grip_width: f32,
     /// What the plot panel keeps for what is under the plot (the note, the candidate table).
     pub plot_reserved_height: f32,
     pub marker_small: f32,
@@ -414,15 +427,6 @@ impl Tokens {
                 .color(self.colors.accent_text.color()),
         )
         .fill(self.colors.accent.color())
-    }
-
-    /// A rounded, bordered box (a card): panel colour, border, medium radius.
-    pub fn card_frame(&self) -> egui::Frame {
-        egui::Frame::new()
-            .fill(self.colors.panel.color())
-            .stroke(Stroke::new(1.0_f32, self.colors.border.color()))
-            .corner_radius(CornerRadius::same(self.radius.medium.round() as u8))
-            .inner_margin(Margin::same(self.spacing.medium.round() as i8))
     }
 
     /// Flat hairline inset box (`panel_alt` fill, `1px` border, small radius) for model diagrams
