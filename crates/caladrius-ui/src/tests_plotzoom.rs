@@ -216,6 +216,76 @@ fn the_semi_log_plot_pans_and_zooms_too() {
     assert!(span(zoomed).1 < span(full).1, "{zoomed:?} {full:?}");
 }
 
+#[test]
+fn semi_log_bounds_do_not_drift_on_pointer_move() {
+    #[derive(Default)]
+    struct ToggleSeen {
+        log: bool,
+        transform: Option<egui_plot::PlotTransform>,
+    }
+    let tokens = Tokens::embedded(ThemeMode::Light).unwrap();
+    let points = vec![
+        [0.5, 85.4],
+        [1.0, 75.5],
+        [2.0, 73.3],
+        [4.0, 57.5],
+        [8.0, 46.6],
+        [12.0, 38.9],
+        [24.0, 0.6],
+    ];
+    let sets = vec![PointSet::new(
+        "observed",
+        points,
+        Tone::Observed,
+        Dot::Medium,
+    )];
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(640.0, 420.0))
+        .build_ui_state(
+            move |ui, seen: &mut ToggleSeen| {
+                let (_, transform) = plot::profile_view(
+                    ui,
+                    &tokens,
+                    "toggle-test",
+                    ("Time".to_owned(), "Concentration".to_owned()),
+                    &sets,
+                    &[],
+                    seen.log,
+                    &[],
+                    300.0,
+                );
+                seen.transform = Some(transform);
+            },
+            ToggleSeen::default(),
+        );
+    // First render linear in the slot (mirrors opening Linear/Both, then switching to Semi-log).
+    h.run_steps(3);
+    h.state_mut().log = true;
+    h.run_steps(2);
+    let bounds_of = |h: &Harness<'_, ToggleSeen>| {
+        let b = *h.state().transform.as_ref().unwrap().bounds();
+        (b.min(), b.max())
+    };
+    let initial = bounds_of(&h);
+    // Decades for 0.6..85.4 should stay within -1..=2 (never runaway to -4..=5).
+    assert!(
+        initial.0[1] >= -1.5 && initial.1[1] <= 3.0,
+        "unexpected initial semi-log bounds: {initial:?}"
+    );
+    let c = h.state().transform.as_ref().unwrap().frame().center();
+    for i in 1..=15 {
+        h.input_mut().events.push(Event::PointerMoved(
+            c + Vec2::new(i as f32 * 4.0, (i % 4) as f32 * 3.0),
+        ));
+        h.run_steps(1);
+    }
+    let after = bounds_of(&h);
+    assert_eq!(
+        after, initial,
+        "semi-log plot bounds drifted after toggling Linear -> Semi-log and moving pointer: {initial:?} -> {after:?}"
+    );
+}
+
 /// A tick is a round number when it is a whole multiple of a step of 1, 2 or 5 times a power of ten.
 fn is_round(value: f64, step: f64) -> bool {
     let k = value / step;
