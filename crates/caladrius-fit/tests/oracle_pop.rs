@@ -785,6 +785,46 @@ fn the_bias_left_to_the_method_is_in_the_reference() {
     }
 }
 
+/// Evaluates `items` in parallel across available hardware threads using dynamic work-stealing,
+/// returning results in the exact input order for deterministic aggregation and diagnostics.
+fn map_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let n = items.len();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(n);
+    if threads <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut chunks: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else {
+                            break;
+                        };
+                        local.push((i, work(item)));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut combined: Vec<(usize, R)> = Vec::with_capacity(n);
+    for chunk in &mut chunks {
+        combined.append(chunk);
+    }
+    combined.sort_unstable_by_key(|(i, _)| *i);
+    combined.into_iter().map(|(_, r)| r).collect()
+}
+
 fn check_sealed_recovery(design: &str) {
     let sealed = load_pop_sealed(design).expect("the sealed design loads");
     verify_sealed_pinned(&sealed);
@@ -812,12 +852,16 @@ fn check_sealed_recovery(design: &str) {
     });
     let mut worst = (0.0_f64, 0.0_f64);
     let mut problems = Vec::new();
-    for rep in 1..=k {
+    let reps: Vec<usize> = (1..=k).collect();
+    let answers = map_parallel(&reps, |&rep| {
         let subjects = load_pop_sealed_replicate(&sealed, rep).expect("the replicate loads");
         let request = model_request(&start, &subjects, "foce_i", "full", false);
-        let answer = population_fit(&request).unwrap_or_else(|e| {
+        population_fit(&request).unwrap_or_else(|e| {
             panic!("{design} replicate {rep}: the engine refuses valid data: {e}")
-        });
+        })
+    });
+    for (idx, answer) in answers.into_iter().enumerate() {
+        let rep = idx + 1;
         // FIT-CNV-03, FIT-ML-08, POP-EST-02: `at_bound` is a converged fit with a parameter on a bound. Its `se`
         // is that of the printed kind, the SE of the free block (FIT-BND-02, POP-ORA-04), and is used as is.
         match answer["status"].as_str() {
