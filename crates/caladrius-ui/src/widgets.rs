@@ -182,10 +182,11 @@ pub fn tab_bar<T: Copy + PartialEq>(
     let mut changed = false;
     let inner = tokens.tab_bar_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.set_height(tokens.size.header_bar_height);
         egui::ScrollArea::horizontal()
             .id_salt(ui.scope_id().with("tab-scroll"))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens.spacing.small * 0.5;
                     for (value, label) in tabs {
                         let active = *current == *value;
@@ -296,7 +297,8 @@ pub fn pane_header(ui: &mut Ui, tokens: &Tokens, title: &str, right: impl FnOnce
     let c = &tokens.colors;
     let inner = tokens.pane_bar_frame(c.panel_alt).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.set_height(tokens.size.header_bar_height);
+        ui.horizontal_centered(|ui| {
             ui.label(RichText::new(title).strong().color(c.text.color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
         });

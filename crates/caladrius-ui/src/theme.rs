@@ -361,7 +361,7 @@ impl Tokens {
     pub fn pane_bar_frame(&self, fill: Rgba) -> egui::Frame {
         egui::Frame::new()
             .fill(fill.color())
-            .inner_margin(Margin::symmetric(10, 4))
+            .inner_margin(Margin::symmetric(10, 0))
     }
 
     /// Flat section frame inside the right inspector.
@@ -425,7 +425,7 @@ impl Tokens {
             .fill(fill)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::ZERO)
-            .min_size(egui::vec2(0.0, 28.0))
+            .min_size(egui::vec2(0.0, self.size.header_bar_height))
     }
 
     /// The main action of a screen: accent fill, accent text.
