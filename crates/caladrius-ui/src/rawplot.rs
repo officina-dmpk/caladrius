@@ -243,16 +243,6 @@ pub fn pane(
     let sid = scale_id(info);
     let mut scale: RawScale = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
     crate::widgets::pane_header(ui, tokens, "Raw data", |ui| {
-        if ui
-            .small_button("Keep as a plot")
-            .on_hover_text(
-                "Make this a plot of the project: choose the subjects, the scale and the layout, and export it as SVG",
-            )
-            .clicked()
-        {
-            actions.push(crate::Action::NewPlot);
-        }
-        ui.separator();
         ui.selectable_value(&mut scale, RawScale::SemiLog, "Semi-log");
         ui.selectable_value(&mut scale, RawScale::Linear, "Linear");
         ui.selectable_value(&mut scale, RawScale::Both, "Both");
@@ -268,16 +258,22 @@ pub fn pane(
             .show(ui, |ui| {
                 ui.set_max_width(content_w);
                 ui.set_width(content_w);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "The concentrations as entered, before any analysis: look at the shape of the curves first. Nothing is computed here.",
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Concentrations as entered; nothing is computed here.")
+                            .small()
+                            .color(c.text_muted.color()),
+                    );
+                    if ui
+                        .small_button("Keep as a plot")
+                        .on_hover_text(
+                            "Make this a plot of the project: choose the subjects, the scale and the layout, and export it as SVG",
                         )
-                        .small()
-                        .color(c.text_muted.color()),
-                    )
-                    .wrap(),
-                );
+                        .clicked()
+                    {
+                        actions.push(crate::Action::NewPlot);
+                    }
+                });
                 if let Some(role) = data.missing_role {
                     ui.add_space(tokens.spacing.small);
                     ui.label(
@@ -317,7 +313,7 @@ pub fn pane(
                 let count = data.series.len();
                 let raw_id = Id::unique(("raw-plot-h", info.id));
                 let default_h = if scale == RawScale::Both {
-                    tokens.size.plot_min_height
+                    tokens.size.small_plot_height
                 } else {
                     crate::widgets::balanced_plot_height(ui, tokens, tokens.size.plot_min_height)
                 };
@@ -428,25 +424,26 @@ fn legend(ui: &mut Ui, tokens: &Tokens, data: &RawData, hidden: &mut BTreeSet<St
             let off = hidden.contains(&label);
             let (color, shape) = style(tokens, i, count);
             let color = if off { c.series_other.color() } else { color };
-            let text = if off {
-                RichText::new(&label)
-                    .color(c.text_muted.color())
-                    .strikethrough()
-            } else {
-                RichText::new(&label).color(c.text.color())
-            };
-            let response = ui
-                .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-                    swatch(ui, tokens, color, shape, true);
-                    ui.add(egui::Label::new(text).sense(Sense::click()))
-                })
-                .inner
-                .on_hover_text(if off {
-                    "Click to show this subject"
+            let response = swatch_chip(
+                ui,
+                tokens,
+                color,
+                shape,
+                true,
+                &label,
+                if off {
+                    c.text_muted.color()
                 } else {
-                    "Click to hide this subject"
-                });
+                    c.text.color()
+                },
+                off,
+                true,
+            )
+            .on_hover_text(if off {
+                "Click to show this subject"
+            } else {
+                "Click to hide this subject"
+            });
             if response.clicked() && count > 1 {
                 if off {
                     hidden.remove(&label);
@@ -460,26 +457,96 @@ fn legend(ui: &mut Ui, tokens: &Tokens, data: &RawData, hidden: &mut BTreeSet<St
         }
     });
     if data.n_blq() > 0 {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-            swatch(ui, tokens, c.text_muted.color(), MarkerShape::Down, false);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("below the limit of quantification")
-                        .small()
-                        .color(c.text_muted.color()),
-                )
-                .wrap(),
+        ui.horizontal_wrapped(|ui| {
+            swatch_chip(
+                ui,
+                tokens,
+                c.text_muted.color(),
+                MarkerShape::Down,
+                false,
+                "below the limit of quantification",
+                c.text_muted.color(),
+                false,
+                false,
             );
         });
     }
 }
 
-/// A legend swatch: a short line and the marker, filled or hollow.
-pub(crate) fn swatch(ui: &mut Ui, tokens: &Tokens, color: Color32, shape: MarkerShape, line: bool) {
+/// Atomic legend chip (swatch + label in one allocation) so `ui.horizontal_wrapped` wraps between
+/// entries instead of overflowing the pane width.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn swatch_chip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    color: Color32,
+    shape: MarkerShape,
+    line: bool,
+    label: &str,
+    text_color: Color32,
+    strikethrough: bool,
+    clickable: bool,
+) -> egui::Response {
     let side = tokens.size.row_height;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(side, side), Sense::hover());
-    let painter = ui.painter_at(rect);
+    let gap = tokens.spacing.small;
+    let font_id = if line {
+        egui::FontId::proportional(tokens.font.body)
+    } else {
+        egui::FontId::proportional(tokens.font.small)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let mut fmt = egui::TextFormat::simple(font_id, text_color);
+    if strikethrough {
+        fmt.strikethrough = Stroke::new(tokens.stroke.thin, text_color);
+    }
+    job.append(label, 0.0, fmt);
+    let galley = ui.painter().layout_job(job);
+    let size = Vec2::new(side + gap + galley.size().x, side.max(galley.size().y));
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            if clickable {
+                egui::Role::Button
+            } else {
+                egui::Role::Label
+            },
+            ui.is_enabled(),
+            label,
+        )
+    });
+    let swatch_rect = egui::Rect::from_min_size(
+        Pos2::new(rect.left(), rect.center().y - side * 0.5),
+        Vec2::new(side, side),
+    );
+    paint_swatch(
+        ui.painter_at(swatch_rect),
+        swatch_rect,
+        tokens,
+        color,
+        shape,
+        line,
+    );
+    let text_pos = Pos2::new(
+        rect.left() + side + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, text_color);
+    response
+}
+
+fn paint_swatch(
+    painter: egui::Painter,
+    rect: egui::Rect,
+    tokens: &Tokens,
+    color: Color32,
+    shape: MarkerShape,
+    line: bool,
+) {
     let center = rect.center();
     let stroke = Stroke::new(tokens.stroke.medium, color);
     if line {

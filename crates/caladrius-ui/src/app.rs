@@ -62,6 +62,8 @@ pub enum Action {
     /// Store the simulation in the project.
     SimSave,
     ToggleTheme,
+    /// Explicitly choose light, dark, or system theme from the top-bar icon switcher.
+    SetTheme(ThemeChoice),
     /// The NCA page changed: ask `nca.run` again.
     RunNca,
     /// Re-run a stale analysis with its stored options.
@@ -722,6 +724,11 @@ impl UiApp {
                     self.apply_settings();
                     self.remember_settings();
                 }
+                Action::SetTheme(choice) => {
+                    self.settings.theme = choice;
+                    self.apply_settings();
+                    self.remember_settings();
+                }
                 Action::RunNca => self.run_nca(),
                 Action::RunAgain(id) => self.run_again(id),
                 Action::SetCell {
@@ -1373,12 +1380,13 @@ impl UiApp {
                 actions.push(Action::OpenPalette);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = match self.state.mode {
-                    ThemeMode::Light => "Dark theme",
-                    ThemeMode::Dark => "Light theme",
-                };
-                if ui.button(label).clicked() {
-                    actions.push(Action::ToggleTheme);
+                if let Some(choice) = crate::widgets::theme_switcher(
+                    ui,
+                    &self.tokens,
+                    self.settings.theme,
+                    self.system_theme,
+                ) {
+                    actions.push(Action::SetTheme(choice));
                 }
                 if show_insp_toggle {
                     let insp_label = if self.state.inspector_open {

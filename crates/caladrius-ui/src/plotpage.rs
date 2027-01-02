@@ -448,23 +448,31 @@ fn legend(ui: &mut Ui, tokens: &Tokens, run: &PlotRun) {
     ui.horizontal_wrapped(|ui| {
         for s in &seen {
             let (color, shape) = series_style(tokens, s.role);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-                crate::rawplot::swatch(ui, tokens, color, shape, true);
-                ui.label(RichText::new(&s.name).color(c.text.color()));
-            });
+            crate::rawplot::swatch_chip(
+                ui,
+                tokens,
+                color,
+                shape,
+                true,
+                &s.name,
+                c.text.color(),
+                false,
+                false,
+            );
         }
         if blq {
             ui.add_space(tokens.spacing.medium);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens.spacing.small;
-                crate::rawplot::swatch(ui, tokens, c.text_muted.color(), MarkerShape::Down, false);
-                ui.label(
-                    RichText::new("below the limit of quantification")
-                        .small()
-                        .color(c.text_muted.color()),
-                );
-            });
+            crate::rawplot::swatch_chip(
+                ui,
+                tokens,
+                c.text_muted.color(),
+                MarkerShape::Down,
+                false,
+                "below the limit of quantification",
+                c.text_muted.color(),
+                false,
+                false,
+            );
         }
     });
 }

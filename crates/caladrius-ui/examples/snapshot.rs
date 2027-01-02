@@ -1015,9 +1015,87 @@ fn regimen_scenes(wanted: &dyn Fn(&str) -> bool) -> Vec<(&'static str, UiApp)> {
     scenes
 }
 
+fn render_at(name: &str, size: (f32, f32), mut app: UiApp) -> Result<(), String> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(1.25)
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut UiApp| app.ui(ui), {
+            app.perform(Vec::new());
+            app
+        });
+    harness.run_steps(8);
+    let image = harness.render()?;
+    let path = out_dir().join(format!("{name}.png"));
+    image.save(&path).map_err(|e| e.to_string())?;
+    eprintln!("wrote {}", path.display());
+    Ok(())
+}
+
+fn run_csv_walkthrough(csv_path: &str) -> Result<(), String> {
+    let bytes = std::fs::read(csv_path).map_err(|e| format!("read {csv_path}: {e}"))?;
+    let file_name = std::path::Path::new(csv_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "data.csv".to_owned());
+    let viewport = (1440.0, 860.0);
+
+    let mut import_app = UiApp::new();
+    import_app.load_csv(&file_name, &bytes);
+    render_at("csv-01-import-light", viewport, import_app)?;
+
+    let make_sheet = |mode: ThemeMode| {
+        let mut app = UiApp::new();
+        app.load_csv(&file_name, &bytes);
+        app.perform(vec![Action::ImportConfirm]);
+        app.perform(vec![Action::SetTheme(match mode {
+            ThemeMode::Light => caladrius_ui::settings::ThemeChoice::Light,
+            ThemeMode::Dark => caladrius_ui::settings::ThemeChoice::Dark,
+        })]);
+        app
+    };
+    render_at(
+        "csv-02-worksheet-light",
+        viewport,
+        make_sheet(ThemeMode::Light),
+    )?;
+    render_at(
+        "csv-03-worksheet-dark",
+        viewport,
+        make_sheet(ThemeMode::Dark),
+    )?;
+
+    let mut nca_app = make_sheet(ThemeMode::Light);
+    nca_app.perform(vec![Action::NewAnalysis]);
+    render_at("csv-04-nca-light", viewport, nca_app)?;
+
+    let mut fit_app = make_sheet(ThemeMode::Light);
+    fit_app.perform(vec![Action::NewFit]);
+    fit_app.perform(vec![Action::RunFit]);
+    render_at("csv-05-fit-light", viewport, fit_app)?;
+
+    let mut plot_app = make_sheet(ThemeMode::Light);
+    plot_app.perform(vec![Action::NewPlot]);
+    render_at("csv-06-plot-light", viewport, plot_app)?;
+
+    Ok(())
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--csv") {
+        let Some(path) = args.get(1) else {
+            eprintln!("usage: snapshot -- --csv <path>");
+            std::process::exit(1);
+        };
+        if let Err(e) = run_csv_walkthrough(path) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // An argument renders only the scenes whose name contains it (`snapshot -- plot`).
-    let only: Option<String> = std::env::args().nth(1);
+    let only: Option<String> = args.into_iter().next();
     let wanted = |name: &str| only.as_deref().is_none_or(|o| name.contains(o));
     let mut failed = false;
     for (name, app) in scenes()

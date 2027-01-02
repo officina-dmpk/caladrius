@@ -397,6 +397,15 @@ impl Tokens {
             .inner_margin(Margin::symmetric(3, 1))
     }
 
+    /// Compact hairline container for segmented icon toggles (e.g. Light / Dark / System theme).
+    pub fn switcher_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel_alt.color())
+            .stroke(Stroke::new(self.stroke.thin, self.colors.border.color()))
+            .corner_radius(CornerRadius::same(self.radius.medium.round() as u8))
+            .inner_margin(Margin::same(2))
+    }
+
     /// Fixed inner size for a tree kind badge so it never expands to fill its parent row.
     pub fn badge_inner_size(&self) -> egui::Vec2 {
         egui::vec2(

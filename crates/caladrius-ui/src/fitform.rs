@@ -545,7 +545,9 @@ fn starting_values(
     regenerate: &mut bool,
 ) {
     let c = &tokens.colors;
-    if let Some(message) = &page.start_error {
+    if let Some(message) = &page.start_error
+        && page.error.as_deref() != Some(message.as_str())
+    {
         error_box(ui, tokens, message);
     }
     let automatic = page.automatic_estimates();

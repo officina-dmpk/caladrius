@@ -464,7 +464,10 @@ pub fn workspace(
             .size
             .sheet_data_max_width
             .min((avail - tokens.size.plot_panel_min_width).max(min_w));
-        let default_w = tokens.size.sheet_data_width.clamp(min_w, max_w);
+        let cols_w = tokens.size.row_number_width
+            + (info.columns.len() as f32) * (tokens.size.cell_width + tokens.spacing.large)
+            + tokens.spacing.xlarge;
+        let default_w = cols_w.min(tokens.size.sheet_data_width).clamp(min_w, max_w);
         let left = egui::Panel::left(("sheet-data-pane", info.id))
             .default_size(default_w)
             .size_range(min_w..=max_w)
