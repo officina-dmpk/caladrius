@@ -4,7 +4,8 @@
 use egui::{RichText, Ui};
 
 use crate::model::WorksheetInfo;
-use crate::theme::Tokens;
+use crate::settings::ThemeChoice;
+use crate::theme::{ThemeMode, Tokens};
 
 pub fn combo(ui: &mut Ui, id: &str, current: &str, choices: &[(&str, &str)]) -> Option<String> {
     let shown = choices
@@ -181,10 +182,11 @@ pub fn tab_bar<T: Copy + PartialEq>(
     let mut changed = false;
     let inner = tokens.tab_bar_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.set_height(tokens.size.header_bar_height);
         egui::ScrollArea::horizontal()
             .id_salt(ui.scope_id().with("tab-scroll"))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens.spacing.small * 0.5;
                     for (value, label) in tabs {
                         let active = *current == *value;
@@ -295,7 +297,8 @@ pub fn pane_header(ui: &mut Ui, tokens: &Tokens, title: &str, right: impl FnOnce
     let c = &tokens.colors;
     let inner = tokens.pane_bar_frame(c.panel_alt).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.set_height(tokens.size.header_bar_height);
+        ui.horizontal_centered(|ui| {
             ui.label(RichText::new(title).strong().color(c.text.color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
         });
@@ -401,4 +404,167 @@ pub fn plot_resize_handle(
         let next = (current_height + response.drag_delta().y).clamp(min_height, ceiling);
         ui.data_mut(|d| d.insert_temp(id, next));
     }
+}
+
+/// Compact segmented icon switcher for Light (sun), Dark (moon), and System (computer) themes.
+/// Always lays out left-to-right even when placed inside a right-aligned top bar.
+pub fn theme_switcher(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    current: ThemeChoice,
+    system: Option<ThemeMode>,
+) -> Option<ThemeChoice> {
+    let c = &tokens.colors;
+    let mut picked = None;
+    let system_hint = match system {
+        Some(ThemeMode::Light) => "Follow computer theme (currently light)",
+        Some(ThemeMode::Dark) => "Follow computer theme (currently dark)",
+        None => "Follow computer theme",
+    };
+    let options = [
+        (ThemeChoice::Light, "Light theme", "Light theme"),
+        (ThemeChoice::Dark, "Dark theme", "Dark theme"),
+        (ThemeChoice::System, "System theme", system_hint),
+    ];
+    let side = tokens.size.row_height;
+    let gap = tokens.spacing.small * 0.5;
+    let inner_w = side + side + side + gap + gap;
+    tokens.switcher_frame().show(ui, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(inner_w, side),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (choice, label, tooltip) in options {
+                    let selected = current == choice;
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            selected,
+                            label,
+                        )
+                    });
+                    let response = response.on_hover_text(tooltip);
+                    let painter = ui.painter();
+                    if selected {
+                        painter.rect_filled(rect, tokens.radius.small, c.selected.color());
+                    } else if response.hovered() {
+                        painter.rect_filled(rect, tokens.radius.small, c.hover.color());
+                    }
+                    let fg = if selected {
+                        c.accent.color()
+                    } else if response.hovered() {
+                        c.text.color()
+                    } else {
+                        c.text_muted.color()
+                    };
+                    let stroke = egui::Stroke::new(tokens.stroke.medium, fg);
+                    let thin = egui::Stroke::new(tokens.stroke.thin, fg);
+                    let r = side * 0.31;
+                    match choice {
+                        ThemeChoice::Light => {
+                            paint_sun_icon(painter, rect.center(), r, stroke, thin)
+                        }
+                        ThemeChoice::Dark => paint_moon_icon(painter, rect.center(), r, stroke),
+                        ThemeChoice::System => {
+                            paint_monitor_icon(
+                                painter,
+                                rect.center(),
+                                r,
+                                stroke,
+                                tokens.radius.small,
+                            );
+                        }
+                    }
+                    if response.clicked() && !selected {
+                        picked = Some(choice);
+                    }
+                }
+            },
+        );
+    });
+    picked
+}
+
+fn paint_sun_icon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    r: f32,
+    stroke: egui::Stroke,
+    thin: egui::Stroke,
+) {
+    painter.circle_stroke(center, r * 0.42, stroke);
+    let inner = r * 0.72;
+    let outer = r * 1.02;
+    let diag = std::f32::consts::FRAC_1_SQRT_2;
+    let dirs = [
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (diag, diag),
+        (-diag, diag),
+        (diag, -diag),
+        (-diag, -diag),
+    ];
+    for (dx, dy) in dirs {
+        let a = egui::pos2(center.x + dx * inner, center.y + dy * inner);
+        let b = egui::pos2(center.x + dx * outer, center.y + dy * outer);
+        painter.line_segment([a, b], thin);
+    }
+}
+
+fn paint_moon_icon(painter: &egui::Painter, center: egui::Pos2, r: f32, stroke: egui::Stroke) {
+    const CRESCENT: [(f32, f32); 12] = [
+        (0.93, 0.37),
+        (0.64, 0.77),
+        (0.09, 1.00),
+        (-0.57, 0.82),
+        (-0.97, 0.26),
+        (-0.91, -0.42),
+        (-0.37, -0.93),
+        (-0.57, -0.56),
+        (-0.57, -0.08),
+        (-0.33, 0.33),
+        (0.08, 0.57),
+        (0.56, 0.57),
+    ];
+    let scale = r * 0.90;
+    let pts: Vec<egui::Pos2> = CRESCENT
+        .iter()
+        .map(|(x, y)| egui::pos2(center.x + x * scale, center.y + y * scale))
+        .collect();
+    painter.add(egui::Shape::closed_line(pts, stroke));
+}
+
+fn paint_monitor_icon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    r: f32,
+    stroke: egui::Stroke,
+    corner: f32,
+) {
+    let w = r * 1.72;
+    let h = r * 1.16;
+    let screen_center = egui::pos2(center.x, center.y - r * 0.20);
+    let screen = egui::Rect::from_center_size(screen_center, egui::Vec2::new(w, h));
+    painter.rect_stroke(screen, corner, stroke, egui::StrokeKind::Middle);
+    let foot_y = screen.bottom() + r * 0.42;
+    painter.line_segment(
+        [
+            egui::pos2(center.x, screen.bottom()),
+            egui::pos2(center.x, foot_y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(center.x - r * 0.50, foot_y),
+            egui::pos2(center.x + r * 0.50, foot_y),
+        ],
+        stroke,
+    );
 }

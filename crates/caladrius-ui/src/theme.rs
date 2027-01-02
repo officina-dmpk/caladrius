@@ -361,7 +361,7 @@ impl Tokens {
     pub fn pane_bar_frame(&self, fill: Rgba) -> egui::Frame {
         egui::Frame::new()
             .fill(fill.color())
-            .inner_margin(Margin::symmetric(10, 4))
+            .inner_margin(Margin::symmetric(10, 0))
     }
 
     /// Flat section frame inside the right inspector.
@@ -397,6 +397,15 @@ impl Tokens {
             .inner_margin(Margin::symmetric(3, 1))
     }
 
+    /// Compact hairline container for segmented icon toggles (e.g. Light / Dark / System theme).
+    pub fn switcher_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel_alt.color())
+            .stroke(Stroke::new(self.stroke.thin, self.colors.border.color()))
+            .corner_radius(CornerRadius::same(self.radius.medium.round() as u8))
+            .inner_margin(Margin::same(2))
+    }
+
     /// Fixed inner size for a tree kind badge so it never expands to fill its parent row.
     pub fn badge_inner_size(&self) -> egui::Vec2 {
         egui::vec2(
@@ -416,7 +425,7 @@ impl Tokens {
             .fill(fill)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::ZERO)
-            .min_size(egui::vec2(0.0, 28.0))
+            .min_size(egui::vec2(0.0, self.size.header_bar_height))
     }
 
     /// The main action of a screen: accent fill, accent text.

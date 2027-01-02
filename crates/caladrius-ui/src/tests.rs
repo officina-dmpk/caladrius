@@ -621,6 +621,20 @@ fn the_buttons_do_what_they_say() {
     h.get_by_label("Dark theme").click();
     h.run_steps(3);
     assert_eq!(h.state().state.mode, ThemeMode::Dark);
+    assert_eq!(h.state().settings.theme, crate::settings::ThemeChoice::Dark);
+    h.get_by_label("System theme").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().settings.theme,
+        crate::settings::ThemeChoice::System
+    );
+    h.get_by_label("Light theme").click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.mode, ThemeMode::Light);
+    assert_eq!(
+        h.state().settings.theme,
+        crate::settings::ThemeChoice::Light
+    );
 
     let mut h = harness(with_analysis());
     h.run_steps(2);
