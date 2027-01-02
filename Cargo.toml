@@ -47,3 +47,10 @@ inherits = "release"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+# Numerical test suites (population fits, Pop-NCA parity, oracle sweeps) dominate CI runtime when
+# compiled at opt-level 0. opt-level 2 keeps debug_assert! and overflow checks enabled while cutting
+# test runtime ~4x, and line-tables-only preserves backtraces while shrinking CI cache size.
+[profile.test]
+opt-level = 2
+debug = "line-tables-only"
