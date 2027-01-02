@@ -6,12 +6,17 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,6 +39,7 @@ jobs:
   # The browser application: lint its wasm-only code, build the page, keep it as an artifact.
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
@@ -54,6 +60,7 @@ jobs:
   # has to be the same on all four. `digest-compare` fails when it is not, and says by how much.
   digest:
     name: digest (${{ matrix.name }})
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +74,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Isolate each matrix leg so `digest (linux)` does not overwrite `digest (wasm32)`'s cache.
+          key: digest-${{ matrix.name }}
       # The WebAssembly leg: the module is wrapped by wasm-bindgen (the version of Cargo.lock, which
       # `cargo xtask digest --wasm` checks) and run by Node.
       - if: matrix.wasm
@@ -83,9 +93,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p target/digest
-          flags=""
-          if [ "${{ matrix.wasm }}" = "true" ]; then flags="--wasm"; fi
-          cargo run --release -p xtask -- digest $flags --dump target/digest/dump.ndjson | tee target/digest/digest.txt
+          if [ "${{ matrix.wasm }}" = "true" ]; then
+            # In --wasm mode, xtask only builds workload.json and invokes `cargo rustc --profile web`
+            # for caladrius-digest + Node; compiling xtask itself in --release is unused work.
+            cargo xtask digest --wasm --dump target/digest/dump.ndjson | tee target/digest/digest.txt
+          else
+            cargo run --release -p xtask -- digest --dump target/digest/dump.ndjson | tee target/digest/digest.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: digest-${{ matrix.name }}
@@ -95,28 +109,30 @@ jobs:
   digest-compare:
     needs: digest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v5
         with:
           pattern: digest-*
-          path: digests
+          path: ${{ runner.temp }}/digests
       - name: The digests are the same
+        id: compare
         shell: bash
+        env:
+          DIGEST_DIR: ${{ runner.temp }}/digests
         run: |
           set -u
-          reference=digests/digest-linux
+          reference="$DIGEST_DIR/digest-linux"
           # The last line of digest.txt is the SHA-256 (64 hex digits). Two empty files must not pass
           # for "the same", so a line that is not a digest is an error of its own.
           digest_of() { tail -n 1 "$1/digest.txt" | tr -d '\r'; }
           expected=$(digest_of "$reference")
           status=0
+          mismatches=()
           echo '| platform | SHA-256 of the answers |' >> "$GITHUB_STEP_SUMMARY"
           echo '|---|---|' >> "$GITHUB_STEP_SUMMARY"
-          for dir in digests/digest-*; do
-            name=${dir#digests/digest-}
+          for dir in "$DIGEST_DIR"/digest-*; do
+            name=${dir#"$DIGEST_DIR"/digest-}
             found=$(digest_of "$dir")
             echo "$name: $found"
             echo "| $name | \`$found\` |" >> "$GITHUB_STEP_SUMMARY"
@@ -125,8 +141,25 @@ jobs:
               echo "::error::there is no SHA-256 on $name"
             elif [ "$found" != "$expected" ]; then
               status=1
+              mismatches+=("$name")
               echo "::error::the digest on $name is not the one on linux"
-              cargo run --release -q -p xtask -- digest --diff "$reference/dump.ndjson" "$dir/dump.ndjson" || true
             fi
           done
-          exit $status
+          echo "mismatches=${mismatches[*]}" >> "$GITHUB_OUTPUT"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      # Only install Rust and run `xtask digest --diff` when a platform actually diverges.
+      - if: steps.compare.outputs.mismatches != ''
+        uses: actions/checkout@v5
+      - if: steps.compare.outputs.mismatches != ''
+        run: rustup toolchain install
+      - if: steps.compare.outputs.mismatches != ''
+        name: Diff diverging digests
+        shell: bash
+        env:
+          DIGEST_DIR: ${{ runner.temp }}/digests
+        run: |
+          for name in ${{ steps.compare.outputs.mismatches }}; do
+            cargo run --release -q -p xtask -- digest --diff "$DIGEST_DIR/digest-linux/dump.ndjson" "$DIGEST_DIR/digest-$name/dump.ndjson" || true
+          done
+      - if: steps.compare.outputs.status != '0'
+        run: exit 1
