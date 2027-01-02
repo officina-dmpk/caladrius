@@ -8,10 +8,15 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables preserve panic backtraces while shrinking rust-cache and link times.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
-  check:
+  lint:
+    name: lint & xtask
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
@@ -19,9 +24,10 @@ jobs:
       # Installs the pinned toolchain of rust-toolchain.toml (version, components, wasm32 target).
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
       - run: cargo xtask layers
       - run: cargo xtask lint
       - run: cargo xtask review
@@ -30,6 +36,69 @@ jobs:
         run: |
           cargo xtask conformance
           git diff --exit-code docs/conformance.md
+
+  test-pop-oracle:
+    name: test (oracle_pop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-pop-oracle
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run -p caladrius-fit --test oracle_pop --no-fail-fast
+
+  test-fit:
+    name: test (caladrius-fit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-fit
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run -p caladrius-fit --all-targets -E 'not binary(oracle_pop)' --no-fail-fast
+      - run: cargo test -p caladrius-fit --doc
+
+  test-workspace:
+    name: test (workspace)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run --workspace --exclude caladrius-fit --no-fail-fast
+      - run: cargo test --workspace --exclude caladrius-fit --doc
+
+  # Single required status check matching main's branch protection ("check").
+  # Fails when any upstream check job fails, is cancelled, or is skipped unexpectedly.
+  check:
+    name: check
+    if: ${{ always() }}
+    needs: [lint, test-pop-oracle, test-fit, test-workspace]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every check job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(to_entries[]; .value.result == "success")' > /dev/null
 
   # The browser application: lint its wasm-only code, build the page, keep it as an artifact.
   web:
