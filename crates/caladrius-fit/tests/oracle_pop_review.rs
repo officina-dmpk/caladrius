@@ -431,12 +431,51 @@ fn from_sd(case: &PopFitCase, which: &[usize], by: f64) -> Value {
     request
 }
 
+/// Evaluates `items` in parallel across available hardware threads using dynamic work-stealing,
+/// returning results in the exact input order for deterministic diagnostics.
+fn map_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let n = items.len();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(n);
+    if threads <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut chunks: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else {
+                            break;
+                        };
+                        local.push((i, work(item)));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut combined: Vec<(usize, R)> = Vec::with_capacity(n);
+    for chunk in &mut chunks {
+        combined.append(chunk);
+    }
+    combined.sort_unstable_by_key(|(i, _)| *i);
+    combined.into_iter().map(|(_, r)| r).collect()
+}
+
 /// From a start far too large the first step can overshoot to a variance of 1e-200, where the OFV is flat in its
 /// log and tens of units above the optimum: that is never `converged` (POP-EST-03).
 #[test]
 fn a_far_start_is_never_converged_above_the_optimum() {
-    let mut p = Problems::new();
-    let mut converged = 0;
+    let mut jobs: Vec<(&str, &[usize], f64, f64, Value)> = Vec::new();
     for (name, which) in [
         ("fit_q1_h38", &[0][..]),
         ("fit_q2_diag", &[0]),
@@ -448,18 +487,24 @@ fn a_far_start_is_never_converged_above_the_optimum() {
         ("fit_q2_block_boundary", &[0, 1]),
     ] {
         let case = fit_case(name);
+        let optimum = f(&case.expected.ofv_full);
         for step in 0..20 {
             let by = caladrius_math::pow(10.0, 2.0 + 0.15 * f64::from(step));
-            let answer = fit_ok(&from_sd(&case, which, by), name);
-            let excess = answer["ofv"].as_f64().unwrap() - f(&case.expected.ofv_full);
-            if answer["status"] == "converged" {
-                converged += 1;
-                if excess > AbsoluteTolerance::POP_OFV.abs {
-                    p.say(format!(
-                        "{name} {which:?} x {by:.0}: OFV {excess:.3e} above the optimum, Omega {}",
-                        answer["estimate"]["omega_full"]
-                    ));
-                }
+            jobs.push((name, which, by, optimum, from_sd(&case, which, by)));
+        }
+    }
+    let answers = map_parallel(&jobs, |(name, _, _, _, request)| fit_ok(request, name));
+    let mut p = Problems::new();
+    let mut converged = 0;
+    for ((name, which, by, optimum, _), answer) in jobs.into_iter().zip(answers) {
+        let excess = answer["ofv"].as_f64().unwrap() - optimum;
+        if answer["status"] == "converged" {
+            converged += 1;
+            if excess > AbsoluteTolerance::POP_OFV.abs {
+                p.say(format!(
+                    "{name} {which:?} x {by:.0}: OFV {excess:.3e} above the optimum, Omega {}",
+                    answer["estimate"]["omega_full"]
+                ));
             }
         }
     }
@@ -496,27 +541,7 @@ fn a_fit_that_overshot_to_a_variance_of_0_comes_back_to_the_optimum() {
 /// order (slope, intercept) for the exact case, and three effects with the optimum of an independent program.
 #[test]
 fn a_block_that_overshot_with_the_wrong_sign_is_not_converged_above_the_optimum() {
-    let mut p = Problems::new();
-    let mut converged = 0;
-    let mut check = |what: String, request: &Value, ofv: f64| {
-        let answer = fit_ok(request, &what);
-        let excess = answer["ofv"].as_f64().unwrap() - ofv;
-        if answer["status"] == "converged" {
-            converged += 1;
-            if excess > AbsoluteTolerance::POP_OFV.abs {
-                p.say(format!("{what}: OFV {excess:.3e} above the optimum"));
-            }
-        }
-        // A step that takes a variance back up has no nu, and every row lowers the OFV.
-        let trace = answer["trace"].as_array().unwrap();
-        for pair in trace.windows(2) {
-            let (a, b) = (
-                pair[0]["ofv"].as_f64().unwrap(),
-                pair[1]["ofv"].as_f64().unwrap(),
-            );
-            assert!(b < a, "{what}: the OFV goes from {a} to {b}");
-        }
-    };
+    let mut jobs: Vec<(String, Value, f64)> = Vec::new();
     let case = fit_case("fit_q2_block");
     let optimum = f(&case.expected.ofv_full);
     for which in [&[0][..], &[1], &[0, 1]] {
@@ -528,11 +553,11 @@ fn a_block_that_overshot_with_the_wrong_sign_is_not_converged_above_the_optimum(
             let effects = request["random_effects"].clone();
             request["random_effects"] = json!([effects[1], effects[0]]);
             request["model_options"] = json!({ "z_powers": [1, 0] });
-            check(
+            jobs.push((
                 format!("fit_q2_block reversed {which:?} x {by:.0}"),
-                &request,
+                request,
                 optimum,
-            );
+            ));
         }
     }
     let oracle: Value = serde_json::from_str(include_str!(
@@ -552,7 +577,28 @@ fn a_block_that_overshot_with_the_wrong_sign_is_not_converged_above_the_optimum(
                 })
                 .collect();
             let request = rank_deficient_request(&oracle, "rank_one", &order, &omega);
-            check(format!("rank one {order:?} x {by:.0}"), &request, optimum);
+            jobs.push((format!("rank one {order:?} x {by:.0}"), request, optimum));
+        }
+    }
+    let answers = map_parallel(&jobs, |(what, request, _)| fit_ok(request, what));
+    let mut p = Problems::new();
+    let mut converged = 0;
+    for ((what, _, ofv), answer) in jobs.into_iter().zip(answers) {
+        let excess = answer["ofv"].as_f64().unwrap() - ofv;
+        if answer["status"] == "converged" {
+            converged += 1;
+            if excess > AbsoluteTolerance::POP_OFV.abs {
+                p.say(format!("{what}: OFV {excess:.3e} above the optimum"));
+            }
+        }
+        // A step that takes a variance back up has no nu, and every row lowers the OFV.
+        let trace = answer["trace"].as_array().unwrap();
+        for pair in trace.windows(2) {
+            let (a, b) = (
+                pair[0]["ofv"].as_f64().unwrap(),
+                pair[1]["ofv"].as_f64().unwrap(),
+            );
+            assert!(b < a, "{what}: the OFV goes from {a} to {b}");
         }
     }
     p.finish("block, wrong sign");
@@ -568,9 +614,8 @@ fn a_block_is_converged_only_where_no_larger_omega_is_better() {
         "../../../oracle/expected/pop/block_far_start.json"
     ))
     .unwrap();
-    let mut p = Problems::new();
-    let mut converged = 0;
     let sd = [2.0, 0.3, 0.05];
+    let mut jobs: Vec<(&str, &[usize], f64, f64, Value)> = Vec::new();
     for (name, order, which) in [
         ("two", &[1usize, 0][..], 0),
         ("two", &[0, 1], 1),
@@ -589,15 +634,26 @@ fn a_block_is_converged_only_where_no_larger_omega_is_better() {
                         .collect()
                 })
                 .collect();
-            let answer = fit_ok(&rank_deficient_request(&oracle, name, order, &omega), name);
-            let excess = answer["ofv"].as_f64().unwrap() - optimum;
-            if answer["status"] == "converged" {
-                converged += 1;
-                if excess.abs() > AbsoluteTolerance::POP_OFV.abs {
-                    p.say(format!(
-                        "{name} {order:?} x {by:.0}: OFV {excess:.3e} above the optimum"
-                    ));
-                }
+            jobs.push((
+                name,
+                order,
+                by,
+                optimum,
+                rank_deficient_request(&oracle, name, order, &omega),
+            ));
+        }
+    }
+    let answers = map_parallel(&jobs, |(name, _, _, _, request)| fit_ok(request, name));
+    let mut p = Problems::new();
+    let mut converged = 0;
+    for ((name, order, by, optimum, _), answer) in jobs.into_iter().zip(answers) {
+        let excess = answer["ofv"].as_f64().unwrap() - optimum;
+        if answer["status"] == "converged" {
+            converged += 1;
+            if excess.abs() > AbsoluteTolerance::POP_OFV.abs {
+                p.say(format!(
+                    "{name} {order:?} x {by:.0}: OFV {excess:.3e} above the optimum"
+                ));
             }
         }
     }
