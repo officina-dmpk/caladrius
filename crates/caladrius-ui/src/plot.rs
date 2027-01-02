@@ -277,6 +277,8 @@ impl Axes {
             u8::from(log)
         ))
         .height(height)
+        .default_x_bounds(x.0, x.1)
+        .default_y_bounds(y.0, y.1)
         .x_axis_label(x_label)
         .y_axis_label(y_label)
         .allow_drag(true)
@@ -316,7 +318,17 @@ impl Axes {
     /// visible now.
     pub(crate) fn paint_grid(&self, plot_ui: &mut egui_plot::PlotUi<'_>, tokens: &Tokens) {
         let response = plot_ui.response().clone();
-        let opened = egui::Id::unique(("plot-opened", response.id));
+        let (x, y) = (usable(self.x), usable(self.y));
+        let opened = egui::Id::unique((
+            "plot-opened",
+            response.id,
+            x.0.to_bits(),
+            x.1.to_bits(),
+            y.0.to_bits(),
+            y.1.to_bits(),
+            self.x_log,
+            self.log,
+        ));
         let seen = plot_ui
             .ctx()
             .data(|d| d.get_temp::<bool>(opened))
@@ -324,7 +336,6 @@ impl Axes {
         let bounds = if seen && !response.double_clicked() {
             plot_ui.plot_bounds()
         } else {
-            let (x, y) = (usable(self.x), usable(self.y));
             let full = PlotBounds::from_min_max([x.0, y.0], [x.1, y.1]);
             plot_ui.set_plot_bounds(full);
             plot_ui.ctx().data_mut(|d| d.insert_temp(opened, true));

@@ -319,31 +319,33 @@ pub fn inspector(
                                 unit: None,
                             });
                         }
-                        let id = Id::unique(("unit", info.id, &col.name));
-                        let mut text: String = ui
-                            .data(|d| d.get_temp::<String>(id))
-                            .unwrap_or_else(|| col.unit.clone().unwrap_or_default());
-                        let (response, picked) = unitpick::field(
-                            ui,
-                            tokens,
-                            id.with("edit"),
-                            &mut text,
-                            &col.role,
-                            accepted,
-                            tokens.size.text_box_width,
-                        );
-                        if response.changed() {
-                            ui.data_mut(|d| d.insert_temp(id, text.clone()));
-                        }
-                        if response.lost_focus() || picked.is_some() {
-                            ui.data_mut(|d| d.remove::<String>(id));
-                            if text.trim() != col.unit.clone().unwrap_or_default() {
-                                actions.push(Action::SetColumn {
-                                    worksheet: info.id,
-                                    column: col.name.clone(),
-                                    role: None,
-                                    unit: Some(text.trim().to_owned()),
-                                });
+                        if !matches!(col.role.as_str(), "subject" | "route" | "evid") {
+                            let id = Id::unique(("unit", info.id, &col.name));
+                            let mut text: String = ui
+                                .data(|d| d.get_temp::<String>(id))
+                                .unwrap_or_else(|| col.unit.clone().unwrap_or_default());
+                            let (response, picked) = unitpick::field(
+                                ui,
+                                tokens,
+                                id.with("edit"),
+                                &mut text,
+                                &col.role,
+                                accepted,
+                                tokens.size.text_box_width,
+                            );
+                            if response.changed() {
+                                ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                            }
+                            if response.lost_focus() || picked.is_some() {
+                                ui.data_mut(|d| d.remove::<String>(id));
+                                if text.trim() != col.unit.clone().unwrap_or_default() {
+                                    actions.push(Action::SetColumn {
+                                        worksheet: info.id,
+                                        column: col.name.clone(),
+                                        role: None,
+                                        unit: Some(text.trim().to_owned()),
+                                    });
+                                }
                             }
                         }
                     });
@@ -465,7 +467,7 @@ pub fn workspace(
             .sheet_data_max_width
             .min((avail - tokens.size.plot_panel_min_width).max(min_w));
         let cols_w = tokens.size.row_number_width
-            + (info.columns.len() as f32) * (tokens.size.cell_width + tokens.spacing.large)
+            + (info.columns.len() as f32) * (tokens.size.cell_width + tokens.spacing.xlarge)
             + tokens.spacing.xlarge;
         let default_w = cols_w.min(tokens.size.sheet_data_width).clamp(min_w, max_w);
         let left = egui::Panel::left(("sheet-data-pane", info.id))

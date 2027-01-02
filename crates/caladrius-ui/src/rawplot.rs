@@ -417,7 +417,12 @@ fn legend(ui: &mut Ui, tokens: &Tokens, data: &RawData, hidden: &mut BTreeSet<St
     }
     ui.horizontal_wrapped(|ui| {
         if data.series.iter().any(|s| s.subject.is_some()) {
-            ui.label(RichText::new("Subject").small().color(c.text_muted.color()));
+            let prompt = if count > 1 {
+                "Subjects (click to hide/show):"
+            } else {
+                "Subject:"
+            };
+            ui.label(RichText::new(prompt).small().color(c.text_muted.color()));
         }
         for (i, s) in data.series.iter().enumerate() {
             let label = s.label();
